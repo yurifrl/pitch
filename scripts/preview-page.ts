@@ -2,43 +2,89 @@
  * The preview page: one self-contained HTML file that plays a song excerpt and
  * moves the chart with it.
  *
- * Everything time-dependent arrives as data. `chart/layout.ts` already placed
- * every phrase — rows, word positions, note bars, the strip for words with no
- * note — so the browser only draws those numbers and follows the clock, and the
- * page's own code stays small.
+ * The markup, the styles and the drawing are the owner's singing-screen mock,
+ * ported whole — the same phone frame, status bar, video pip, note readout,
+ * stage, lyric line and controls, with the same numbers. What the mock filled
+ * with a hand-written phrase this page fills from `chart/layout.ts`, and what
+ * the mock froze at one instant this page moves with the audio.
+ *
+ * Everything time-dependent arrives as data, so the page's own code only draws
+ * numbers and follows the clock.
  */
 
-import type { PhraseLayout } from "../chart/layout";
+import type { Stage } from "../chart/layout";
 
-export interface PreviewPhrase {
-  /** The line's syllables grouped into words, as indices into `layout.syllables`. */
-  words: number[][];
-  layout: PhraseLayout;
-  /** The measured pitch, as polylines in stage pixels. */
-  lines: Array<Array<[number, number]>>;
-}
-
-export interface PreviewPage {
-  /** The song's file name. */
-  file: string;
-  language: string;
-  /** Song seconds the excerpt covers. */
+/** One syllable of a screen, as the page draws it. */
+export interface PageSyllable {
+  /** The syllable's text, spelled as the chart spells it. */
+  text: string;
   start: number;
   end: number;
-  /** Song seconds, end to end. */
-  duration: number;
-  counts: { phrases: number; syllables: number; unsure: number };
-  /** Height every phrase is centred in, so the stage never jumps between lines. */
-  stageHeight: number;
-  phrases: PreviewPhrase[];
-  /** The excerpt as a data URL. */
-  audio: string;
+  /** The row of the syllable's first note, or null when it has no note. */
+  midi: number | null;
+  /** Long enough to draw the stretch line: the word is split into two letters. */
+  held: boolean;
+  /** Width reserved after the text for the stretch line or the steps. */
+  connector: number;
+  /** Width reserved for the mark an unsure syllable carries. */
+  marker: number;
+  /** The syllable's text alone, after the squeeze. */
+  textWidth: number;
+  /** The chart guessed this note. */
+  unsure: boolean;
+  /** Drawn in the band under the rows, because no pitch was heard. */
+  onStrip: boolean;
+  /** The syllable's notes, as midi, row centre, start and end. */
+  notes: Array<[number, number, number, number]>;
+  /** Left edge of the syllable's slot, and how wide it is. */
+  x: number;
+  width: number;
+  /** Where an SVG `<text>` puts the baseline. */
+  baseline: number;
+}
+
+/** One screen of a phrase: one still of the stage, and the words on it. */
+export interface PageScreen {
+  start: number;
+  end: number;
+  /** The row the phrase aims at: the note it sings most, marked in the gutter. */
+  target: number | null;
+  /** The phrase's note range, drawn beside the gutter. */
+  band: [number, number] | null;
+  syllables: PageSyllable[];
+  /** The screen's words, as text, first syllable and last syllable. */
+  words: Array<[string, number, number]>;
+  /** The measured pitch, as polylines in stage pixels. */
+  trail: Array<Array<[number, number]>>;
+}
+
+export interface PagePhrase {
+  /** The lyric line, under the stage. */
+  text: string;
+  /** The rows this phrase's pitch range asks for, shared by its screens. */
+  stage: Stage;
+  screens: PageScreen[];
 }
 
 /**
  * The page. `data` is the only thing that varies between songs; the markup,
  * styles and script are the same for every preview.
  */
+export interface PreviewPage {
+  /** The chart the page was built from, for the window's title. */
+  file: string;
+  language: string;
+  /** Length of the excerpt in seconds. */
+  span: number;
+  /** The song, for the header the mock puts its lyric line in. */
+  title: string;
+  counts: { phrases: number; syllables: number; unsure: number };
+  phrases: PagePhrase[];
+  /** The excerpt, as a data URL. */
+  audio: string;
+}
+
+/** The page. */
 export function renderPreview(page: PreviewPage): string {
   // The excerpt is written into the markup once; carrying it in the data as well
   // would double the file. Numbers are trimmed to three decimals — a thousandth
@@ -56,476 +102,540 @@ export function renderPreview(page: PreviewPage): string {
 <title>${escapeHtml(page.file)} · chart preview</title>
 <style>
 :root{
-  --bg:#0B0D10; --panel:#13161B; --panel2:#1A1E24; --panel3:#22272F;
-  --hair:rgba(237,230,216,.07); --hair2:rgba(237,230,216,.14);
+  --bg:#0B0D10; --panel:#13161B; --panel2:#1A1E24; --panel3:#22272F; --hair:rgba(237,230,216,.07); --hair2:rgba(237,230,216,.14);
   --ink:#EFE8DA; --ink2:#A59E92; --ink3:#69655E;
-  --voice:#5CC8FF; --ok:#3DDC97; --near:#FFC247; --off:#FF5D5D;
-  --ui:"Avenir Next","Avenir","Helvetica Neue",system-ui,sans-serif;
+  --voice:#5CC8FF; --ok:#3DDC97; --near:#FFC247; --off:#FF5D5D; --cur:#F7F1E4;
+  --up:rgba(239,232,218,.58); --done:rgba(239,232,218,.9);
+  --ui:"Avenir Next","Avenir","Segoe UI",system-ui,sans-serif;
   --mono:"SF Mono",ui-monospace,Menlo,monospace;
 }
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;min-height:100%;background:#07090B}
-body{display:flex;justify-content:center;align-items:flex-start;padding:0;
-  color:var(--ink);font-family:var(--ui);-webkit-font-smoothing:antialiased}
-.phone{position:relative;width:390px;min-height:844px;display:flex;flex-direction:column;
-  background:var(--bg);overflow:hidden}
-@media (min-width:520px){
-  body{padding:18px 0;align-items:center}
-  .phone{border-radius:36px;box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(237,230,216,.06)}
-}
-.status{height:34px;display:flex;align-items:center;justify-content:space-between;
-  padding:0 22px;font:600 13px/1 var(--ui);color:var(--ink);opacity:.92;flex:none}
-.status .icons{display:flex;align-items:center;gap:5px}
-.status svg{display:block}
-
-.head{padding:8px 18px 10px;flex:none}
-.head .l1{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-.head .file{font:600 13px/1.2 var(--mono);color:var(--ink);letter-spacing:.2px;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap}
-.head .pos{font:600 11px/1 var(--mono);color:var(--ink3);white-space:nowrap}
-.counts{margin-top:7px;display:flex;gap:14px;font:500 11px/1 var(--ui);color:var(--ink2)}
-.counts b{font-weight:700;color:var(--ink)}
-.counts .u b{color:var(--near)}
-
-.stagewrap{position:relative;flex:none;margin-top:2px}
-#stage{display:block;width:390px}
-.gap{position:absolute;left:44px;right:0;bottom:6px;display:flex;align-items:center;gap:8px;
-  padding:0 10px;pointer-events:none;font:600 10.5px/1 var(--ui);color:var(--ink2)}
-.gap i{display:block;height:3px;border-radius:2px;background:var(--voice);opacity:.8;
-  transition:width .08s linear}
-.gap[hidden]{display:none}
-
-.lyric{padding:12px 18px 0;flex:none;min-height:64px}
-.lyric .cur{font:600 16px/1.45 var(--ui);color:var(--ink);letter-spacing:.1px}
-.lyric .cur span{color:var(--ink3);transition:color .12s}
-.lyric .cur .wd{white-space:nowrap}
-.lyric .cur span.p{color:var(--ink2)}
-.lyric .cur span.w{color:var(--voice)}
-.lyric .next{margin-top:6px;font:500 13px/1.35 var(--ui);color:var(--ink3);white-space:nowrap;
-  overflow:hidden;text-overflow:ellipsis}
-
-.legend{margin:10px 18px 0;padding:8px 10px;border-radius:10px;background:var(--panel);
-  border:1px solid var(--hair);font:500 11px/1.5 var(--ui);color:var(--ink2);flex:none}
-.legend b{color:var(--ink)}
-
-.ctrls{margin-top:auto;padding:12px 18px 22px;flex:none}
-.seekrow{display:flex;align-items:center;gap:9px}
-.seekrow .t{font:600 10.5px/1 var(--mono);color:var(--ink3);width:34px;text-align:center}
-input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:20px;background:none}
-input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;
-  background:linear-gradient(90deg,var(--voice) 0%,var(--voice) var(--p,0%),rgba(237,230,216,.18) var(--p,0%))}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;margin-top:-5px;
-  border-radius:50%;background:#fff;border:2px solid var(--voice);box-shadow:0 1px 4px rgba(0,0,0,.5)}
-.buttons{margin-top:6px;display:flex;align-items:center;justify-content:space-between}
-button{font-family:var(--ui);color:var(--ink);background:none;border:0;padding:0;cursor:pointer}
-.ic{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;
-  font:700 13px/1 var(--mono);color:var(--ink2)}
-.ic:active{background:var(--panel2)}
-.big{width:58px;height:58px;border-radius:50%;display:grid;place-items:center;
-  background:var(--ink);color:#0B0D10;font:700 19px/1 var(--ui)}
-.big.on{background:var(--ink2)}
-.speeds{display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--panel2)}
-.speeds button{font:600 10.5px/1 var(--mono);color:var(--ink3);padding:5px 6px;border-radius:7px}
-.speeds button.on{background:var(--panel3);color:var(--ink)}
-.tog{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;
-  background:var(--panel);border:1px solid var(--hair);color:var(--ink3);font:700 12px/1 var(--mono)}
-.tog.on{color:var(--voice);border-color:rgba(92,200,255,.35);background:rgba(92,200,255,.10)}
-
-.sy{opacity:.42;transition:opacity .16s ease-out}
-.sy.p{opacity:.86}
-.sy.now{opacity:1}
-g.dim .sy,g.dim .pitch{opacity:.30}
-.pitch{transition:opacity .16s}
+*{box-sizing:border-box}
+html,body{margin:0;background:#050607}
+.phone{position:relative;width:390px;height:844px;overflow:hidden;background:var(--bg);color:var(--ink);font-family:var(--ui);-webkit-font-smoothing:antialiased}
+.status{position:absolute;inset:0 0 auto 0;height:50px;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:0 30px 0 38px;font:600 16px/1 var(--ui);color:#fff}
+.island{position:absolute;left:50%;top:11px;width:122px;height:36px;margin-left:-61px;border-radius:20px;background:#000;z-index:21}
+.status .icons{display:flex;gap:6px;align-items:center}
+.home{position:absolute;left:50%;bottom:8px;width:134px;height:5px;margin-left:-67px;border-radius:3px;background:rgba(239,232,218,.85);z-index:30}
+.iconbtn{width:36px;height:36px;border-radius:18px;background:var(--panel2);border:1px solid var(--hair2);display:grid;place-items:center;color:var(--ink);flex:none}
+.pill{height:38px;padding:0 11px;border-radius:19px;background:var(--panel2);border:1px solid var(--hair2);display:flex;align-items:center;justify-content:center;gap:6px;font:600 13.5px var(--ui);color:var(--ink);white-space:nowrap}
+.pill small{font:600 9.5px var(--ui);letter-spacing:.12em;color:var(--ink3);text-transform:uppercase}
+.pill.ic{width:40px;height:40px;padding:0;border-radius:20px}
+.pill.on{border-color:rgba(92,200,255,.5);background:rgba(92,200,255,.12)}
+.pill.on svg{stroke:var(--voice)}
+.play{width:58px;height:58px;border-radius:29px;background:var(--cur);display:grid;place-items:center;box-shadow:0 6px 24px rgba(0,0,0,.5);flex:none}
+.chip{font:600 12px/1 var(--mono);padding:5px 7px;border-radius:7px;white-space:nowrap}
+.chip.ok{color:var(--ok);background:rgba(61,220,151,.13)} .chip.near{color:var(--near);background:rgba(255,194,71,.14)} .chip.off{color:var(--off);background:rgba(255,93,93,.13)}
+.head{position:absolute;left:16px;top:62px;display:flex;align-items:center;gap:12px}
+.ttl{max-width:172px}
+.ttl b{display:block;font:600 15px/1.2 var(--ui);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ttl span{font:500 11.5px/1.2 var(--ui);color:var(--ink2);letter-spacing:.04em}
+.pip{position:absolute;right:16px;top:58px;width:136px;height:77px;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.14);box-shadow:0 10px 30px rgba(0,0,0,.55)}
+.pip .bar{position:absolute;left:8px;right:8px;bottom:7px;height:2.5px;border-radius:2px;background:rgba(255,255,255,.25)}
+.pip .bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--cur);border-radius:2px}
+.pip .exp{position:absolute;right:6px;top:6px;width:22px;height:22px;border-radius:7px;background:rgba(0,0,0,.45);display:grid;place-items:center}
+.pip .t{position:absolute;left:8px;bottom:13px;font:600 9.5px var(--mono);color:rgba(255,255,255,.85)}
+.readout{position:absolute;left:18px;right:18px;top:146px;height:50px;display:flex;align-items:center;gap:10px}
+.readout .note{font:700 38px/1 var(--ui);letter-spacing:-.01em;min-width:58px}
+.readout .note sub{font-size:19px;vertical-align:baseline;color:var(--ink2);margin-left:1px}
+.readout .hint{font:500 12.5px/1.25 var(--ui);color:var(--ink2)}
+.readout .hint b{color:var(--ink);font-weight:600}
+.readout .chip{font-size:13px}
+.score{margin-left:auto;text-align:right;line-height:1}
+.score b{font:700 24px var(--ui);display:block}
+.score b sub{font:600 13px var(--ui);color:var(--ink2);vertical-align:baseline}
+.score span{font:600 9.5px var(--ui);letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
+#stage{position:absolute;left:0;top:204px;border-top:1px solid var(--hair);border-bottom:1px solid var(--hair)}
+.lyr{position:absolute;left:0;right:0;top:646px;padding:0 22px;text-align:center}
+.lyr .l1{font:600 19px/1.2 var(--ui);white-space:nowrap}
+.lyr .l1>span{margin:0 1px}
+.lyr .l2{font:500 14px/1.2 var(--ui);color:var(--ink3);margin-top:6px}
+.curw{color:var(--bg);background:var(--cur);border-radius:6px;padding:0 5px;box-shadow:0 0 14px rgba(92,200,255,.45)}
+.mel{position:relative;display:inline-block}
+.mel svg{position:absolute;left:0;right:0;bottom:-6px;width:100%;height:7px;overflow:visible}
+.mix{position:absolute;left:20px;right:20px;top:706px;height:26px;display:flex;align-items:center;gap:10px;font:600 10px var(--ui);letter-spacing:.1em;color:var(--ink3);text-transform:uppercase}
+.mix .tr{flex:1;height:4px;border-radius:2px;background:linear-gradient(90deg,rgba(92,200,255,.7) 0 0%,rgba(255,255,255,.12) 0%);position:relative}
+.mix .tr i{position:absolute;left:0;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:var(--cur);box-shadow:0 2px 8px rgba(0,0,0,.5)}
+.mix svg{stroke:var(--ink3)}
+.mix svg rect{fill:var(--ink3);stroke:none}
+.mix svg.on{stroke:var(--ink)}
+.mix svg.on rect{fill:var(--voice)}
+.ctrls{position:absolute;left:0;right:0;top:744px;height:64px;display:flex;align-items:center;justify-content:space-between;padding:0 18px}
+.pill,.play,.iconbtn,.mix svg,.mix .tr{cursor:pointer;-webkit-user-select:none;user-select:none}
+/* The stage's words. The mock paints them by judgement; here the judgement is
+   what the chart knows: grey before, bright while sung, amber where it guessed. */
+#stage .txt{font-family:"Avenir Next","Avenir",system-ui,sans-serif;font-weight:600;font-size:var(--fs);fill:var(--up)}
+#stage .sy[data-st="done"] .txt{fill:var(--done)}
+#stage .sy[data-st="guess"] .txt{fill:var(--near)}
+#stage .sy[data-st="now"] .txt{fill:var(--cur);font-weight:700}
+#stage .sy .curve{fill:none;stroke:var(--up);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:.75}
+#stage .sy[data-st="done"] .curve{stroke:var(--done)}
+#stage .sy[data-st="guess"] .curve{stroke:var(--near)}
+#stage .sy[data-st="now"] .curve{stroke:var(--cur);stroke-opacity:.9}
+#stage .sy .dot{fill:var(--up)}
+#stage .sy[data-st="done"] .dot{fill:var(--done)}
+#stage .sy[data-st="guess"] .dot{fill:var(--near)}
+#stage .sy[data-st="now"] .dot{fill:var(--cur)}
+#stage .q{font-family:"SF Mono",ui-monospace,Menlo,monospace;font-weight:700;font-size:calc(var(--fs) * .8);fill:var(--near)}
 </style>
 </head>
 <body>
-<div class="phone" id="phone">
-  <div class="status"><span>9:41</span><span class="icons">
-    <svg width="18" height="12" viewBox="0 0 18 12"><g fill="#EFE8DA"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></g></svg>
-    <svg width="16" height="12" viewBox="0 0 16 12"><g fill="none" stroke="#EFE8DA" stroke-width="1.7" stroke-linecap="round"><path d="M1.4 4.6a9.6 9.6 0 0 1 13.2 0"/><path d="M3.9 7.3a6 6 0 0 1 8.2 0"/><circle cx="8" cy="10" r="1.1" fill="#EFE8DA" stroke="none"/></g></svg>
-    <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="rgba(239,232,218,.55)"/><rect x="2" y="2" width="15" height="8" rx="1.8" fill="#EFE8DA"/><path d="M23 4.2v3.6a2 2 0 0 0 0-3.6Z" fill="rgba(239,232,218,.55)"/></svg>
-  </span></div>
+<div class="phone">
 
-  <header class="head">
-    <div class="l1"><span class="file" id="file"></span><span class="pos" id="pos"></span></div>
-    <div class="counts" id="counts"></div>
-  </header>
+  <div class="status"><span>9:41</span>
+    <span class="icons">
+      <svg width="18" height="12" viewBox="0 0 18 12"><g fill="#fff"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></g></svg>
+      <svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11.5 5.6 9a3.4 3.4 0 0 1 4.8 0Zm-2.9-2.9L3.6 7.1a6.6 6.6 0 0 1 8.8 0l-1.5 1.5a4.6 4.6 0 0 0-5.8 0Z" fill="#fff"/><path d="M8 3.5a11.3 11.3 0 0 0-7 2.4l.9 1a10 10 0 0 1 12.2 0l.9-1A11.3 11.3 0 0 0 8 3.5Z" fill="#fff"/><circle cx="8" cy="10" r="1.6" fill="#fff"/></svg>
+      <svg width="27" height="13" viewBox="0 0 27 13"><rect x=".5" y=".5" width="23" height="12" rx="3.5" fill="none" stroke="rgba(255,255,255,.4)"/><rect x="2" y="2" width="18" height="9" rx="2" fill="#fff"/><path d="M25 4.5v4c.8-.3 1.5-1.1 1.5-2s-.7-1.7-1.5-2Z" fill="rgba(255,255,255,.4)"/></svg>
+    </span>
+  </div>
+  <div class="island"></div>
 
-  <div class="stagewrap">
-    <svg id="stage" viewBox="0 0 390 ${page.stageHeight}" width="390" height="${page.stageHeight}"
-      preserveAspectRatio="xMidYMid meet" role="img" aria-label="the chart, moving with the audio"></svg>
-    <div class="gap" id="gap" hidden><i id="gapbar" style="width:0"></i><span id="gaptext"></span></div>
+  <div class="head"><div class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="3.09" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5 8 12l7 7"/></svg></div><div class="ttl"><b id="line"></b><span id="clock"></span></div></div>
+  <div class="pip"><svg width="136" height="77" viewBox="0 0 390 220" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0"><defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1E24"/><stop offset="1" stop-color="#0B0D10"/></linearGradient></defs><rect width="390" height="220" fill="url(#pg)"/></svg><div class="exp"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.49" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-6 6M4 20l6-6"/></svg></div><div class="t" id="piptime">0:00</div><div class="bar"><i id="pipbar"></i></div></div>
+
+  <div class="readout"><span class="note" id="note">—</span><span class="chip near" id="incerto" hidden>incerto</span>
+    <span class="hint" id="alvo"></span>
+    <div class="score"><b><span id="unsure">—</span><sub id="utotal"></sub></b><span>incertas</span></div></div>
+
+  <svg id="stage"></svg>
+
+  <div class="lyr">
+    <div class="l1" id="l1"></div>
+    <div class="l2" id="l2"></div>
   </div>
 
-  <div class="lyric"><div class="cur" id="cur"></div><div class="next" id="next"></div></div>
-
-  <div class="legend">
-    <b>How to read it.</b> Words should sit on the dotted line; a word above or below it is a
-    wrong note; a word that lights up before or after you hear it is wrong timing.
-  </div>
+  <div class="mix"><span id="elapsed">0:00</span><div class="tr" id="seek"><i id="knob"></i></div><span id="total">0:00</span></div>
 
   <div class="ctrls">
-    <div class="seekrow">
-      <span class="t" id="t0">0:00</span>
-      <input id="seek" type="range" min="0" max="90" step="0.01" value="0" aria-label="excerpt position">
-      <span class="t" id="t1">0:00</span>
-    </div>
-    <div class="buttons">
-      <button class="ic" id="prev" title="previous line" aria-label="previous line">❚◀</button>
-      <button class="big" id="play" title="play" aria-label="play">▶</button>
-      <button class="ic" id="fwd" title="next line" aria-label="next line">▶❚</button>
-      <div class="speeds" id="speeds" role="group" aria-label="speed">
-        <button data-rate="0.5">0.5×</button><button data-rate="0.75">0.75×</button><button data-rate="1" class="on">1×</button>
-      </div>
-      <button class="tog on" id="dotted" title="dotted line" aria-label="dotted line">∿</button>
-      <button class="tog" id="tone" title="tone" aria-label="tone">♪</button>
-    </div>
+    <div class="pill ic" id="prev" role="button" aria-label="frase anterior"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="2.70" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5a8 8 0 1 1 .2 5.5"/><path d="M3.5 4.5v5h5"/></svg></div>
+    <div class="pill" id="speed" role="button" aria-label="velocidade">1×<small>vel</small></div>
+    <div class="play" id="play" role="button" aria-label="tocar"><svg id="playon" width="18" height="20" viewBox="0 0 18 20"><path d="M2 1.5 16.5 10 2 18.5Z" fill="#0B0D10"/></svg><svg id="playoff" width="20" height="22" viewBox="0 0 20 22" style="display:none"><rect x="2" y="1" width="5.5" height="20" rx="2" fill="#0B0D10"/><rect x="12.5" y="1" width="5.5" height="20" rx="2" fill="#0B0D10"/></svg></div>
+    <div class="pill ic" id="trail" role="button" aria-label="linha da voz"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg></div>
+    <div class="pill ic" id="tone" role="button" aria-label="tom"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4Z"/><path d="M16.5 9a4.5 4.5 0 0 1 0 6"/></svg></div>
+    <div class="pill" id="next" role="button" aria-label="próxima frase"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="3.09" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 7-7 7M13 5l7 7-7 7"/></svg><small>frase</small></div>
   </div>
-  <audio id="audio" preload="auto" src="${page.audio}"></audio>
+
+  <div class="home"></div>
+  <audio id="audio" preload="auto" src="${audio}"></audio>
 </div>
 <script>
 const D = ${json};
 const NS = 'http://www.w3.org/2000/svg';
-const stage = document.getElementById('stage');
-const H = ${page.stageHeight};
-const audio = document.getElementById('audio');
-const cur = document.getElementById('cur');
-const next = document.getElementById('next');
-const seek = document.getElementById('seek');
-const playBtn = document.getElementById('play');
-const gapEl = document.getElementById('gap');
-const gapBar = document.getElementById('gapbar');
-const gapText = document.getElementById('gaptext');
-const SPAN = D.end - D.start;
+const $ = (id) => document.getElementById(id);
+const audio = $('audio');
+const stage = $('stage');
+const NAMES = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const nn = (m) => NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+const sub = (s) => s.replace(/^(-?\\d+)$/, '<sub>$1</sub>');
+const cv = document.createElement('canvas').getContext('2d');
+const tw = (s, f) => { cv.font = f; return cv.measureText(s).width; };
+const fmt = (s) => Math.floor(Math.max(0, s) / 60) + ':' + String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0');
+const MEL = '<svg viewBox="0 0 30 7" preserveAspectRatio="none"><path d="M1 1.5H13C16 1.5 15 5.5 18 5.5H29" stroke="#A59E92" stroke-width="1.4" fill="none" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>';
+
+/* Every syllable in the order it is sung, so the tone can walk the excerpt once
+   instead of hunting for a phrase on every frame. */
+const FLAT = [];
+D.phrases.forEach((p, pi) => p.screens.forEach((s, si) => s.syllables.forEach((sy) => FLAT.push({ pi, si, sy }))));
+const SPAN = D.span;
+
+/* The stage of the screen on show, and the parts of it the clock rewrites. */
+let S = null;
+let shown = { p: -1, s: 0 };
+let nodes = [];
+let words = [];
+let live = {};
+let beforeRect = null;
+let specks = [];
+let L = null;
+
+function smooth(p) {
+  let d = 'M' + p[0][0] + ',' + p[0][1];
+  for (let i = 0; i < p.length - 1; i += 1) {
+    const p0 = p[i - 1] || p[i], p1 = p[i], p2 = p[i + 1], p3 = p[i + 2] || p2;
+    d += ' C' + (p1[0] + (p2[0] - p0[0]) / 6) + ',' + (p1[1] + (p2[1] - p0[1]) / 6)
+      + ' ' + (p2[0] - (p3[0] - p1[0]) / 6) + ',' + (p2[1] - (p3[1] - p1[1]) / 6)
+      + ' ' + p2[0] + ',' + p2[1];
+  }
+  return d;
+}
 
 function mk(tag, attrs, parent) {
   const node = document.createElementNS(NS, tag);
-  if (attrs) for (const key in attrs) node.setAttribute(key, attrs[key]);
+  for (const key in attrs) node.setAttribute(key, attrs[key]);
   (parent || stage).appendChild(node);
   return node;
 }
-function fmt(seconds) {
-  const t = Math.max(0, seconds);
-  const m = Math.floor(t / 60);
-  const s = Math.floor(t % 60);
-  return m + ':' + (s < 10 ? '0' : '') + s;
+
+/* The mock's row centre: pad, then one row per semitone down from the top row. */
+function rowY(midi) {
+  const y = S.pad + (S.rows[0].midi - midi) * S.rowHeight + S.rowHeight / 2;
+  return Math.min(Math.max(y, S.pad + 1), S.rowsBottom - 1);
 }
 
-/* Text is measured here as well as at build time: the build used an estimate, the
-   page has the real font, and a word that came out wider is compressed instead of
-   overlapping the next one. */
-const ctx = document.createElement('canvas').getContext('2d');
-const fontOf = (size) => '600 ' + size + 'px "Avenir Next","Avenir","Helvetica Neue",system-ui,sans-serif';
-function textWidth(text, size) {
-  ctx.font = fontOf(size);
-  return ctx.measureText(text).width;
+
+/* Where on the axis a time falls: through the words, line by line. */
+function timeToX(screen, time) {
+  const first = screen.syllables[0];
+  const last = screen.syllables[screen.syllables.length - 1];
+  if (!first || !last) return S.gutter;
+  if (time <= first.start) return first.x;
+  for (const sy of screen.syllables) {
+    if (time <= sy.end) {
+      if (time < sy.start) return sy.x;
+      return sy.x + ((time - sy.start) / (sy.end - sy.start)) * sy.width;
+    }
+  }
+  return last.x + last.width;
 }
 
-document.getElementById('file').textContent = D.file;
-document.getElementById('pos').textContent =
-  fmt(D.start) + ' → ' + fmt(D.end) + ' of ' + fmt(D.duration);
-document.getElementById('counts').innerHTML =
-  '<span><b>' + D.counts.phrases + '</b> phrases</span>' +
-  '<span><b>' + D.counts.syllables + '</b> syllables</span>' +
-  '<span class="u"><b>' + D.counts.unsure + '</b> unsure</span>';
-seek.max = SPAN.toFixed(2);
-document.getElementById('t1').textContent = fmt(SPAN);
+/* One word, forced to the width the layout reserved for it: the layout measured
+   with an estimate, the page measures with the font it actually draws, so the
+   drawn run is stretched or squeezed onto the reserved box instead of spilling
+   into its neighbour. */
+function text(g, str, x, baseline, width, anchor, size) {
+  const node = mk('text', {
+    x: x,
+    y: baseline,
+    class: 'txt',
+    'paint-order': 'stroke',
+    stroke: 'rgba(11,13,16,.8)',
+    'stroke-width': 3,
+    'stroke-linejoin': 'round',
+  }, g);
+  if (size) node.style.fontSize = size + 'px';
+  if (width !== null) node.setAttribute('textLength', width);
+  if (width !== null) node.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+  node.textContent = str;
+  return node;
+}
 
-const built = new Array(D.phrases.length).fill(null);
+/* The stage: the mock's rows, gutter and defs, then this screen's words. */
+function build(pi, si) {
+  const phrase = D.phrases[pi];
+  const screen = phrase.screens[si];
+  S = phrase.stage;
+  shown = { p: pi, s: si };
+  nodes = [];
+  words = [];
+  const W = S.width, H = S.height;
+  stage.setAttribute('width', W);
+  stage.setAttribute('height', H);
+  stage.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  stage.style.setProperty('--fs', S.fontSize + 'px');
+  stage.textContent = '';
 
-/* One phrase, drawn from its precomputed layout. */
-function build(index) {
-  const phrase = D.phrases[index];
-  const L = phrase.layout;
-  const dy = Math.max(0, Math.round((H - L.height) / 2));
-  const g = mk('g', { transform: 'translate(0,' + dy + ')' }, null);
+  const defs = mk('defs', {});
+  defs.innerHTML =
+    '<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+    + '<filter id="soft" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="7"/></filter>'
+    + '<linearGradient id="trailg" x1="0" x2="1"><stop offset="0" stop-color="#5CC8FF" stop-opacity="0"/><stop offset=".4" stop-color="#5CC8FF" stop-opacity=".6"/><stop offset="1" stop-color="#9BE0FF"/></linearGradient>'
+    + '<clipPath id="frame"><rect x="0" y="0" width="' + W + '" height="' + H + '"/></clipPath>'
+    + '<clipPath id="before"><rect id="beforeRect" x="0" y="0" width="0" height="0"/></clipPath>';
+  L = {};
+  // Back to front. The pitch is clipped twice over — to the stage, and to the
+  // left of the clock — so what the voice has sung stays bright and the rest dim.
+  for (const name of ['rows', 'back', 'trail', 'past', 'text', 'live', 'top', 'gut']) {
+    L[name] = mk('g', {});
+  }
+  L.trail.setAttribute('clip-path', 'url(#frame)');
+  L.past.setAttribute('clip-path', 'url(#frame)');
+  L.text.setAttribute('clip-path', 'url(#frame)');
+  beforeRect = $('beforeRect');
+  beforeRect.setAttribute('height', H);
 
-  for (const row of L.rows) {
+  for (const row of S.rows) {
     if (row.sharp) {
-      mk('rect', { x: L.left, y: row.y - L.rowHeight / 2, width: L.right - L.left,
-        height: L.rowHeight, fill: 'rgba(0,0,0,.20)' }, g);
+      mk('rect', { x: S.gutter, y: row.y - S.rowHeight / 2, width: W - S.gutter, height: S.rowHeight, fill: 'rgba(0,0,0,.18)' }, L.rows);
     }
-    mk('line', { x1: L.left, x2: L.right, y1: row.y, y2: row.y,
-      stroke: 'rgba(237,230,216,' + (row.sharp ? '.035' : '.065') + ')' }, g);
+    mk('line', { x1: S.gutter, x2: W, y1: row.y, y2: row.y, stroke: row.sharp ? 'rgba(237,230,216,.03)' : 'rgba(237,230,216,.06)' }, L.rows);
+  }
+  if (screen.target !== null) {
+    mk('rect', { x: S.gutter, y: rowY(screen.target) - S.rowHeight / 2, width: W - S.gutter, height: S.rowHeight, fill: 'rgba(92,200,255,.07)' }, L.rows);
   }
 
-  mk('rect', { x: 0, y: 0, width: L.left, height: L.height, fill: '#0F1216' }, g);
-  mk('line', { x1: L.left + .5, x2: L.left + .5, y1: 0, y2: L.height,
-    stroke: 'rgba(237,230,216,.10)' }, g);
-  const gf = Math.min(11, L.rowHeight * .36);
-  for (const row of L.rows) {
-    mk('text', { x: L.left / 2, y: row.y + gf * .36, 'text-anchor': 'middle',
-      fill: row.sharp ? '#4D4A45' : '#9C958A',
-      style: 'font:600 ' + (row.sharp ? gf - 1.5 : gf) + 'px var(--mono)' }, g)
-      .textContent = row.name;
+  mk('rect', { x: 0, y: 0, width: S.gutter, height: H, fill: '#0F1216' }, L.gut);
+  mk('line', { x1: S.gutter + .5, x2: S.gutter + .5, y1: 0, y2: H, stroke: 'rgba(237,230,216,.10)' }, L.gut);
+  if (screen.band) {
+    const lo = screen.band[0], hi = screen.band[1];
+    mk('rect', { x: S.gutter - 4, y: rowY(hi) - S.rowHeight / 2 + 3, width: 3, height: (hi - lo + 1) * S.rowHeight - 6, rx: 1.5, fill: '#5CC8FF', 'fill-opacity': .55 }, L.gut);
   }
-
-  if (L.strip) {
-    mk('rect', { x: L.left + 2, y: L.strip.top, width: L.right - L.left - 2,
-      height: L.strip.bottom - L.strip.top, rx: 7, fill: 'rgba(237,230,216,.045)',
-      stroke: 'rgba(237,230,216,.09)' }, g);
-    mk('text', { x: 6, y: (L.strip.top + L.strip.bottom) / 2 + gf * .36, fill: '#69655E',
-      style: 'font:600 ' + gf + 'px var(--mono)' }, g).textContent = '—';
-  }
-
-  const pitch = mk('g', { class: 'pitch' }, g);
-  if (!dottedOn) pitch.style.display = 'none';
-  for (const line of phrase.lines) {
-    let d = '';
-    for (let k = 0; k < line.length; k += 1) {
-      d += (k ? 'L' : 'M') + line[k][0] + ',' + line[k][1];
+  const fs = Math.min(11.5, Math.max(7, S.rowHeight * .58));
+  for (const row of S.rows) {
+    if (row.midi === screen.target) {
+      mk('rect', { x: 4, y: row.y - Math.min(11, S.rowHeight / 2 - 3), width: S.gutter - 8, height: Math.min(22, S.rowHeight - 6), rx: 6, fill: '#5CC8FF' }, L.gut);
+      mk('text', { x: S.gutter / 2, y: row.y + 4, 'text-anchor': 'middle', fill: '#0B0D10', 'font-family': 'SF Mono, Menlo, monospace', 'font-weight': 700, 'font-size': Math.min(fs, 11) }, L.gut).textContent = row.name;
+    } else {
+      mk('text', { x: S.gutter / 2, y: row.y + 4, 'text-anchor': 'middle', fill: row.sharp ? '#4D4A45' : '#9C958A', 'font-family': 'SF Mono, Menlo, monospace', 'font-weight': row.sharp ? 500 : 600, 'font-size': row.sharp ? fs * .83 : fs }, L.gut).textContent = row.name;
     }
-    mk('path', { d: d, fill: 'none', stroke: 'var(--voice)', 'stroke-width': 1.5,
-      'stroke-dasharray': '2 3.6', 'stroke-linecap': 'round', 'stroke-opacity': .85 }, pitch);
   }
-
-  const syls = [];
-  for (const s of L.syllables) {
-    const sg = mk('g', { class: 'sy' }, g);
-    const colour = s.unsure ? 'var(--near)' : 'var(--ink)';
-    for (let k = 0; k < s.notes.length; k += 1) {
-      const n = s.notes[k];
-      mk('line', { x1: n.x0, x2: Math.max(n.x1, n.x0 + 2), y1: n.y, y2: n.y, stroke: colour,
-        'stroke-width': 2.6, 'stroke-linecap': 'round', 'stroke-opacity': .5 }, sg);
-      if (k > 0) {
-        const before = s.notes[k - 1];
-        mk('path', { d: 'M' + before.x1 + ',' + before.y + 'L' + n.x0 + ',' + n.y,
-          stroke: colour, 'stroke-width': 2, 'stroke-opacity': .45, fill: 'none' }, sg);
+  screen.syllables.forEach((sy) => {
+    const strip = sy.midi === null;
+    const g = mk('g', { class: 'sy', 'data-st': 'up', 'data-strip': strip ? '1' : '0' }, L.text);
+    const base = sy.baseline;
+    const centre = strip ? base : rowY(sy.midi);
+    // A syllable's text is drawn once, left-aligned on its row. The room the
+    // layout reserved past the text carries the note's own line: the stretch of a
+    // held note, or a step through the later notes of a melisma — never a piece
+    // of the text again, because half a word reads as a typo.
+    text(g, sy.text, sy.x, base, sy.textWidth, null, strip ? S.stripFont : null);
+    const reach = sy.connector > 0 ? sy.x + sy.width : sy.x + sy.textWidth;
+    const fromText = sy.x + sy.textWidth + (sy.notes.length > 1 ? 2 : 5);
+    let lx0 = null, lx1 = null;
+    if (sy.notes.length > 1) {
+      const pts = sy.notes.map((n) => [timeToX(screen, n[2]), rowY(n[0])]);
+      if (reach - fromText > 8) {
+        lx0 = fromText;
+        lx1 = reach - 2;
+        mk('path', {
+          d: 'M' + lx0 + ',' + pts[0][1] + ' ' + pts.map((p) => 'L' + p[0] + ',' + p[1]).join(' ') + ' L' + lx1 + ',' + pts[pts.length - 1][1],
+          class: 'curve',
+        }, g);
+        for (const p of pts) mk('circle', { cx: p[0], cy: p[1], r: 2.6, class: 'dot' }, g);
       }
+    } else if (sy.connector > 0 && reach - fromText > 8) {
+      lx0 = fromText;
+      lx1 = reach;
+      mk('line', { x1: lx0, x2: lx1, y1: centre, y2: centre, class: 'curve' }, g);
     }
-    const room = s.box.width - s.marker - 1;
-    const measured = textWidth(s.text, L.fontSize);
-    const attrs = { x: s.box.x, y: s.box.baseline, fill: colour, 'paint-order': 'stroke',
-      stroke: 'rgba(11,13,16,.85)', 'stroke-width': 3, 'stroke-linejoin': 'round',
-      style: 'font:' + fontOf(L.fontSize) };
-    if (measured > room) {
-      attrs.textLength = Math.max(room, 4).toFixed(1);
-      attrs.lengthAdjust = 'spacingAndGlyphs';
+    if (sy.unsure && sy.marker > 0) {
+      const q = mk('text', { x: sy.x + sy.textWidth + sy.marker / 2, y: base, 'text-anchor': 'middle', class: 'q' }, g);
+      q.textContent = '?';
     }
-    mk('text', attrs, sg).textContent = s.text;
-    if (s.unsure) {
-      mk('text', { x: s.box.x + Math.min(measured, room) + 1.5, y: s.box.top + L.fontSize * .62,
-        fill: 'var(--near)', 'paint-order': 'stroke', stroke: 'rgba(11,13,16,.85)',
-        'stroke-width': 2.4, style: 'font:700 ' + (L.fontSize * .74) + 'px var(--ui)' }, sg)
-        .textContent = '?';
-    }
-    syls.push({ start: s.start, end: s.end, g: sg });
-  }
-
-  /* The marker rides on the dotted line: the highest-frequency polyline sample at
-     the marker's x, so the dot never floats away from the note it points at. */
-  const points = [];
-  for (const line of phrase.lines) for (const p of line) points.push(p);
-  points.sort((a, b) => a[0] - b[0]);
-  const marker = mk('g', null, g);
-  const nowLine = mk('line', { y1: L.top, y2: L.rowsBottom, stroke: 'rgba(247,241,228,.45)',
-    'stroke-width': 1, 'stroke-dasharray': '2 4' }, marker);
-  const nowDot = mk('circle', { r: 4.5, fill: '#fff', stroke: 'var(--voice)',
-    'stroke-width': 2.5 }, marker);
-
-  return { g: g, syls: syls, marker: marker, nowLine: nowLine, nowDot: nowDot, points: points, L: L };
-}
-
-/* Which phrase a time belongs to, and whether it is inside it or in a gap. */
-function locate(t) {
-  let index = -1;
-  for (let i = 0; i < D.phrases.length; i += 1) {
-    if (D.phrases[i].layout.start <= t) index = i;
-  }
-  if (index === -1) {
-    return { index: 0, inPhrase: false, gapStart: 0, gapEnd: D.phrases[0].layout.start };
-  }
-  const here = D.phrases[index].layout;
-  if (t <= here.end) return { index: index, inPhrase: true, gapStart: here.end, gapEnd: here.end };
-  // In the silence before the next line the coming phrase is already on the
-  // stage, dimmed: an empty stage hides the words the singer is about to see.
-  const following = D.phrases[index + 1];
-  return {
-    index: following ? index + 1 : index,
-    inPhrase: false,
-    gapStart: here.end,
-    gapEnd: following ? following.layout.start : D.end,
-  };
-}
-
-let shown = -1;
-let spans = [];
-/* The dotted pitch line starts visible; the button hides it for a clean read of
-   where the words sit against their note rows. */
-let dottedOn = true;
-
-/* The line as one string: the dimmed next-line preview, and nothing else. */
-function lineText(phrase) {
-  const syls = phrase.layout.syllables;
-  return phrase.words.map((word) => word.map((k) => syls[k].text).join('')).join(' ');
-}
-
-function show(index) {
-  if (shown >= 0) built[shown].g.style.display = 'none';
-  if (!built[index]) built[index] = build(index);
-  built[index].g.style.display = '';
-  shown = index;
-
-  cur.textContent = '';
-  next.textContent = index + 1 < D.phrases.length ? lineText(D.phrases[index + 1]) : '';
-  spans = [];
-  const line = D.phrases[index];
-  const syls = line.layout.syllables;
-  line.words.forEach((word, w) => {
-    if (w > 0) cur.append(' ');
-    // One box per word, one span per syllable inside it: the words read as
-    // words, and the syllable being sung can still be coloured on its own.
-    const group = document.createElement('span');
-    group.className = 'wd';
-    for (const k of word) {
-      const span = document.createElement('span');
-      span.textContent = syls[k].text;
-      group.append(span);
-      spans.push(span);
-    }
-    cur.append(group);
+    nodes.push({ g: g, st: 'up', lx0: lx0, lx1: lx1, row: centre });
   });
+
+  // The voice: one thin cyan stroke per unbroken run of readings. The dim copy
+  // carries the whole run and the bright one is clipped to what the clock has
+  // reached, so the line reads as one stroke instead of a stack of bars.
+  for (const line of screen.trail) {
+    if (line.length < 2) continue;
+    const d = smooth(line);
+    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .2, filter: 'url(#glow)', 'clip-path': 'url(#frame)' }, L.trail);
+    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .55, filter: 'url(#glow)', 'clip-path': 'url(#before)' }, L.past);
+  }
+
+  // The measured pitch flattened and sorted by x, so the readout can ask what the
+  // voice is doing at the now-line without walking every polyline.
+  specks = [];
+  for (const line of screen.trail) for (const point of line) specks.push(point);
+  specks.sort((a, b) => a[0] - b[0]);
+  live.nowLine = mk('line', { x1: 0, x2: 0, y1: 0, y2: H, stroke: 'rgba(247,241,228,.5)', 'stroke-width': 1.2, 'stroke-dasharray': '2 4' }, L.top);
+  live.nowTip = mk('path', { d: 'M-5,0 L5,0 L0,6 Z', fill: '#F7F1E4' }, L.top);
+  live.dot = mk('circle', { cx: 0, cy: 0, r: 6, fill: '#fff', stroke: '#5CC8FF', 'stroke-width': 2.5 }, L.top);
+  live.pointer = mk('path', { d: 'M' + (S.gutter + 1) + ',0 l6,5 l-6,5 Z', fill: '#5CC8FF' }, L.gut);
+
+  paintLyrics(pi, si);
 }
 
-function tick(t) {
-  const at = locate(t);
-  if (at.index !== shown) show(at.index);
-  const view = built[shown];
-  const L = view.L;
+/* The lyric line: the screen's words, the next line dimmed under them. */
+function paintLyrics(pi, si) {
+  const phrase = D.phrases[pi];
+  const screen = phrase.screens[si];
+  const l1 = $('l1');
+  l1.textContent = '';
+  words = [];
+  for (const [at, word] of screen.words.entries()) {
+    if (at > 0) l1.appendChild(document.createTextNode(' '));
+    const span = document.createElement('span');
+    span.className = 'up';
+    const melisma = screen.syllables.slice(word[1], word[2] + 1).some((sy) => sy.notes.length > 1);
+    if (melisma) {
+      const mel = document.createElement('span');
+      mel.className = 'mel';
+      mel.textContent = word[0];
+      mel.insertAdjacentHTML('beforeend', MEL);
+      span.appendChild(mel);
+    } else {
+      span.textContent = word[0];
+    }
+    l1.appendChild(span);
+    words.push({ span: span, from: word[1], to: word[2] });
+  }
+  $('l2').textContent = nextText(pi, si);
+}
 
-  // A gap shorter than a blink is not worth dimming for: two lines that nearly
-  // touch would make the stage flash between them.
-  const gap = at.gapEnd - at.gapStart;
-  const live = at.inPhrase || gap < 0.05;
-  view.g.classList.toggle('dim', !live);
-  view.marker.style.display = live ? '' : 'none';
+/** The words after this screen: the same phrase's second screen, or the next line. */
+function nextText(pi, si) {
+  const phrase = D.phrases[pi];
+  if (si + 1 < phrase.screens.length) return phrase.screens[si + 1].words.map((w) => w[0]).join(' ');
+  const next = D.phrases[pi + 1];
+  return next ? next.text : '';
+}
 
-  if (live) {
-    const x = L.left + (Math.min(1, Math.max(0, (t - L.start) / Math.max(L.end - L.start, 1e-6)))) *
-      (L.right - L.left);
-    view.nowLine.setAttribute('x1', x);
-    view.nowLine.setAttribute('x2', x);
-    view.nowDot.setAttribute('cx', x);
-    const points = view.points;
-    let y = null;
-    for (let i = 0; i < points.length; i += 1) {
-      if (points[i][0] >= x) {
-        const before = points[i - 1];
-        y = before ? before[1] + ((points[i][1] - before[1]) * (x - before[0])) /
-          Math.max(points[i][0] - before[0], 0.01) : points[i][1];
-        break;
+/* Which screen a time belongs to, and whether the time is inside it or in a gap. */
+function locate(t) {
+  let at = { p: 0, s: 0, live: false };
+  for (let i = 0; i < D.phrases.length; i += 1) {
+    const screens = D.phrases[i].screens;
+    for (let k = 0; k < screens.length; k += 1) {
+      if (t >= screens[k].start) {
+        at = { p: i, s: k, live: t <= screens[k].end };
+      } else {
+        return at;
       }
     }
-    if (y === null && points.length) y = points[points.length - 1][1];
-    view.nowDot.setAttribute('cy', y === null ? L.top + L.rowHeight : y);
-    view.nowDot.style.display = y === null ? 'none' : '';
   }
-
-  let active = -1;
-  for (let i = 0; i < view.syls.length; i += 1) {
-    const s = view.syls[i];
-    const now = t >= s.start && t < s.end;
-    s.g.classList.toggle('p', t >= s.end);
-    s.g.classList.toggle('now', live && now);
-    if (live && now) active = i;
-  }
-  // Between two syllables the last one sung stays lit. Half the room inside a
-  // line is those gaps, and a stage with nothing lit leaves the eye no anchor.
-  if (live && active < 0) {
-    for (let i = 0; i < view.syls.length; i += 1) {
-      if (t >= view.syls[i].end) active = i;
-    }
-    if (active >= 0) view.syls[active].g.classList.add('now');
-  }
-  // The lyric line follows the same index as the stage: the syllable being sung
-  // takes the voice colour inside its word, the ones already sung dim, and the
-  // rest wait. Classes are set only when they change, so a playing page is not
-  // restyling the whole line on every frame.
-  for (let i = 0; i < spans.length; i += 1) {
-    const want = i === active ? 'w' : i < active ? 'p' : '';
-    if (spans[i].className !== want) spans[i].className = want;
-  }
-
-  gapEl.hidden = at.inPhrase || gap < 0.05;
-  if (!gapEl.hidden) {
-    const share = Math.min(1, Math.max(0, (t - at.gapStart) / Math.max(at.gapEnd - at.gapStart, 1e-6)));
-    gapBar.style.width = (share * 100).toFixed(1) + '%';
-    gapText.textContent = 'next line in ' + Math.max(0, at.gapEnd - t).toFixed(1) + 's';
-  }
-
-  if (!seeking) {
-    seek.value = t.toFixed(2);
-    seek.style.setProperty('--p', ((t / Math.max(SPAN, 1e-6)) * 100).toFixed(1) + '%');
-    document.getElementById('t0').textContent = fmt(t);
-  }
+  return at;
 }
 
-let seeking = false;
-seek.addEventListener('input', () => {
-  seeking = true;
-  const t = Number(seek.value);
-  seek.style.setProperty('--p', ((t / Math.max(SPAN, 1e-6)) * 100).toFixed(1) + '%');
-  document.getElementById('t0').textContent = fmt(t);
-  tick(t);
+/* The pitch the voice is producing at this x, or null when it is silent. */
+function voiceAt(x) {
+  if (!specks.length) return null;
+  let lo = 0, hi = specks.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (specks[mid][0] < x) lo = mid + 1;
+    else hi = mid;
+  }
+  const near = specks[lo];
+  const before = lo > 0 ? specks[lo - 1] : near;
+  const at = Math.abs(near[0] - x) <= Math.abs(before[0] - x) ? near : before;
+  return Math.abs(at[0] - x) <= 8 ? at[1] : null;
+}
+
+/* One frame: the screen, the words' state, the clock's own marks, the readout. */
+function draw(t) {
+  const at = locate(t);
+  if (at.p !== shown.p || at.s !== shown.s) build(at.p, at.s);
+  const screen = D.phrases[at.p].screens[at.s];
+  const liveNow = at.live ? t : null;
+  let active = -1;
+
+  screen.syllables.forEach((sy, i) => {
+    let st = 'up';
+    if (t >= sy.end) st = sy.unsure ? 'guess' : 'done';
+    else if (liveNow !== null && t >= sy.start) st = 'now';
+    if (nodes[i].st !== st) {
+      nodes[i].g.setAttribute('data-st', st);
+      nodes[i].st = st;
+    }
+    if (st === 'now') active = i;
+  });
+
+  for (const word of words) {
+    let st = 'up';
+    const syllables = screen.syllables.slice(word.from, word.to + 1);
+    if (syllables.some((sy) => t >= sy.start && t < sy.end)) st = 'curw';
+    else if (syllables.every((sy) => t >= sy.end)) st = syllables.some((sy) => sy.unsure) ? 'near' : 'ok';
+    if (word.span.className !== st) word.span.className = st;
+  }
+
+  const x = liveNow === null && at.s > 0 ? timeToX(screen, screen.end) : timeToX(screen, t);
+  const y = voiceAt(x);
+  live.nowLine.setAttribute('x1', x);
+  live.nowLine.setAttribute('x2', x);
+  live.nowTip.setAttribute('transform', 'translate(' + x + ',0)');
+  live.pointer.setAttribute('transform', 'translate(0,' + (y === null ? -99 : y - 5) + ')');
+  // The bright copy of the pitch stops at the clock, so the line fills in as the
+  // playhead moves instead of lying over the stage in one piece.
+  beforeRect.setAttribute('width', Math.max(0, Math.round(x)));
+  live.dot.setAttribute('display', y === null ? 'none' : '');
+  if (y !== null) {
+    live.dot.setAttribute('cx', x);
+    live.dot.setAttribute('cy', y);
+  }
+
+  // The readout says what the chart knows and nothing more: the note the chart
+  // asks for at this moment, the note the screen aims at, whether the chart is
+  // guessing the word being sung, and how much of the excerpt it guessed.
+  const sounding = active >= 0 ? screen.syllables[active].midi : null;
+  const current = sounding === null ? screen.target : sounding;
+  $('note').innerHTML = current === null ? '—' : sub(nn(current));
+  $('alvo').innerHTML = screen.target === null ? 'sem alvo' : 'alvo <b>' + nn(screen.target) + '</b>';
+  const guessing = active >= 0 && screen.syllables[active].unsure;
+  $('incerto').hidden = !guessing;
+
+  // The clock, in the three places the mock shows it.
+  const share = Math.min(100, Math.max(0, (t / SPAN) * 100));
+  $('clock').textContent = fmt(t) + ' / ' + fmt(SPAN);
+  $('piptime').textContent = fmt(t);
+  $('pipbar').style.width = share.toFixed(1) + '%';
+  $('elapsed').textContent = fmt(t);
+  $('total').textContent = fmt(SPAN);
+  $('knob').style.left = share.toFixed(1) + '%';
+  $('seek').style.background = 'linear-gradient(90deg,rgba(92,200,255,.7) 0 ' + share.toFixed(1) + '%,rgba(255,255,255,.12) ' + share.toFixed(1) + '%)';
+}
+
+/* ---------- the controls ---------- */
+
+let trailOn = true;
+$('trail').addEventListener('click', () => {
+  trailOn = !trailOn;
+  $('trail').classList.toggle('on', trailOn);
+  if (L) L.trail.setAttribute('display', trailOn ? '' : 'none');
 });
-seek.addEventListener('change', () => {
-  audio.currentTime = Number(seek.value);
-  seeking = false;
+
+const SPEEDS = [1, 0.75, 0.5];
+let speedAt = 0;
+$('speed').addEventListener('click', () => {
+  speedAt = (speedAt + 1) % SPEEDS.length;
+  const rate = SPEEDS[speedAt];
+  audio.playbackRate = rate;
+  audio.preservesPitch = true;
+  $('speed').innerHTML = rate + '×<small>vel</small>';
   stopTone();
 });
 
+const playBtn = $('play');
 playBtn.addEventListener('click', () => {
-  if (audio.paused) audio.play(); else audio.pause();
+  if (audio.paused) audio.play();
+  else audio.pause();
 });
 audio.addEventListener('play', () => {
-  playBtn.textContent = '❚❚';
-  playBtn.classList.add('on');
-  if (toneOn) startTone();
+  $('playon').style.display = 'none';
+  $('playoff').style.display = '';
 });
 audio.addEventListener('pause', () => {
-  playBtn.textContent = '▶';
-  playBtn.classList.remove('on');
-  stopTone();
+  $('playon').style.display = '';
+  $('playoff').style.display = 'none';
 });
-audio.addEventListener('ended', () => stopTone());
 
-/* Jump by time, not by index: in the gap before a line the stage already shows
-   that line, so "next" must not skip it. */
+/* The phrase before or after, and the gap between them, is skipped: the eye is
+   on the words, and a line of silence on the stage answers nothing. */
 function jump(direction) {
   const t = audio.currentTime;
   let target = null;
   for (const phrase of D.phrases) {
-    const at = phrase.layout.start;
-    if (direction < 0) {
-      if (at < t - 0.05) target = at;
-      continue;
+    for (const screen of phrase.screens) {
+      const at = screen.start;
+      if (direction < 0) {
+        if (at < t - 0.05) target = at;
+        continue;
+      }
+      if (at > t + 0.02) {
+        target = at;
+        break;
+      }
     }
-    if (at > t + 0.02) { target = at; break; }
+    if (direction > 0 && target !== null) break;
   }
   if (target === null) target = direction < 0 ? 0 : SPAN;
   audio.currentTime = target;
   stopTone();
-  tick(target);
+  draw(target);
 }
-document.getElementById('prev').addEventListener('click', () => jump(-1));
-document.getElementById('fwd').addEventListener('click', () => jump(1));
+$('prev').addEventListener('click', () => jump(-1));
+$('next').addEventListener('click', () => jump(1));
 
-const speeds = document.getElementById('speeds');
-speeds.addEventListener('click', (event) => {
-  const button = event.target.closest('button');
-  if (!button) return;
-  audio.playbackRate = Number(button.dataset.rate);
-  audio.preservesPitch = true;
-  for (const other of speeds.querySelectorAll('button')) other.classList.toggle('on', other === button);
+const seek = $('seek');
+function seekTo(fraction) {
+  audio.currentTime = Math.min(Math.max(fraction, 0), 0.999) * SPAN;
   stopTone();
-});
-
-const dotted = document.getElementById('dotted');
-dotted.addEventListener('click', () => {
-  dottedOn = dotted.classList.toggle('on') !== false;
-  for (const view of built) {
-    if (view) view.g.querySelector('.pitch').style.display = dottedOn ? '' : 'none';
-  }
+  draw(audio.currentTime);
+}
+seek.addEventListener('pointerdown', (event) => {
+  const place = (at) => {
+    const box = seek.getBoundingClientRect();
+    seekTo((at.clientX - box.left) / box.width);
+  };
+  place(event);
+  const move = (at) => place(at);
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
 });
 
 /* The tone: a WebAudio oscillator on each note, scheduled a hair ahead of the
@@ -534,14 +644,20 @@ let toneOn = false;
 let audioCtx = null;
 let voices = [];
 let scheduledTo = -1;
-const tone = document.getElementById('tone');
-tone.addEventListener('click', () => {
-  toneOn = tone.classList.toggle('on') !== false;
-  if (toneOn) { if (!audio.paused) startTone(); } else stopTone();
-});
+let toneAt = 0;
+function setTone(on) {
+  toneOn = on;
+  $('tone').classList.toggle('on', toneOn);
+  if (toneOn) {
+    if (!audio.paused) startTone();
+  } else {
+    stopTone();
+  }
+}
+$('tone').addEventListener('click', () => setTone(!toneOn));
 function stopTone() {
   for (const voice of voices) {
-    try { voice.stop(); } catch {}
+    try { voice.stop(); } catch (error) { /* already stopped */ }
   }
   voices = [];
   scheduledTo = -1;
@@ -550,30 +666,33 @@ function startTone() {
   audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
   if (audioCtx.state === 'suspended') audioCtx.resume();
   scheduledTo = audio.currentTime;
+  toneAt = 0;
+  while (toneAt < FLAT.length && FLAT[toneAt].sy.end <= audio.currentTime) toneAt += 1;
 }
 function toneTick(t) {
   if (!toneOn || !audioCtx || audio.paused) return;
   const horizon = t + 0.12;
-  for (let i = shown; i < D.phrases.length; i += 1) {
-    if (D.phrases[i].layout.start > horizon) break;
-    for (const s of D.phrases[i].layout.syllables) {
-      for (const n of s.notes) {
-        if (n.end <= scheduledTo || n.start <= scheduledTo || n.start > horizon) continue;
-        const when = audioCtx.currentTime + Math.max(0, (n.start - t) / audio.playbackRate);
-        const length = Math.max(0.05, (n.end - n.start) / audio.playbackRate);
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.value = 440 * Math.pow(2, (n.midi - 69) / 12);
-        gain.gain.setValueAtTime(0, when);
-        gain.gain.linearRampToValueAtTime(0.18, when + 0.02);
-        gain.gain.setValueAtTime(0.18, when + Math.max(0.03, length - 0.05));
-        gain.gain.linearRampToValueAtTime(0, when + length);
-        osc.connect(gain).connect(audioCtx.destination);
-        osc.start(when);
-        osc.stop(when + length + 0.01);
-        voices.push(osc);
-      }
+  while (toneAt < FLAT.length && FLAT[toneAt].sy.end <= t) toneAt += 1;
+  for (let i = toneAt; i < FLAT.length; i += 1) {
+    const notes = FLAT[i].sy.notes;
+    if (FLAT[i].sy.start > horizon) break;
+    for (const note of notes) {
+      const midi = note[0], start = note[2], end = note[3];
+      if (end <= scheduledTo || start <= scheduledTo || start > horizon) continue;
+      const when = audioCtx.currentTime + Math.max(0, (start - t) / audio.playbackRate);
+      const length = Math.max(0.05, (end - start) / audio.playbackRate);
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+      gain.gain.setValueAtTime(0, when);
+      gain.gain.linearRampToValueAtTime(0.18, when + 0.02);
+      gain.gain.setValueAtTime(0.18, when + Math.max(0.03, length - 0.05));
+      gain.gain.linearRampToValueAtTime(0, when + length);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(when);
+      osc.stop(when + length + 0.01);
+      voices.push(osc);
     }
   }
   scheduledTo = horizon;
@@ -581,14 +700,17 @@ function toneTick(t) {
 
 window.addEventListener('keydown', (event) => {
   if (event.target.tagName === 'INPUT') return;
-  if (event.code === 'Space') { event.preventDefault(); playBtn.click(); }
+  if (event.code === 'Space') {
+    event.preventDefault();
+    playBtn.click();
+  }
   if (event.code === 'ArrowRight') jump(1);
   if (event.code === 'ArrowLeft') jump(-1);
 });
 
 function frame() {
   const t = audio.currentTime || 0;
-  tick(t);
+  draw(t);
   toneTick(t);
   requestAnimationFrame(frame);
 }
@@ -597,9 +719,13 @@ function frame() {
    silently, leaving the page showing the excerpt's first frame anyway. */
 function seekToStart() {
   if (!D.phrases.length) return;
-  audio.currentTime = D.phrases[0].layout.start;
-  tick(audio.currentTime);
+  audio.currentTime = D.phrases[0].screens[0].start;
+  draw(audio.currentTime);
 }
+$('line').textContent = D.title;
+$('line').setAttribute('title', D.title + ' · ' + D.counts.phrases + ' frases, ' + D.counts.unsure + ' de ' + D.counts.syllables + ' sílabas adivinhadas');
+$('unsure').textContent = String(D.counts.unsure);
+$('utotal').textContent = '/' + D.counts.syllables;
 if (audio.readyState >= 1) seekToStart();
 else audio.addEventListener('loadedmetadata', seekToStart, { once: true });
 requestAnimationFrame(frame);

@@ -12,19 +12,16 @@ import { mkdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { excerptWindow, sliceChart, sliceFrames, type ExcerptWindow } from "../chart/excerpt";
-import { layoutPhrase, pitchPolylines } from "../chart/layout";
-import { UNSURE_CONFIDENCE, type ChartPhrase, type SongChart } from "../chart/types";
+import { isUnsure, layoutPhrase, lineWords, pitchPolylines, type Screen } from "../chart/layout";
+import { UNSURE_CONFIDENCE, type ChartPhrase, type ChartSyllable, type SongChart } from "../chart/types";
 import { framesOf, readAnswer } from "../pitch/client";
 import { cutExcerpt } from "./audio";
 import { first, parseFlags, required } from "./cli";
 import { UsageError } from "./errors";
-import { renderPreview, type PreviewPage } from "./preview-page";
+import { renderPreview, type PageScreen, type PageSyllable, type PreviewPage } from "./preview-page";
 
 /** A page bigger than this is not a preview any more: it stops opening anywhere. */
 const MAX_BYTES = 1_500_000;
-
-/** The shortest the stage may be, so a sparse phrase does not squash the screen. */
-const MIN_STAGE_HEIGHT = 420;
 
 export interface PreviewOptions {
   chartPath: string;
@@ -96,23 +93,48 @@ function readChart(body: string): SongChart {
   return chart as SongChart;
 }
 
-/**
- * The line's syllables grouped into the words they were split from.
- *
- * The chart keeps syllables, not words, but `timing/syllables.ts` tiles a word's
- * own span with no gap: every syllable of a word starts exactly where the one
- * before it ends. So a syllable that starts later than its predecessor ends
- * begins a new word — the one guess here being two words the aligner butted
- * together, which read as one.
- */
-export function lineWords(phrase: ChartPhrase): number[][] {
-  const words: number[][] = [];
-  let ended = Number.NEGATIVE_INFINITY;
-  phrase.syllables.forEach((syllable, index) => {
-    if (syllable.start > ended + 1e-9) words.push([]);
-    words[words.length - 1]!.push(index);
-    ended = syllable.end;
-  });
+
+/** The rows the gutter marks: the note the phrase sings most, and its range. */
+function marksOf(syllables: readonly ChartSyllable[]): {
+  target: number | null;
+  band: [number, number] | null;
+} {
+  const counts = new Map<number, number>();
+  let low = Number.POSITIVE_INFINITY;
+  let high = Number.NEGATIVE_INFINITY;
+  for (const syllable of syllables) {
+    for (const note of syllable.notes) {
+      low = Math.min(low, note.midi);
+      high = Math.max(high, note.midi);
+    }
+    const midi = syllable.notes[0]?.midi;
+    if (midi !== undefined) counts.set(midi, (counts.get(midi) ?? 0) + 1);
+  }
+  let target: number | null = null;
+  let most = 0;
+  for (const [midi, count] of counts) {
+    if (count <= most) continue;
+    most = count;
+    target = midi;
+  }
+  return { target, band: low <= high ? [low, high] : null };
+}
+
+/** The screen's words, as text with its first and last syllable on the screen. */
+function wordsOf(phrase: ChartPhrase, screen: Screen): Array<[string, number, number]> {
+  const first = screen.syllables[0]?.index ?? 0;
+  const last = screen.syllables.at(-1)?.index ?? -1;
+  const words: Array<[string, number, number]> = [];
+  for (const word of lineWords(phrase)) {
+    const from = Math.max(word[0]!, first);
+    const to = Math.min(word.at(-1)!, last);
+    if (from > to) continue;
+    const text = phrase.syllables
+      .slice(from, to + 1)
+      .map((syllable) => syllable.text)
+      .join("");
+    words.push([text, from - first, to - first]);
+  }
   return words;
 }
 
@@ -158,16 +180,46 @@ export async function runPreview(run: PreviewRun): Promise<{ result: PreviewAnsw
 
   const phrases: PreviewPage["phrases"] = excerpt.phrases.map((phrase) => {
     const layout = layoutPhrase(phrase, estimateWidth);
-    return { words: lineWords(phrase), layout, lines: pitchPolylines(layout, frames) };
+    const marks = marksOf(phrase.syllables);
+    const words = lineWords(phrase).map((word) => word.map((at) => phrase.syllables[at]!.text).join(""));
+    const screens: PageScreen[] = layout.screens.map((screen) => {
+      const syllables = screen.syllables.map((syllable): PageSyllable => ({
+        text: syllable.text,
+        start: syllable.start,
+        end: syllable.end,
+        midi: syllable.midi,
+        held: syllable.held,
+        connector: syllable.connector,
+        marker: syllable.marker,
+        textWidth: syllable.textWidth,
+        unsure: syllable.unsure,
+        onStrip: syllable.onStrip,
+        notes: syllable.notes.map((note): [number, number, number, number] => [
+          note.midi,
+          note.y,
+          note.start,
+          note.end,
+        ]),
+        x: syllable.box.x,
+        width: syllable.box.width,
+        baseline: syllable.box.baseline,
+      }));
+      return {
+        start: screen.start,
+        end: screen.end,
+        target: marks.target,
+        band: marks.band,
+        syllables,
+        words: wordsOf(phrase, screen),
+        trail: pitchPolylines(screen, frames),
+      };
+    });
+    return { text: words.join(" "), stage: layout.stage, screens };
   });
-  const syllables = phrases.reduce((total, phrase) => total + phrase.layout.syllables.length, 0);
-  const unsure = phrases.reduce(
-    (total, phrase) => total + phrase.layout.syllables.filter((syllable) => syllable.unsure).length,
+  const syllables = excerpt.phrases.reduce((total, phrase) => total + phrase.syllables.length, 0);
+  const unsure = excerpt.phrases.reduce(
+    (total, phrase) => total + phrase.syllables.filter(isUnsure).length,
     0,
-  );
-  const stageHeight = phrases.reduce(
-    (tallest, phrase) => Math.max(tallest, Math.ceil(phrase.layout.height)),
-    MIN_STAGE_HEIGHT,
   );
 
   const tempPath = resolve(tmpdir(), `pitch-preview-${process.pid}.mp3`);
@@ -181,13 +233,11 @@ export async function runPreview(run: PreviewRun): Promise<{ result: PreviewAnsw
   }
 
   const page = renderPreview({
-    file: basename(options.audioPath),
+    file: basename(options.chartPath),
     language: excerpt.language,
-    start: window.start,
-    end: window.end,
-    duration: excerpt.source.duration,
+    title: chart.source.title || basename(options.audioPath),
+    span: window.end - window.start,
     counts: { phrases: phrases.length, syllables, unsure },
-    stageHeight,
     phrases,
     audio,
   });

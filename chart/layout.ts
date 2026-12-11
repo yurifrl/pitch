@@ -1,16 +1,19 @@
 /**
  * Where one phrase of a chart goes on the singing screen's stage.
  *
- * The stage is 390 wide (the app's phone frame), with a gutter of note names on
- * the left and pitch on the vertical axis: one row per semitone, a word on the
- * row of its first note, and its x where its time falls. When two words on the
- * same row would touch, the later one slides right; when even that would run off
- * the stage, the text shrinks so that every word can stay on its note. Only when
- * a phrase is too dense for the smallest size does a word leave its row, and
- * `drifted` counts those — the preview exists to show this, not to hide it.
+ * The stage is the mock's band inside the phone frame: 390 wide and 428 tall,
+ * a gutter of note names on the left, one row per semitone, and the words
+ * spread across the width in the order they are sung. A word's x is not its
+ * time: every word gets the width its text needs, words sit 8px apart when their
+ * notes are neighbours and tuck 10px when they are rows apart, and whatever
+ * width is left over goes to the notes that are held. The now marker walks that
+ * axis line by line, so time maps to x through the words themselves.
+ *
+ * A phrase too long for one screen is cut in two at the word boundary nearest
+ * its time midpoint: nine words of 22px text is what one stage holds.
  *
  * Pure: no I/O and no font. Text is measured by the caller, so the build-time
- * preview can approximate it and the page can re-measure with the font it draws,
+ * preview can estimate it and the page can re-measure with the font it draws,
  * without either one owning the layout.
  */
 
@@ -22,61 +25,149 @@ import type { ChartPhrase, ChartSyllable, PitchFrame } from "./types";
 export type MeasureText = (text: string, fontSize: number) => number;
 
 export interface LayoutOptions {
-  /** Stage width, including the gutter. */
+  /** Stage width, gutter included. */
   width?: number;
   /** Left column reserved for note names. */
   gutter?: number;
+  /** Space kept right of the last word. */
   rightPad?: number;
-  /** Tallest the row band may get; more notes than fit shorten the rows. */
-  maxHeight?: number;
-  /** Rows always drawn, so a small phrase does not stretch to the whole stage. */
-  minRows?: number;
-  /** Preferred row height, shrunk to honour `maxHeight`. */
-  rowHeight?: number;
-  /** Space between two words on the same row. */
-  gap?: number;
-  /** Font sizes to try, largest first. */
-  sizes?: readonly number[];
+  /** Stage height; the rows share it with the strip. */
+  height?: number;
+  /** Space above the first row and under the last. */
+  pad?: number;
 }
 
 const DEFAULTS = {
   width: 390,
-  gutter: 44,
-  rightPad: 8,
-  maxHeight: 435,
-  minRows: 11,
-  rowHeight: 34,
-  gap: 6,
-  sizes: [16, 15, 14, 13, 12, 11, 10],
+  gutter: 40,
+  rightPad: 12,
+  height: 428,
+  pad: 5,
 } as const satisfies Required<LayoutOptions>;
 
-/** Space kept inside the stage above the top row and under the last one. */
-const EDGE = 4;
-/** Text height as a multiple of the font size. */
-const BAND = 1.05;
-/**
- * A word's drawn box, ascender to descender, is about 1.37 times its size. A row
- * shorter than that puts the text of two neighbouring semitones on top of each
- * other, so the font shrinks to fit the row before that can happen.
- */
-const ROW_FIT = 1.4;
-/** Size of the preview's "?" relative to the word, matching how the page draws it. */
-const MARKER_SCALE = 0.8;
-/** How far a word that left its row moves per lane, as a multiple of the font size:
- * more than a text's own height, so two stacked lanes never touch. */
-const LANE_STEP = 1.45;
+/** The phone frame the singing screen draws its stage in, as the mock draws it. */
+export const STAGE = {
+  width: DEFAULTS.width,
+  height: DEFAULTS.height,
+  gutter: DEFAULTS.gutter,
+  pad: DEFAULTS.pad,
+} as const;
+
+/** The mock's 22px, and the size below which a lyric stops being readable. */
+export const FONT_MAX = 22;
+export const FONT_MIN = 15;
+/** A row shorter than this multiple of the font stacks two semitones' text. */
+const ROW_FIT = 1.32;
+/** Rows always drawn, so a phrase of two notes does not stretch over the stage. */
+const MIN_ROWS = 11;
+/** A note this long gets the stretch line and its word split into letters. */
+export const HELD_SECONDS = 0.5;
+/** Space between two words whose notes are on the same or a neighbouring row. */
+const GAP_NEAR = 8;
+/** Rows further apart than that may tuck: their text never meets. */
+const GAP_FAR = -10;
+/** Width a held note's stretch line takes, and a stepped melisma connector. */
+const STRETCH = 22;
+const MELISMA = 40;
+/** A run longer than this is a glissando, not a melody: shown as its first note. */
+const MAX_NOTES = 3;
+/** Room the "?" of a guessed note takes after its text, as a multiple of the font. */
+const MARKER = 0.5;
+/** The band at the bottom for syllables with no note, and its text size. */
+const STRIP_HEIGHT = 32;
+const STRIP_FONT = 13;
+/** Baseline below a row's centre, as a multiple of the font. */
+const BASELINE = 0.35;
+/** Above this many syllables a phrase is cut into two screens. */
+export const MAX_SCREEN_SYLLABLES = 9;
+
 /** Chart confidence under which the eye is told to look: the editor's threshold. */
 export { UNSURE_CONFIDENCE as UNSURE_BELOW } from "./types";
-/** Baseline offset from a text's vertical centre. */
-const BASELINE = 0.35;
 
-export interface LayoutRow {
+export interface StageRow {
   midi: number;
-  /** Scientific name with the sharp sign the screen draws: "C♯4". */
+  /** Scientific name with the sharp the screen draws: "C♯4". */
   name: string;
+  /** The row is a black key, drawn darker with a quieter label. */
+  sharp: boolean;
   /** Vertical centre of the row. */
   y: number;
-  sharp: boolean;
+}
+
+export interface Stage {
+  width: number;
+  height: number;
+  gutter: number;
+  pad: number;
+  rowHeight: number;
+  fontSize: number;
+  /** The midi of the top row; the rows count down from it. */
+  top: number;
+  /** The rows drawn, top first. */
+  rows: StageRow[];
+  /** Bottom of the last row, where the strip starts. */
+  rowsBottom: number;
+  /** Height kept for syllables with no note; 0 when the phrase has none. */
+  stripHeight: number;
+  /** The size the strip's words are drawn at; smaller than the rows'. */
+  stripFont: number;
+}
+
+/** One note of a syllable, placed on its row. */
+export interface LayoutNote {
+  midi: number;
+  start: number;
+  end: number;
+  y: number;
+}
+
+/** Where a syllable's text is drawn. */
+export interface LayoutBox {
+  x: number;
+  width: number;
+  /** Where an SVG `<text>` puts its baseline. */
+  baseline: number;
+}
+
+export interface ScreenSyllable {
+  /** The syllable's text, spelled as the chart spells it. */
+  text: string;
+  /** The chart guessed this note: drawn in the guessing colour, with a mark. */
+  unsure: boolean;
+  /** Index into the phrase's syllables, for the page's own facts about it. */
+  index: number;
+  start: number;
+  end: number;
+  /** The row the word starts on: its first note, or null when it has none. */
+  midi: number | null;
+  /** Split into first and last letters, with a line between them. */
+  held: boolean;
+  /** Width reserved after the text for the stretch line or the steps. */
+  connector: number;
+  /** Width reserved after the text and the line for the "?" of a guessed note. */
+  marker: number;
+  /** Width the text itself was given; narrower than measured when the row is full. */
+  textWidth: number;
+  /** No note: the word lives on the strip at the bottom, not on a row. */
+  onStrip: boolean;
+  notes: LayoutNote[];
+  box: LayoutBox;
+}
+
+/** One screen of a phrase: one still of the stage, and the words on it. */
+export interface Screen {
+  start: number;
+  end: number;
+  stage: Stage;
+  syllables: ScreenSyllable[];
+}
+
+export interface PhraseLayout {
+  start: number;
+  end: number;
+  stage: Stage;
+  /** One screen, or two when the phrase is too long for one. */
+  screens: Screen[];
 }
 
 /** No note at all, or a confidence the editor would not sign off on. */
@@ -84,84 +175,51 @@ export function isUnsure(syllable: Pick<ChartSyllable, "confidence" | "notes">):
   return syllable.notes.length === 0 || syllable.confidence < UNSURE_CONFIDENCE;
 }
 
-export interface LayoutNote {
-  midi: number;
-  start: number;
-  end: number;
-  /** Left and right of the note bar, in stage pixels. */
-  x0: number;
-  x1: number;
-  /** Vertical centre of the note's row. */
-  y: number;
+/**
+ * A note the tracker only half heard. Drawn amber with a "?", so the eye knows
+ * the chart is guessing; a syllable with no note is a different thing and goes
+ * to the strip instead.
+ */
+export function isGuess(syllable: Pick<ChartSyllable, "confidence" | "notes">): boolean {
+  return syllable.notes.length > 0 && syllable.confidence < UNSURE_CONFIDENCE;
 }
 
-export interface LayoutBox {
-  x: number;
-  width: number;
-  /** Vertical centre of the text. */
-  y: number;
-  top: number;
-  bottom: number;
-  /** Where an SVG `<text>` puts its baseline. */
-  baseline: number;
-  /** 0 when the word sits on its own note's row; higher when it had to leave. */
-  lane: number;
-}
-
-export interface LayoutSyllable {
-  text: string;
-  start: number;
-  end: number;
-  /** The row the word sits on: its first note, or null when it has no note. */
-  midi: number | null;
-  confidence: number;
-  /** Below 0.6, or no note at all: the preview marks it for the eye. */
-  unsure: boolean;
-  /**
-   * Width reserved after the text for the preview's "?" mark, 0 when the word is
-   * not unsure. It is part of `box.width`, so the next word on the row slides
-   * past the mark instead of over it.
-   */
-  marker: number;
-  notes: LayoutNote[];
-  box: LayoutBox;
-}
-
-export interface PhraseLayout {
-  start: number;
-  end: number;
-  /** Marks of the time axis: the excerpt's edges, in stage pixels. */
-  left: number;
-  right: number;
-  fontSize: number;
-  rowHeight: number;
-  /** The rows drawn, top first. */
-  low: number;
-  high: number;
-  /** The phrase's own notes, without the rows added as air. */
-  notes: { low: number; high: number };
-  /** Top of the row band and the stage's full height. */
-  top: number;
-  height: number;
-  rowsBottom: number;
-  rows: LayoutRow[];
-  syllables: LayoutSyllable[];
-  /** Where words with no note live; null when every word has one. */
-  strip: { top: number; bottom: number } | null;
-  /** Words that left their own row because the phrase was too dense. */
-  drifted: number;
-}
-
-/** Left and right of the time axis, which every phrase in an excerpt shares. */
+/** Left and right of the axis the words are spread over, which every screen shares. */
 export function axisOf(options: LayoutOptions = {}): { left: number; right: number } {
   const opts = { ...DEFAULTS, ...options };
-  return { left: Math.min(opts.gutter, opts.width / 3), right: opts.width - opts.rightPad };
+  return { left: opts.gutter + 12, right: opts.width - opts.rightPad };
 }
 
+/** A syllable whose text closes its word, whatever the timing says. */
+const WORD_END = /[,;:.!?)"…]$/;
+
 /**
- * Lay out one phrase: the smallest of `sizes` (largest first) at which every
- * word stays on its own row, or the smallest size when none manages it.
+ * The line's syllables grouped into the words they were split from.
+ *
+ * The chart keeps syllables, not words, so the grouping is read off the text and
+ * the timing together. The aligner tiles a word's own span with no gap, so a
+ * syllable that starts after its predecessor ends opens a new word — and three
+ * things the timing cannot show are taken from the text: punctuation closes a
+ * word, a capital letter opens one, and a syllable the aligner gave no span at
+ * all (start and end the same instant) is its own word, because nothing tiles
+ * against it.
  */
+export function lineWords(phrase: { syllables: readonly ChartSyllable[] }): number[][] {
+  const words: number[][] = [];
+  let ended = Number.NEGATIVE_INFINITY;
+  let closed = true;
+  phrase.syllables.forEach((syllable, index) => {
+    const empty = syllable.end - syllable.start <= 1e-9;
+    const opens = closed || empty || syllable.start > ended + 1e-9 || /^\p{Lu}/u.test(syllable.text);
+    if (opens || words.length === 0) words.push([]);
+    words[words.length - 1]!.push(index);
+    ended = syllable.end;
+    closed = WORD_END.test(syllable.text);
+  });
+  return words;
+}
+
+/** Lay out one phrase: its stage, and one or two screens of words on it. */
 export function layoutPhrase(
   phrase: ChartPhrase,
   measure: MeasureText,
@@ -171,233 +229,345 @@ export function layoutPhrase(
   const syllables = [...phrase.syllables].sort((a, b) => a.start - b.start);
   const start = Math.min(phrase.start, syllables[0]?.start ?? phrase.start);
   const end = Math.max(phrase.end, syllables.at(-1)?.end ?? phrase.end, start + 0.001);
-
-  let smallest: PhraseLayout | null = null;
-  for (const fontSize of opts.sizes) {
-    const layout = layOut(syllables, start, end, fontSize, measure, opts);
-    if (layout.drifted === 0) return layout;
-    smallest = layout;
-  }
-  return smallest!;
-}
-
-function layOut(
-  syllables: readonly ChartPhrase["syllables"][number][],
-  start: number,
-  end: number,
-  fontSize: number,
-  measure: MeasureText,
-  opts: Required<LayoutOptions>,
-): PhraseLayout {
+  const stage = stageOf(syllables, opts);
+  const ranges = screensOf(syllables, start, end);
   const { left, right } = axisOf(opts);
-  const span = end - start;
-  const xOf = (time: number): number => left + ((Math.min(Math.max(time, start), end) - start) / span) * (right - left);
+  const avail = right - left;
 
-  const midis = syllables.flatMap((syllable) => syllable.notes.map((note) => note.midi));
-  const low = midis.length === 0 ? 60 : Math.min(...midis);
-  const high = midis.length === 0 ? 60 : Math.max(...midis);
-
-  // One row of air above and below, then rows until the stage is tall enough
-  // that a small phrase does not stretch into a huge arc.
-  let rowLow = low - 1;
-  let rowHigh = high + 1;
-  while (rowHigh - rowLow + 1 < opts.minRows) {
-    rowHigh += 1;
-    if (rowHigh - rowLow + 1 < opts.minRows) rowLow -= 1;
-  }
-  const rowCount = rowHigh - rowLow + 1;
-  const rowHeight = Math.max(12, Math.min(opts.rowHeight, Math.floor(opts.maxHeight / rowCount)));
-  // A phrase spanning two octaves gets short rows, and a 16px word on a 12px row
-  // would touch the rows above and below: the font gives way before the rows do.
-  const size = Math.min(fontSize, rowHeight / ROW_FIT);
-  const yOf = (midi: number): number => (rowHigh - midi + 0.5) * rowHeight;
-
-  const band = size * BAND;
-  const half = band / 2;
-  const laneStep = size * LANE_STEP;
-  const rowsBottom = rowCount * rowHeight;
-  const stripTop = rowsBottom + EDGE;
-  const inner = right - left;
-
-  const placed: LayoutBox[] = [];
-  const collides = (x: number, y: number, width: number): LayoutBox | undefined =>
-    placed.find(
-      (box) =>
-        x < box.x + box.width + opts.gap &&
-        box.x < x + width + opts.gap &&
-        y - half < box.bottom &&
-        box.top < y + half,
+  // The rows set the tallest font; the fullest screen may still ask for less.
+  for (let font = stage.fontSize; font >= FONT_MIN; font -= 0.5) {
+    stage.fontSize = font;
+    const fits = ranges.every(
+      ([from, to]) => usedWidth(syllables.slice(from, to), font, stage, measure) <= avail,
     );
-
-  /**
-   * First x near the word's time where a box of `width` clears its neighbours.
-   *
-   * Right first, then left. A word whose time falls so close to the right edge
-   * that it cannot be drawn there starts clamped to the edge; and when several
-   * words share an instant — a line the aligner collapsed — they line up beside
-   * each other on their own row instead of piling into a column, which keeps the
-   * pitch readable and still shows the crowd for what it is.
-   */
-  const slide = (from: number, y: number, width: number): number | null => {
-    const start = Math.max(left, Math.min(from, right - width));
-    let x = start;
-    for (let guard = 0; guard <= placed.length; guard += 1) {
-      const hit = collides(x, y, width);
-      if (hit === undefined) return x;
-      x = hit.x + hit.width + opts.gap;
-      if (x + width > right) break;
-    }
-    x = start;
-    for (let guard = 0; guard <= placed.length; guard += 1) {
-      const hit = collides(x, y, width);
-      if (hit === undefined) return x;
-      x = hit.x - width - opts.gap;
-      if (x < left) break;
-    }
-    return null;
-  };
-
-  /**
-   * The first lane whose row is free, from the word's true x rightwards. Each
-   * blocked lane is blocked by a different box, so one try per placed box finds
-   * a free lane when there is one; null means every lane is taken.
-   */
-  const placeBox = (from: number, width: number, centreOf: (lane: number) => number): LayoutBox | null => {
-    for (let lane = 0; lane <= placed.length; lane += 1) {
-      const y = centreOf(lane);
-      const x = slide(from, y, width);
-      if (x !== null) {
-        return { x, width, y, top: y - half, bottom: y + half, baseline: y + size * BASELINE, lane };
-      }
-    }
-    return null;
-  };
-
-  let stripLanes = 0;
-  let stacked = 0;
-  for (const syllable of syllables) {
-    // The "?" is drawn after the word, so its width belongs to the word's box:
-    // reserving it here is what keeps a short unsure syllable from being squeezed
-    // to make room for the mark.
-    const marker = isUnsure(syllable) ? measure("?", size * MARKER_SCALE) + 2 : 0;
-    const midi = syllable.notes[0]?.midi ?? null;
-    const width = Math.min(Math.max(measure(syllable.text, size) + marker, 1), inner);
-    const from = xOf(syllable.start);
-    const centreOf =
-      midi === null
-        ? (lane: number): number => stripTop + half + lane * laneStep
-        : (lane: number): number => yOf(midi) - lane * laneStep;
-    let box = placeBox(from, width, centreOf);
-    if (box === null) {
-      // Every lane is taken. A word the singer needs is never dropped and never
-      // drawn on top of another, so it takes a fresh lane of its own; `stacked`
-      // is what tells the size loop this phrase needs a smaller font.
-      const lane = placed.length;
-      const y = centreOf(lane);
-      const x = Math.max(left, Math.min(from, right - width));
-      box = { x, width, y, top: y - half, bottom: y + half, baseline: y + size * BASELINE, lane };
-      stacked += 1;
-    }
-    if (midi === null) stripLanes = Math.max(stripLanes, box.lane + 1);
-    placed.push(box);
+    if (fits) break;
   }
 
-  const strip = stripLanes === 0 ? null : { top: stripTop, bottom: stripTop + stripLanes * laneStep };
-  const minTop = Math.min(0, ...placed.map((box) => box.top));
-  const maxBottom = Math.max(rowsBottom, strip?.bottom ?? rowsBottom, ...placed.map((box) => box.bottom));
-  const shift = EDGE - minTop;
-  const height = maxBottom - minTop + EDGE * 2;
-  const top = shift;
-
-  const y = (midi: number): number => top + (rowHigh - midi + 0.5) * rowHeight;
-
-  const rows: LayoutRow[] = [];
-  for (let midi = rowHigh; midi >= rowLow; midi -= 1) {
-    const name = midiToNoteName(midi).replace("#", "♯");
-    rows.push({ midi, name, y: y(midi), sharp: name.includes("♯") });
-  }
-
-  const laid: LayoutSyllable[] = syllables.map((syllable, index) => {
-    const box = placed[index]!;
+  const screens = ranges.map(([from, to]) => {
+    const onScreen = syllables.slice(from, to);
     return {
-      text: syllable.text,
-      start: syllable.start,
-      end: syllable.end,
-      midi: syllable.notes[0]?.midi ?? null,
-      confidence: syllable.confidence,
-      marker: isUnsure(syllable) ? Math.min(measure("?", size * MARKER_SCALE) + 2, box.width) : 0,
-      unsure: isUnsure(syllable),
-      notes: syllable.notes.map((note) => {
-        const x0 = xOf(note.start);
-        const x1 = Math.max(xOf(note.end), x0 + 1);
-        return { midi: note.midi, start: note.start, end: note.end, x0, x1, y: y(note.midi) };
-      }),
-      box: { ...box, y: box.y + shift, top: box.top + shift, bottom: box.bottom + shift, baseline: box.baseline + shift },
+      start: onScreen[0]!.start,
+      end: onScreen.at(-1)!.end,
+      stage,
+      syllables: place(onScreen, from, stage, measure, opts),
     };
   });
+  return { start, end, stage, screens };
+}
 
-  return {
-    start,
-    end,
-    left,
-    right,
-    fontSize: size,
+/** The rows, their height and the font the phrase's semitone range allows. */
+function stageOf(syllables: readonly ChartSyllable[], opts: Required<LayoutOptions>): Stage {
+  let low = Number.POSITIVE_INFINITY;
+  let high = Number.NEGATIVE_INFINITY;
+  for (const syllable of syllables) {
+    for (const note of syllable.notes) {
+      low = Math.min(low, note.midi);
+      high = Math.max(high, note.midi);
+    }
+  }
+  const pitched = high >= low;
+  const stripHeight = syllables.some((syllable) => syllable.notes.length === 0) ? STRIP_HEIGHT : 0;
+  const band = opts.height - 2 * opts.pad - stripHeight;
+  const span = pitched ? high - low + 1 : 0;
+  // Three rows of air above and below, like the mock, until the range needs them.
+  const room = Math.max(MIN_ROWS, Math.floor(band / (FONT_MIN * ROW_FIT)));
+  const rows = Math.min(Math.max(MIN_ROWS, span + 3), room);
+  const rowHeight = band / rows;
+  // Rows always fit FONT_MIN, because the row count is capped by that size.
+  const fontSize = Math.min(FONT_MAX, Math.max(FONT_MIN, Math.floor((rowHeight / ROW_FIT) * 2) / 2));
+  // Centre the range in the rows; a phrase with no note sits around C4.
+  const top = pitched ? high + Math.max(0, Math.floor((rows - span) / 2)) : 60 + Math.floor(rows / 2);
+  const stage: Stage = {
+    width: opts.width,
+    height: opts.height,
+    gutter: opts.gutter,
+    pad: opts.pad,
     rowHeight,
-    low: rowLow,
-    high: rowHigh,
-    notes: { low, high },
+    fontSize,
     top,
-    height,
-    rowsBottom: rowsBottom + shift,
-    rows,
-    syllables: laid,
-    strip: strip === null ? null : { top: strip.top + shift, bottom: strip.bottom + shift },
-    drifted: stacked + laid.filter((syllable) => syllable.midi !== null && syllable.box.lane > 0).length,
+    rows: [],
+    rowsBottom: opts.pad + rows * rowHeight,
+    stripHeight,
+    stripFont: STRIP_FONT,
+  };
+  for (let i = 0; i < rows; i += 1) {
+    const midi = top - i;
+    const name = midiToNoteName(midi).replace("#", "♯");
+    stage.rows.push({ midi, name, sharp: name.includes("♯"), y: rowY(stage, midi) });
+  }
+  return stage;
+}
+
+/** Vertical centre of a row; a fractional midi lands between two of them. */
+function rowY(stage: Stage, midi: number): number {
+  const y = stage.pad + (stage.top - midi) * stage.rowHeight + stage.rowHeight / 2;
+  return Math.min(Math.max(y, stage.pad + 1), stage.rowsBottom - 1);
+}
+
+/** Syllable ranges of the phrase's screens: one, or two split at a word boundary. */
+function screensOf(
+  syllables: readonly ChartSyllable[],
+  start: number,
+  end: number,
+): Array<[number, number]> {
+  if (syllables.length <= MAX_SCREEN_SYLLABLES) return [[0, syllables.length]];
+  const middle = (start + end) / 2;
+  const boundaries = lineWords({ syllables })
+    .slice(1)
+    .map((word) => word[0]!);
+  const split =
+    boundaries.length === 0
+      ? Math.ceil(syllables.length / 2)
+      : boundaries.reduce((best, at) =>
+          Math.abs(syllables[at]!.start - middle) < Math.abs(syllables[best]!.start - middle) ? at : best,
+        );
+  return [
+    [0, split],
+    [split, syllables.length],
+  ];
+}
+/** A syllable's share of the width, before it is placed. */
+interface Part {
+  index: number;
+  start: number;
+  end: number;
+  midi: number | null;
+  held: boolean;
+  onStrip: boolean;
+  /** The chart guessed, or gave the syllable more notes than a stage may show. */
+  unsure: boolean;
+  /** Width of the text alone. */
+  text: number;
+  connector: number;
+  marker: number;
+  /** What the word asks for: text, line and mark. */
+  natural: number;
+  /** Share of the leftover width, which only held notes claim. */
+  weight: number;
+  notes: LayoutNote[];
+}
+
+function partOf(
+  syllable: ChartSyllable,
+  index: number,
+  font: number,
+  stage: Stage,
+  measure: MeasureText,
+): Part {
+  const onStrip = syllable.notes.length === 0;
+  // A stage shows a note or two of a run: a glissando through seven semitones has
+  // nothing to read, so the run collapses to the note it starts on and the word
+  // says so with the guess mark instead.
+  const many = syllable.notes.length > MAX_NOTES;
+  const melisma = syllable.notes.length >= 2 && !many;
+  const held = !onStrip && (melisma || syllable.end - syllable.start >= HELD_SECONDS);
+  const size = onStrip ? STRIP_FONT : font;
+  const text = measure(syllable.text, size);
+  const connector = held ? (melisma ? MELISMA : STRETCH) : 0;
+  const guess = !onStrip && (many || syllable.confidence < UNSURE_CONFIDENCE);
+  const marker = guess ? size * MARKER : 0;
+  return {
+    index,
+    start: syllable.start,
+    end: syllable.end,
+    midi: syllable.notes[0]?.midi ?? null,
+    held,
+    onStrip,
+    unsure: guess,
+    text,
+    connector,
+    marker,
+    natural: text + connector + marker,
+    weight: held ? syllable.end - syllable.start : 0,
+    notes: (many ? syllable.notes.slice(0, 1) : syllable.notes).map((note) => ({
+      midi: note.midi,
+      start: note.start,
+      end: note.end,
+      y: rowY(stage, note.midi),
+    })),
   };
 }
 
 /**
- * The measured pitch drawn onto a laid-out phrase, as polylines in stage pixels.
+ * Space between two words: rows apart may tuck, neighbours keep their distance.
  *
- * A phrase's window can carry the tail of the line before it, and a single frame
- * far from the phrase's own notes would flatten every visible step, so frames
- * more than `semitones` outside the phrase's range (and outside the rows drawn)
- * are dropped. Unvoiced frames break the line rather than bridging the gap, and
- * long windows are sampled down to `maxPoints`, because these lines travel to
- * the preview page inside its own HTML.
+ * A word with no note sits on the strip, alone in its band, so tucking it
+ * buys nothing and would run its text into the word beside it.
  */
-export function pitchPolylines(
-  layout: PhraseLayout,
-  frames: readonly PitchFrame[],
-  options: { semitones?: number; maxPoints?: number } = {},
-): Array<Array<[number, number]>> {
-  const semitones = options.semitones ?? 3;
-  const maxPoints = options.maxPoints ?? 260;
-  const lowest = Math.max(layout.notes.low - semitones, layout.low);
-  const highest = Math.min(layout.notes.high + semitones, layout.high);
-
-  const inside: PitchFrame[] = [];
-  for (const frame of frames) {
-    if (frame.time < layout.start || frame.time > layout.end) continue;
-    inside.push(frame);
-  }
-  const step = Math.max(1, Math.ceil(inside.length / Math.max(maxPoints, 1)));
-
-  const lines: Array<Array<[number, number]>> = [];
-  let run: Array<[number, number]> = [];
-  for (let index = 0; index < inside.length; index += step) {
-    const frame = inside[index]!;
-    const midi = hzToMidi(frame.hz);
-    if (midi === null || midi < lowest || midi > highest) {
-      if (run.length > 1) lines.push(run);
-      run = [];
-      continue;
-    }
-    const x = layout.left + ((frame.time - layout.start) / (layout.end - layout.start)) * (layout.right - layout.left);
-    const y = layout.top + (layout.high - midi + 0.5) * layout.rowHeight;
-    run.push([Math.round(x), Math.round(y)]);
-  }
-  if (run.length > 1) lines.push(run);
-  return lines;
+function gapBetween(previous: Part, next: Part): number {
+  if (previous.midi === null || next.midi === null) return GAP_NEAR;
+  return Math.abs(previous.midi - next.midi) <= 1 ? GAP_NEAR : GAP_FAR;
 }
 
+function usedWidth(
+  syllables: readonly ChartSyllable[],
+  font: number,
+  stage: Stage,
+  measure: MeasureText,
+): number {
+  let used = 0;
+  let previous: Part | null = null;
+  syllables.forEach((syllable, i) => {
+    const part = partOf(syllable, i, font, stage, measure);
+    if (previous) used += gapBetween(previous, part);
+    used += part.natural;
+    previous = part;
+  });
+  return used;
+}
+
+/**
+ * Spread the words across the axis. The air between words goes first when the
+ * row is full, then the words themselves shrink into their boxes; the page
+ * squeezes any text that still overflows the box it was given.
+ */
+function place(
+  syllables: readonly ChartSyllable[],
+  base: number,
+  stage: Stage,
+  measure: MeasureText,
+  opts: Required<LayoutOptions>,
+): ScreenSyllable[] {
+  const { left, right } = axisOf(opts);
+  const avail = right - left;
+  const parts = syllables.map((syllable, i) => partOf(syllable, i + base, stage.fontSize, stage, measure));
+  const gaps = parts.map((part, i) => (i === 0 ? 0 : gapBetween(parts[i - 1]!, part)));
+  const natural = parts.reduce((total, part) => total + part.natural, 0);
+  const positive = gaps.reduce((total, gap) => total + Math.max(0, gap), 0);
+  const negative = gaps.reduce((total, gap) => total + Math.min(0, gap), 0);
+
+  let gapScale = 1;
+  if (natural + positive + negative > avail && positive > 0) {
+    gapScale = Math.max(0, (avail - natural - negative) / positive);
+  }
+  const used = natural + positive * gapScale + negative;
+  const squeeze = used > avail ? avail / used : 1;
+  const spare = Math.max(0, avail - used);
+  const weight = parts.reduce((total, part) => total + part.weight, 0);
+
+  let cursor = left;
+  return parts.map((part, i) => {
+    const gap = gaps[i]!;
+    cursor += gap > 0 ? gap * gapScale : gap;
+    const grow = weight > 0 && part.weight > 0 ? (spare * part.weight) / weight : 0;
+    const width = part.natural * squeeze + grow;
+    const box: LayoutBox = {
+      x: cursor,
+      width,
+      baseline: part.onStrip
+        ? stage.rowsBottom + stage.stripHeight / 2 + STRIP_FONT * BASELINE
+        : rowY(stage, part.midi ?? stage.rows[0]!.midi) + stage.fontSize * BASELINE,
+    };
+    cursor += width;
+    const syllable = syllables[i]!;
+    return {
+      text: syllable.text,
+      unsure: part.unsure,
+      index: part.index,
+      start: part.start,
+      end: part.end,
+      midi: part.midi,
+      held: part.held,
+      connector: part.connector * squeeze,
+      marker: part.marker * squeeze,
+      textWidth: part.text * squeeze,
+      onStrip: part.onStrip,
+      notes: part.notes,
+      box,
+    };
+  });
+}
+
+/** Where on the axis a time falls: through the words, line by line. */
+export function timeToX(screen: Screen, time: number): number {
+  const first = screen.syllables[0];
+  const last = screen.syllables.at(-1);
+  if (!first || !last) return screen.stage.gutter;
+  if (time <= first.start) return first.box.x;
+  for (const syllable of screen.syllables) {
+    if (time <= syllable.end) {
+      if (time < syllable.start) return syllable.box.x;
+      return syllable.box.x + ((time - syllable.start) / (syllable.end - syllable.start)) * syllable.box.width;
+    }
+  }
+  return last.box.x + last.box.width;
+}
+
+export interface TrailOptions {
+  /** Points are thinned to this many per screen. */
+  maxPoints?: number;
+  /** A silence longer than this ends the line rather than bridging it. */
+  gapSeconds?: number;
+  /** Two readings further apart than this are two notes, not one glide. */
+  maxJump?: number;
+  /** Distance two points must differ by, in pixels, to both be kept. */
+  minStep?: number;
+}
+
+/**
+ * The measured pitch drawn onto a laid-out screen, as polylines in stage pixels.
+ *
+ * Every line break is a fact the eye needs: a frame with no voice, a silence,
+ * a jump no voice makes in one frame, or a reading off the rows the stage draws.
+ * Each of those ends the line instead of being bridged, because bridging draws a
+ * vertical bar where the tracker was wrong, and clamping draws a false one along
+ * the edge. Only the readings inside the rows are drawn at all.
+ */
+export function pitchPolylines(
+  screen: Screen,
+  frames: readonly PitchFrame[],
+  options: TrailOptions = {},
+): Array<Array<[number, number]>> {
+  const { maxPoints = 240, gapSeconds = 0.03, maxJump = 3, minStep = 1.6 } = options;
+  const stage = screen.stage;
+  const top = stage.rows[0]!.midi;
+  const bottom = stage.rows.at(-1)!.midi;
+  const lines: Array<Array<[number, number]>> = [];
+  let run: Array<[number, number]> = [];
+  let previous: [number, number] | null = null;
+  let lastTime = Number.NEGATIVE_INFINITY;
+  let lastMidi: number | null = null;
+
+  const flush = (): void => {
+    if (run.length > 1) lines.push(run);
+    run = [];
+    previous = null;
+    lastMidi = null;
+  };
+
+  for (const frame of frames) {
+    if (frame.time < screen.start - 0.001 || frame.time > screen.end + 0.001) continue;
+    const midi = hzToMidi(frame.hz);
+    if (midi === null || midi > top || midi < bottom) {
+      flush();
+      lastTime = frame.time;
+      continue;
+    }
+    if (frame.time - lastTime > gapSeconds) flush();
+    if (lastMidi !== null && Math.abs(midi - lastMidi) > maxJump) flush();
+    lastTime = frame.time;
+    lastMidi = midi;
+    const point: [number, number] = [
+      Math.round(timeToX(screen, frame.time) * 10) / 10,
+      Math.round(rowY(stage, midi) * 10) / 10,
+    ];
+    if (previous && Math.abs(point[0] - previous[0]) < minStep && Math.abs(point[1] - previous[1]) < minStep) {
+      continue;
+    }
+    run.push(point);
+    previous = point;
+  }
+  flush();
+
+  return lines.map((line) => decimate(line, maxPoints));
+}
+
+/** Keep a long line's shape while writing fewer points. */
+function decimate(line: Array<[number, number]>, maxPoints: number): Array<[number, number]> {
+  if (line.length <= maxPoints) return line;
+  const step = line.length / maxPoints;
+  const kept: Array<[number, number]> = [];
+  for (let i = 0; i < maxPoints; i += 1) kept.push(line[Math.floor(i * step)]!);
+  kept.push(line.at(-1)!);
+  return kept;
+}
