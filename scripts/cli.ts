@@ -19,51 +19,23 @@ import { CLICK_SAMPLE_RATE, clickSamples } from "../chart/clicks";
 import { elevenLabsTimer, elevenLabsTiming, type SavedElevenLabs } from "../timing/elevenlabs";
 import { timeLyrics } from "../timing/lyrics";
 import { flattenPhrases } from "../timing/types";
-import type { AudioInput, TimedLyrics, TimingResult } from "../timing/types";
+import type { AudioInput, LyricTimer, TimedLyrics, TimingResult } from "../timing/types";
 import { audioDuration, mixWithSong } from "./audio";
 import { UsageError } from "./errors";
+import { first, outDirOf, parseFlags, refusePositionals, required } from "./options";
 import { renderReport, type StageTiming } from "./report";
 import { writeWav } from "./wav";
 
 export { UsageError };
+// The preview commands import their flags from here; the one implementation
+// lives in ./options, so nothing has to change on their side.
+export { first, parseFlags, required };
 
 /** The one timing service, which names the files a run writes. */
 export const SERVICE = "elevenlabs";
 
 /** Where the key comes from; named in the error, never printed. */
 const KEY_ENV = "ELEVENLABS_API_KEY";
-
-/** `--name value`, `--name=value`, and repeatable flags collected as arrays. */
-export function parseFlags(argv: readonly string[]): {
-  flags: Record<string, string[]>;
-  positionals: string[];
-} {
-  const flags: Record<string, string[]> = {};
-  const positionals: string[] = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index]!;
-    if (!token.startsWith("--")) {
-      positionals.push(token);
-      continue;
-    }
-    const equals = token.indexOf("=");
-    const name = equals >= 0 ? token.slice(2, equals) : token.slice(2);
-    const inline = equals >= 0 ? token.slice(equals + 1) : null;
-    const next = argv[index + 1];
-    const value = inline ?? (next !== undefined && !next.startsWith("--") ? argv[++index]! : "");
-    (flags[name] ??= []).push(value);
-  }
-  return { flags, positionals };
-}
-
-export const first = (flags: Record<string, string[]>, name: string): string | undefined =>
-  flags[name]?.[0];
-
-export function required(flags: Record<string, string[]>, name: string): string {
-  const value = first(flags, name);
-  if (value === undefined || value === "") throw new UsageError(`missing --${name}`);
-  return value;
-}
 
 export interface RunOptions {
   lyricsPath: string;
@@ -74,31 +46,16 @@ export interface RunOptions {
   language: string | undefined;
 }
 
-/** Default output folder: `out/<song name>`, never the song's own folder. */
-function defaultOutDir(audioPath: string | null, fromDir: string | null): string {
-  const named = audioPath ?? fromDir;
-  const stem = named === null ? "song" : basename(named).replace(/\.[^.]+$/, "");
-  return resolve("out", stem);
-}
-
 /** Read the flags into options, refusing anything ambiguous before any work. */
 export function parseRunOptions(argv: readonly string[]): RunOptions {
   const { flags, positionals } = parseFlags(argv);
-  if (positionals.length > 0) {
-    throw new UsageError(`unexpected argument "${positionals[0]}"; every input is a flag`);
-  }
+  refusePositionals(positionals);
   const audioPath = first(flags, "audio") ?? null;
   const fromDir = first(flags, "from") ?? null;
   if (audioPath === null && fromDir === null) {
     throw new UsageError("give --audio <song> to call the service, or --from <folder> to replay a saved answer");
   }
-  const requested = first(flags, "out");
-  const outDir = requested === undefined || requested === "" ? defaultOutDir(audioPath, fromDir) : resolve(requested);
-  const fixtureDir = resolve("fixtures");
-  if (outDir === fixtureDir || outDir.startsWith(`${fixtureDir}/`)) {
-    throw new UsageError(`--out ${outDir} is inside the committed fixtures; pick another folder`);
-  }
-
+  const outDir = outDirOf(first(flags, "out"), audioPath, fromDir);
   const lyrics = first(flags, "lyrics");
   // A saved folder carries its own lyrics.txt, so replaying needs no flag.
   const lyricsPath =

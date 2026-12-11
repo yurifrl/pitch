@@ -23,7 +23,8 @@ import type { SongChart } from "../chart/types";
 import { framesOf, pitchClient, readAnswer, type PitchAnswer } from "../pitch/client";
 import { flattenPhrases, readTimedLyrics, type TimedLyrics } from "../timing/types";
 import { mixWithSong } from "./audio";
-import { first, parseFlags, required, UsageError } from "./cli";
+import { UsageError } from "./errors";
+import { first, outDirOf, parseFlags, refusePositionals, required } from "./options";
 import { writeWav } from "./wav";
 
 /** The files this command writes, in the order it writes them. */
@@ -47,19 +48,10 @@ export interface PitchRunOptions {
   title: string | null;
 }
 
-/** Default output folder: `out/<song name>`, never the song's own folder. */
-function defaultOutDir(audioPath: string | null, fromDir: string | null): string {
-  const named = audioPath ?? fromDir;
-  const stem = named === null ? "song" : basename(named).replace(/\.[^.]+$/, "");
-  return resolve("out", stem);
-}
-
 /** Read the flags into options, refusing anything ambiguous before any work. */
 export function parsePitchOptions(argv: readonly string[]): PitchRunOptions {
   const { flags, positionals } = parseFlags(argv);
-  if (positionals.length > 0) {
-    throw new UsageError(`unexpected argument "${positionals[0]}"; every input is a flag`);
-  }
+  refusePositionals(positionals);
   const audioPath = first(flags, "audio") ?? null;
   const fromDir = first(flags, "from") ?? null;
   if (audioPath === null && fromDir === null) {
@@ -76,12 +68,7 @@ export function parsePitchOptions(argv: readonly string[]): PitchRunOptions {
   if (fromDir === null && (server === null || server === "")) {
     throw new UsageError("missing --server; a live run needs the pitch service's base URL");
   }
-  const requested = first(flags, "out");
-  const outDir = requested === undefined || requested === "" ? defaultOutDir(audioPath, fromDir) : resolve(requested);
-  const fixtureDir = resolve("fixtures");
-  if (outDir === fixtureDir || outDir.startsWith(`${fixtureDir}/`)) {
-    throw new UsageError(`--out ${outDir} is inside the committed fixtures; pick another folder`);
-  }
+  const outDir = outDirOf(first(flags, "out"), audioPath, fromDir);
   const title = first(flags, "title");
   return {
     audioPath,
