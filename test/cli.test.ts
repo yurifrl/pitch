@@ -69,6 +69,42 @@ describe("a --from run", () => {
       await rm(outDir, { recursive: true, force: true });
     }
   });
+
+  test("refuses a saved answer that names no language, unless --language does", async () => {
+    const fromDir = resolve(ROOT, "out", `cli-nolang-src-${process.pid}`);
+    const outDir = resolve(ROOT, "out", `cli-nolang-${process.pid}`);
+    await mkdir(fromDir, { recursive: true });
+    try {
+      const saved = (await Bun.file(resolve(ROOT, "fixtures/song/elevenlabs.raw.json")).json()) as Record<
+        string,
+        unknown
+      >;
+      await Bun.write(
+        resolve(fromDir, "elevenlabs.raw.json"),
+        JSON.stringify({ ...saved, language: null }),
+      );
+      await Bun.write(resolve(fromDir, "lyrics.txt"), Bun.file(resolve(ROOT, "fixtures/song/lyrics.txt")));
+
+      let error: unknown;
+      try {
+        await runSurvey({ options: parseRunOptions(["--from", fromDir, "--out", outDir]), env: {} });
+      } catch (thrown) {
+        error = thrown;
+      }
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as Error).message).toContain("--language");
+      // The refusal comes before any output.
+      expect(await readdir(outDir).catch(() => [] as string[])).toEqual([]);
+
+      // Naming the language by hand is enough.
+      const named = parseRunOptions(["--from", fromDir, "--out", outDir, "--language", "pt"]);
+      const { report } = await runSurvey({ options: named, env: {} });
+      expect(report).toContain("3 lines, pt,");
+    } finally {
+      await rm(fromDir, { recursive: true, force: true });
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("parseRunOptions", () => {

@@ -191,3 +191,27 @@ describe("the committed real answer", () => {
     expect(timed.phrases[1]!.start).toBe(37.24);
   });
 });
+
+describe("the language", () => {
+  const heard: TimingResult = { ...answer([{ text: "la", start: 0, end: 0.5 }]), language: null };
+
+  test("is required, and never falls back to English", () => {
+    const silent = { ...heard, language: null };
+    expect(() => timeLyrics(silent, "la la", { durationSeconds: 2 })).toThrow(TimingError);
+    expect(() => timeLyrics(silent, "la la", { durationSeconds: 2 })).toThrow(/no language given/);
+  });
+
+  test("is refused when there are no syllable rules for it", () => {
+    expect(() => timeLyrics({ ...heard, language: "de" }, "la la", { durationSeconds: 2 })).toThrow(
+      /no syllable rules/,
+    );
+  });
+
+  test("takes a regional tag and takes the rules from its base", () => {
+    const pt = timeLyrics({ ...heard, language: "pt-BR" }, "la la", { durationSeconds: 2 });
+    const en = timeLyrics({ ...heard, language: "en-US" }, "la la", { durationSeconds: 2 });
+    expect(pt.language).toBe("pt-BR");
+    expect(en.language).toBe("en-US");
+    expect(flattenPhrases(pt).map((unit) => unit.text)).toEqual(["la", "la"]);
+  });
+});

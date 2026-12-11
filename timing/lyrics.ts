@@ -190,6 +190,12 @@ export function timeLyrics(result: TimingResult, lyrics: string, options: TimeLy
   const words = lyricWords(lyrics);
   const heard = heardTokens(result);
   const language = options.language ?? result.language;
+  if (language === null || language === undefined || language === "") {
+    throw new TimingError(
+      "language",
+      "no language given; pass --language or use a timing file that names one",
+    );
+  }
 
   // Positional, because the service was handed this exact text: an alignment
   // gives back one word per word, in order, with no room to drift.

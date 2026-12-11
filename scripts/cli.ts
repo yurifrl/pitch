@@ -200,8 +200,12 @@ async function surveyOne(
   } = options.fromDir === null
     ? await surveyLive(options, audio!, durationSeconds, lyrics, env, log)
     : await surveySaved(options);
+  const language = options.language ?? result.language;
+  if (language === null || language === undefined || language === "") {
+    throw new UsageError("no language: pass --language pt or en, or use a saved answer that names one");
+  }
   const timed = timeLyrics(result, lyrics, {
-    language: options.language,
+    language,
     durationSeconds: songSeconds,
   });
 

@@ -6,8 +6,9 @@ const en = (word: string): string => splitSyllables(word, "en").join("-");
 
 describe("splitSyllables in Portuguese", () => {
   // Portuguese is where the spelling rules earn their keep: nasal vowels stay
-  // with their consonant, "lh"/"nh"/"rr" never split, and a falling diphthong is
-  // one syllable while a stressed hiatus is two.
+  // with their consonant, "lh"/"nh" never split, a doubled r or s breaks between
+  // its two letters, and a falling diphthong is one syllable while a stressed
+  // hiatus is two.
   test("splits a plain word at the consonant run", () => {
     expect(pt("cantar")).toBe("can-tar");
     expect(pt("saudade")).toBe("sau-da-de");
@@ -31,7 +32,14 @@ describe("splitSyllables in Portuguese", () => {
   test("keeps a digraph together", () => {
     expect(pt("gigante")).toBe("gi-gan-te");
     expect(pt("rainha")).toBe("rai-nha");
-    expect(pt("guitarra")).toBe("gui-ta-rra");
+    expect(pt("trabalho")).toBe("tra-ba-lho");
+  });
+
+  test("breaks a doubled r or s between its two letters, as a singer does", () => {
+    expect(pt("nossas")).toBe("nos-sas");
+    expect(pt("guitarra")).toBe("gui-tar-ra");
+    expect(pt("carro")).toBe("car-ro");
+    expect(pt("gonna")).toBe("gon-na");
   });
 
   test("cuts at a written hyphen and drops it from the syllable", () => {
@@ -44,12 +52,13 @@ describe("splitSyllables in English", () => {
   // a single consonant goes with the next vowel. That gets "fam-i-ly" wrong as
   // "fa-mi-ly"; English is the fallback language and the report marks the rows
   // it is unsure about, so the rule stays small.
-  test("splits five ordinary words", () => {
+  test("splits six ordinary words", () => {
     expect(en("beautiful")).toBe("beau-ti-ful");
     expect(en("family")).toBe("fa-mi-ly");
     expect(en("important")).toBe("im-por-tant");
     expect(en("singing")).toBe("sin-ging");
     expect(en("hello")).toBe("hel-lo");
+    expect(en("gonna")).toBe("gon-na");
   });
 
   test("leaves a one-syllable word alone", () => {

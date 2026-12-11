@@ -10,17 +10,25 @@
  * is trying to hear.
  *
  * Portuguese: onset maximisation over the consonant run between vowels, with
- * digraphs kept whole (ch, lh, nh, rr, ss, sc, xc, qu, gu). Falling diphthongs
- * (noite, saudade) merge unless the semivowel carries the accent, which is what
- * an accent on i/u is for (sa-í-a, ba-ú). A rising glide (sé-rie, pá-tria) needs
- * the stress to be knowable, so it merges only when the word carries an accent
- * elsewhere. Known cost of staying dictionary-free: a stressed semivowel with no
- * accent to show it (ra-i-nha) is merged (rai-nha) and loses one onset.
+ * the onset digraphs kept whole (ch, lh, nh, qu, gu). A doubled r or s is two
+ * letters with a syllable boundary between them, which is where a singer breaks
+ * the long sound: nos-sas, gon-na, gui-tar-ra, car-ro. An s followed by another
+ * consonant is a coda plus an onset, so it splits too: nas-cer, ex-ce-to.
+ * Falling diphthongs (noite, saudade) merge unless
+ * the semivowel carries the accent, which is what an accent on i/u is for
+ * (sa-í-a, ba-ú). A rising glide (sé-rie, pá-tria) needs the stress to be
+ * knowable, so it merges only when the word carries an accent elsewhere. Known
+ * cost of staying dictionary-free: a stressed semivowel with no accent to show
+ * it (ra-i-nha) is merged (rai-nha) and loses one onset.
  *
  * English: vowel groups with maximal legal onsets, `y` as a vowel after a
  * consonant, and a silent final `e` (time, not ti-me).
+ *
+ * Only Portuguese and English have rules. Any other language is refused rather
+ * than silently cut with the English fallback.
  */
 
+import { TimingError } from "./errors";
 import type { TimedCharacter } from "./types";
 
 export type Family = "pt" | "en";
@@ -41,22 +49,42 @@ const PT_NASAL = "ãõ";
 const PT_PLAIN = "aeo";
 const PT_ACCENTED = "áàâãéêíóôõúü";
 /** Consonant pairs that may begin a Portuguese syllable. */
-const PT_PAIRS = new Set(["bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "tr", "vr", "tl"]);
-/** Unbreakable Portuguese pairs, kept together whatever the vowels around them. */
-const PT_DIGRAPHS = new Set(["ch", "lh", "nh", "rr", "ss", "sc", "sç", "xc", "qu", "gu"]);
+const PT_PAIRS: Readonly<Record<string, true>> = {
+  bl: true, br: true, cl: true, cr: true, dr: true, fl: true, fr: true,
+  gl: true, gr: true, pl: true, pr: true, tr: true, vr: true, tl: true,
+};
+/**
+ * Clusters that are one sound and never split: a syllable can begin with them.
+ * `rr` and `ss` are not here. They are one long sound, and the boundary falls
+ * between the two letters, where a singer breaks it: nos-sas, gon-na, car-ro.
+ */
+const PT_DIGRAPHS: Readonly<Record<string, true>> = {
+  ch: true, gu: true, lh: true, nh: true, qu: true,
+};
+/** Every Portuguese cluster that may begin a syllable. */
+const PT_ONSETS: Readonly<Record<string, true>> = { ...PT_PAIRS, ...PT_DIGRAPHS };
 /** Cluster ends that may begin an English syllable. Coda-preferring pairs (st, sp, sk) are absent: "pas-ta". */
-const EN_PAIRS = new Set([
-  "bl", "br", "ch", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "ph", "pl", "pr", "qu",
-  "sh", "th", "tr", "tw", "wh", "wr",
-]);
+const EN_PAIRS: Readonly<Record<string, true>> = {
+  bl: true, br: true, ch: true, cl: true, cr: true, dr: true, fl: true, fr: true,
+  gl: true, gr: true, ph: true, pl: true, pr: true, qu: true, sh: true, th: true,
+  tr: true, tw: true, wh: true, wr: true,
+};
+/** English vowels. `y` is handled separately, by position. */
 const EN_VOWELS = "aeiou";
 
 const isVowel = (letter: string | undefined, vowels: string): boolean =>
   letter !== undefined && vowels.includes(letter);
 
-/** `pt-BR`, `pt`, `PT` all mean Portuguese; anything else is handled as English. */
-export function familyOf(language: string | undefined | null): Family {
-  return language !== undefined && language !== null && language.toLowerCase().startsWith("pt") ? "pt" : "en";
+/**
+ * `pt-BR`, `pt`, `PT` all mean Portuguese; `en`, `en-US` English. Anything
+ * else has no rules here, and guessing English would put the syllables in the
+ * wrong places, so it is refused.
+ */
+export function familyOf(language: string): Family {
+  const base = language.toLowerCase().split("-")[0];
+  if (base === "pt") return "pt";
+  if (base === "en") return "en";
+  throw new TimingError("language", `no syllable rules for "${language}"; this program knows pt and en`);
 }
 
 /** The vowels of a word, as (start, end) in letter space, one entry per syllable nucleus. */
@@ -135,21 +163,20 @@ function cutBetween(
   letters: readonly string[],
   runStart: number,
   runEnd: number,
-  pairs: ReadonlySet<string>,
+  pairs: Readonly<Record<string, true>>,
 ): number {
   const length = runEnd - runStart;
   if (length === 0) return runStart;
   if (length === 1) return runStart;
   const pair = `${letters[runEnd - 2] ?? ""}${letters[runEnd - 1] ?? ""}`;
-  return pairs.has(pair) ? runEnd - 2 : runEnd - 1;
+  return pairs[pair] === true ? runEnd - 2 : runEnd - 1;
 }
 
 /** Cut positions in letter space for one hyphen-free stretch of a word. */
 function segmentCuts(letters: readonly string[], family: Family): number[] {
   if (letters.length === 0) return [];
   const nuclei = family === "pt" ? ptNuclei(letters) : enNuclei(letters);
-  if (nuclei.length <= 1) return [letters.length];
-  const pairs = family === "pt" ? new Set([...PT_PAIRS, ...PT_DIGRAPHS]) : EN_PAIRS;
+  const pairs = family === "pt" ? PT_ONSETS : EN_PAIRS;
   const cuts: number[] = [];
   for (let index = 1; index < nuclei.length; index += 1) {
     const previous = nuclei[index - 1]!;
@@ -163,7 +190,7 @@ function segmentCuts(letters: readonly string[], family: Family): number[] {
 const LETTER = /\p{L}/u;
 
 /** Cut a word into its syllables, keeping its own spelling in each piece. */
-export function shapeWord(word: string, language: string | undefined | null): WordShape {
+export function shapeWord(word: string, language: string): WordShape {
   const family = familyOf(language);
   const positions: number[] = [];
   const letters: string[] = [];
@@ -188,23 +215,31 @@ export function shapeWord(word: string, language: string | undefined | null): Wo
   return { word, positions, letters, cuts };
 }
 
-/** The syllables of a word, in the word's own spelling. */
-export function splitSyllables(word: string, language: string | undefined | null): string[] {
-  const shape = shapeWord(word, language);
-  return syllableTexts(shape);
+/** The syllables of a word, in the word's own spelling, without its written hyphens. */
+export function splitSyllables(word: string, language: string): string[] {
+  return syllableTexts(shapeWord(word, language), false);
 }
 
 /** A syllable's own letters: a compound's written hyphen is the boundary, not part of a syllable. */
 const EDGE_HYPHEN = /^[-‐–—]+|[-‐–—]+$/g;
 
-function syllableTexts(shape: WordShape): string[] {
+/**
+ * The syllable texts, in the word's own spelling.
+ *
+ * `keepHyphen` is for the chart: a written hyphen belongs at the end of the
+ * syllable before it ("guar", "da-", "chu", "va") so the lyric line reads back
+ * as the word that was sung. The rule tests want the bare syllable, so they
+ * pass false.
+ */
+function syllableTexts(shape: WordShape, keepHyphen: boolean): string[] {
   if (shape.cuts.length === 0) return [shape.word];
   const texts: string[] = [];
   let startLetter = 0;
   for (const cut of shape.cuts) {
     const start = shape.positions[startLetter] ?? 0;
     const end = cut >= shape.positions.length ? shape.word.length : (shape.positions[cut] ?? shape.word.length);
-    const text = shape.word.slice(start, end).replace(EDGE_HYPHEN, "");
+    const raw = shape.word.slice(start, end);
+    const text = keepHyphen ? raw : raw.replace(EDGE_HYPHEN, "");
     if (end > start && text !== "") texts.push(text);
     startLetter = cut;
   }
@@ -224,16 +259,19 @@ export interface SyllableSpan {
  * does and ends when the next syllable's first letter does — the only reading of
  * character times that does not invent a gap between syllables. Without them the
  * word's own span is shared out by letter count.
+ *
+ * The text keeps a written hyphen at the end of the syllable before it, so the
+ * chart's syllables can be joined back into the word that was sung.
  */
 export function syllableSpans(
   word: string,
   start: number,
   end: number,
-  language: string | undefined | null,
+  language: string,
   characters?: readonly TimedCharacter[],
 ): SyllableSpan[] {
   const shape = shapeWord(word, language);
-  const texts = syllableTexts(shape);
+  const texts = syllableTexts(shape, true);
   const letterTimes = letterTimesOf(shape, characters);
   const spans: SyllableSpan[] = [];
   let startLetter = 0;
