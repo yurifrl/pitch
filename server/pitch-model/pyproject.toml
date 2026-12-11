@@ -13,7 +13,7 @@ dependencies = [
   # a few seconds on a couple of cores, so the service needs no CUDA driver, no
   # GPU node and no 4 GB of runtime libraries. The CUDA wheel also dragged the
   # image onto an nvidia base whose torch pin no longer resolved for linux.
-  "torch==2.7.1",
+  "torch==2.13.0",
   "uvicorn>=0.32",
 ]
 
