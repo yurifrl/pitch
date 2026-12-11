@@ -1,0 +1,344 @@
+/**
+ * The real song port: yt-dlp for the song, ffmpeg for the video and for the
+ * audio the timing and pitch services read.
+ *
+ * Every argument list is built by a pure function above, from data that has
+ * already been validated. The YouTube link is taken apart down to its id and
+ * rebuilt here, so what yt-dlp is given is never the caller's string; the output
+ * template is built from the job id. Nothing is passed through a shell: the
+ * process always runs from an array, so a title or a URL cannot become a second
+ * argument.
+ *
+ * This is the only file in the server that starts a process, and the only one
+ * that knows what a video file is.
+ */
+
+import { mkdir, readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { STORE_FILES, SongError, type FetchSongInput, type FetchedSong, type SongFetcher } from "./jobs";
+
+/** The longest watch link accepted; anything longer is not a link. */
+const URL_LIMIT = 2048;
+
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+  "www.youtu.be",
+]);
+
+/**
+ * The canonical watch link for a YouTube URL, or null.
+ *
+ * Host is matched exactly (so `youtube.com.evil.example` falls out) and the id
+ * is matched against YouTube's own alphabet, then the link is rebuilt from that
+ * id: the rest of what was pasted — query, fragment, playlist, timestamp — never
+ * reaches the downloader.
+ */
+export function youtubeWatchUrl(raw: string): string | null {
+  if (raw.length === 0 || raw.length > URL_LIMIT) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!YOUTUBE_HOSTS.has(host)) return null;
+  const id = host.endsWith("youtu.be") ? (parsed.pathname.split("/")[1] ?? "") : (parsed.searchParams.get("v") ?? "");
+  if (!VIDEO_ID.test(id)) return null;
+  return `https://www.youtube.com/watch?v=${id}`;
+}
+
+/** What yt-dlp is asked for: a small mp4 that keeps a picture and a soundtrack. */
+const YT_DLP_FORMAT = "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b";
+
+/** Where the download lands, and where ffmpeg reads the title back from. */
+const SOURCE_STEM = "source";
+
+export interface YtDlpInput {
+  /** The canonical link, from `youtubeWatchUrl`. */
+  readonly url: string;
+  /** The job's folder. */
+  readonly dir: string;
+  /** The `player_client` to ask as, when one is named. */
+  readonly client?: string;
+}
+
+/** The download command. Pure, so a test can read it without a network. */
+export function buildYtDlpArgs(input: YtDlpInput): string[] {
+  const args = [
+    "--no-playlist",
+    "--no-warnings",
+    "--no-progress",
+    "--no-continue",
+    "--socket-timeout",
+    "30",
+    "--retries",
+    "3",
+    "--merge-output-format",
+    "mp4",
+    "-f",
+    YT_DLP_FORMAT,
+    "-o",
+    join(input.dir, `${SOURCE_STEM}.%(ext)s`),
+    "--write-info-json",
+    "--no-clean-info-json",
+  ];
+  if (input.client !== undefined) args.push("--extractor-args", `player_client=${input.client}`);
+  args.push(input.url);
+  return args;
+}
+
+/** ffprobe asking for the container's length, in seconds. */
+export function buildProbeArgs(input: string): string[] {
+  return ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", input];
+}
+
+/** ffprobe asking which streams the file carries, one per line. */
+export function buildStreamsArgs(input: string): string[] {
+  return ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", input];
+}
+
+export interface VideoArgsInput {
+  readonly input: string;
+  readonly output: string;
+  /** False when the song arrived as audio only; a still frame takes its place. */
+  readonly hasVideo: boolean;
+  readonly maxHeight: number;
+}
+
+/**
+ * The video the phone plays: h264, 240p, faststart. The audio is re-encoded to
+ * stereo AAC so it is the same mix the singer hears everywhere, and so a file
+ * whose soundtrack the browser cannot decode still plays.
+ */
+export function buildVideoArgs(input: VideoArgsInput): string[] {
+  const encode = [
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "30",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "96k",
+    "-ac",
+    "2",
+    "-movflags",
+    "+faststart",
+    "-f",
+    "mp4",
+  ];
+  if (input.hasVideo) {
+    return [
+      "-v",
+      "error",
+      "-y",
+      "-i",
+      input.input,
+      // The quotes are ffmpeg's own, not the shell's: they keep `min()` one
+      // argument to the filter parser.
+      "-vf",
+      `scale=-2:'min(${input.maxHeight},ih)'`,
+      ...encode,
+      input.output,
+    ];
+  }
+  return [
+    "-v",
+    "error",
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    `color=c=0x101014:s=320x${input.maxHeight}:r=15`,
+    "-i",
+    input.input,
+    "-shortest",
+    ...encode,
+    input.output,
+  ];
+}
+
+/** Mono 44.1 kHz AAC in an mp4: what the aligner and the tracker both read. */
+export function buildAudioArgs(input: string, output: string): string[] {
+  return ["-v", "error", "-y", "-i", input, "-vn", "-ac", "1", "-ar", "44100", "-c:a", "aac", "-b:a", "128k", "-f", "mp4", output];
+}
+
+export const AUDIO_FILE = "audio.m4a";
+
+/** Long enough for a ten minute song on a slow link, short enough to give up. */
+const DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
+const TRANSCODE_TIMEOUT_MS = 5 * 60_000;
+const PROBE_TIMEOUT_MS = 30_000;
+
+/** As much of a tool's complaint as is worth keeping in a log line. */
+const STDERR_LIMIT = 4000;
+
+/**
+ * What the downloader's complaint means, as a code the phone shows.
+ *
+ * A bot check is what a datacenter address gets from YouTube; an owner who meets
+ * it can paste a different client or move the service, and either way it is not
+ * the same as a link that points at nothing.
+ */
+export function ytDlpError(stderr: string): SongError {
+  if (/confirm you'?re not a bot|sign in to confirm|HTTP Error 403|The current session has been rate-limited/i.test(stderr)) {
+    return new SongError("youtube_blocked", "YouTube refused the download from this address");
+  }
+  if (/Video unavailable|This video is unavailable|Private video|members-only|has been removed|does not exist/i.test(stderr)) {
+    return new SongError("youtube_unavailable", "YouTube has no such video");
+  }
+  return new SongError("youtube_unavailable", "the download failed");
+}
+
+export interface MediaOptions {
+  /** Overrides for the binaries; the image installs them on the path. */
+  readonly ytDlp?: string;
+  readonly ffmpeg?: string;
+  readonly ffprobe?: string;
+  /** Player clients to try in order; YouTube changes which one works. */
+  readonly clients?: readonly string[];
+  readonly maxHeight?: number;
+  readonly log?: (line: string) => void;
+}
+
+interface Run {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+async function run(
+  command: string,
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<Run> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const proc = Bun.spawn([command, ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+    signal: signal === undefined ? deadline : AbortSignal.any([signal, deadline]),
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { code, stdout, stderr };
+}
+
+function clipped(run: Run): string {
+  const text = run.stderr.trim();
+  return text.length > STDERR_LIMIT ? text.slice(-STDERR_LIMIT) : text;
+}
+
+export function songFetcher(options: MediaOptions = {}): SongFetcher {
+  const ytDlp = options.ytDlp ?? "yt-dlp";
+  const ffmpeg = options.ffmpeg ?? "ffmpeg";
+  const ffprobe = options.ffprobe ?? "ffprobe";
+  const clients = options.clients ?? ["default", "android", "ios", "web_safari"];
+  const maxHeight = options.maxHeight ?? 240;
+  const log = options.log ?? (() => {});
+
+  /** Download the song, trying one player client after another. */
+  async function download(url: string, dir: string, signal: AbortSignal): Promise<string> {
+    let complaint = "";
+    for (const client of clients) {
+      const attempt = await run(ytDlp, buildYtDlpArgs({ url, dir, client }), DOWNLOAD_TIMEOUT_MS, signal);
+      if (attempt.code === 0) {
+        const written = await readdir(dir);
+        const found = written.find((name) => name.startsWith(`${SOURCE_STEM}.`) && !name.endsWith(".json") && !name.endsWith(".part"));
+        if (found !== undefined) return join(dir, found);
+        complaint = "the downloader wrote no file";
+        continue;
+      }
+      complaint = clipped(attempt);
+      log(`yt-dlp: client ${client} failed with ${attempt.code}`);
+      if (signal.aborted) throw new SongError("internal", "cancelled");
+    }
+    const failure = ytDlpError(complaint);
+    log(`yt-dlp: giving up: ${complaint.split("\n").slice(-1)[0] ?? ""}`);
+    throw failure;
+  }
+
+  return async function fetchSong(input: FetchSongInput): Promise<FetchedSong> {
+    const { dir, signal } = input;
+    await mkdir(dir, { recursive: true });
+
+    let source: string;
+    let title = "song";
+    if (input.youtubeUrl !== undefined) {
+      const url = youtubeWatchUrl(input.youtubeUrl);
+      if (url === null) throw new SongError("youtube_unavailable", "that is not a YouTube watch link");
+      source = await download(url, dir, signal);
+      const info = await readInfo(join(dir, `${SOURCE_STEM}.info.json`));
+      if (info.title !== null) title = info.title;
+    } else {
+      // The upload was written into the job's folder before the job started.
+      source = join(dir, STORE_FILES.upload);
+      const present = await stat(source).catch(() => null);
+      if (present === null || present.size === 0) throw new SongError("unsupported_media", "the upload did not arrive");
+    }
+
+    const probe = await run(ffprobe, buildProbeArgs(source), PROBE_TIMEOUT_MS, signal);
+    const duration = Number.parseFloat(probe.stdout.trim());
+    if (probe.code !== 0 || !Number.isFinite(duration) || duration <= 0) {
+      throw new SongError("unsupported_media", "the file is not a song ffprobe can read");
+    }
+
+    const streams = await run(ffprobe, buildStreamsArgs(source), PROBE_TIMEOUT_MS, signal);
+    if (streams.code !== 0 || !/\baudio\b/.test(streams.stdout)) {
+      throw new SongError("unsupported_media", "the file has no sound in it");
+    }
+    const hasVideo = /\bvideo\b/.test(streams.stdout);
+
+    const videoPath = join(dir, STORE_FILES.video);
+    const transcode = await run(
+      ffmpeg,
+      buildVideoArgs({ input: source, output: videoPath, hasVideo, maxHeight }),
+      TRANSCODE_TIMEOUT_MS,
+      signal,
+    );
+    if (transcode.code !== 0) {
+      log(`ffmpeg: the video failed: ${clipped(transcode).split("\n").slice(-1)[0] ?? ""}`);
+      throw new SongError("unsupported_media", "the video could not be encoded");
+    }
+
+    const audioPath = join(dir, AUDIO_FILE);
+    const cut = await run(ffmpeg, buildAudioArgs(source, audioPath), TRANSCODE_TIMEOUT_MS, signal);
+    if (cut.code !== 0) {
+      log(`ffmpeg: the audio failed: ${clipped(cut).split("\n").slice(-1)[0] ?? ""}`);
+      throw new SongError("unsupported_media", "the audio could not be encoded");
+    }
+
+    return { audioPath, title, duration };
+  };
+}
+
+/** The title yt-dlp recorded, when it wrote one. */
+async function readInfo(path: string): Promise<{ title: string | null }> {
+  const file = Bun.file(path);
+  if (!(await file.exists())) return { title: null };
+  try {
+    const parsed: unknown = await file.json();
+    if (typeof parsed === "object" && parsed !== null && "title" in parsed) {
+      const title = parsed.title;
+      if (typeof title === "string" && title.trim() !== "") return { title: title.trim().slice(0, 200) };
+    }
+  } catch {
+    // An unreadable sidecar only costs the title; the caller's own name is used.
+  }
+  return { title: null };
+}
