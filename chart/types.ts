@@ -1,0 +1,76 @@
+/** SongChart v1 — the document everything else reads (see plan, "The song chart"). */
+
+export interface ChartSource {
+  /** YouTube id or file hash. */
+  id: string;
+  title: string;
+  /** Seconds. */
+  duration: number;
+}
+
+export interface ChartProviderInfo {
+  /** Which service produced the chart, e.g. "music.ai". */
+  name: string;
+  /** Service-side version or workflow name, when known. */
+  detail?: string;
+  /** ISO 8601 timestamp of when the chart was built. */
+  builtAt: string;
+}
+
+export interface ChartNote {
+  /** MIDI note number, rounded to the semitone. */
+  midi: number;
+  /** Seconds from the start of the audio. */
+  start: number;
+  end: number;
+}
+
+export interface ChartSyllable {
+  text: string;
+  start: number;
+  end: number;
+  /** One note, or several when the syllable is sung over more than one note. */
+  notes: ChartNote[];
+  /** 0..1; low values are where the editor points first. 0 means no voiced pitch. */
+  confidence: number;
+  /**
+   * `sung` unless the provider says the line is spoken. No provider publishes a
+   * spoken marker, so the builder writes `sung` today (plan: "drawn, never scored").
+   */
+  kind: "sung" | "spoken";
+  /** True once a human touched this syllable in the editor. */
+  edited: boolean;
+}
+
+export interface ChartPhrase {
+  start: number;
+  end: number;
+  syllables: ChartSyllable[];
+}
+
+export interface SongChart {
+  version: 1;
+  source: ChartSource;
+  language: string;
+  provider: ChartProviderInfo;
+  phrases: ChartPhrase[];
+}
+
+/** A pitched frame from a pitch tracker. `hz` is null when unvoiced. */
+export interface PitchFrame {
+  /** Seconds from the start of the audio. */
+  time: number;
+  hz: number | null;
+}
+
+/** One aligned unit (syllable, or word when syllable alignment is unavailable). */
+export interface AlignedUnit {
+  text: string;
+  /** Seconds. */
+  start: number;
+  end: number;
+  /** Zero-based lyric line index; a change of line starts a new phrase. */
+  line: number;
+  /** Provider-supplied alignment confidence, 0..1, when it gives one. */
+  confidence?: number;
+}
