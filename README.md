@@ -269,7 +269,8 @@ whole of the access control — which is why `.live` deserves a long random valu
 Three things are spelled out in that file rather than left to a default: the tag is pinned to
 `v0.1.0` instead of `latest`, so a rollout is visible in git; `PITCH_DEVICE=cpu` is set, so the pod
 never asks for a card even if one is scheduled beside it; and the probes point at `/health`, which
-only answers once the model is in memory.
+only answers once the model is in memory. The two caps (`PITCH_MAX_AUDIO_SECONDS`,
+`PITCH_MAX_UPLOAD_MB`) are repeated there too, so changing one is a diff and not a surprise.
 
 What the owner still has to do: create the 1Password item `pitch-model` in the `kubernetes` vault
 with a field `PITCH_SECRET` (the same value goes in this repo's `.env` for local runs), copy

@@ -32,11 +32,11 @@ WORKDIR /app
 
 # Dependencies first, so editing the code does not reinstall torch.
 #
-# No --frozen and no lock file: pyproject pins the CPU index and the platform
-# (linux/x86_64), so resolving here produces the wheel this image runs. A lock
-# resolved on the owner's Mac recorded macOS wheels and no linux one, and that
-# is precisely how the build failed; the lock is therefore generated on the
-# platform that runs it (here and in CI) and never committed.
+# No --frozen and no lock file: pyproject pins the CPU index and names the
+# platforms it resolves for, so resolving here produces the wheel this image
+# runs. A lock resolved on the owner's Mac recorded macOS wheels and no linux
+# one, and that is precisely how the build failed; the lock is therefore
+# generated on the platform that runs it (here and in CI) and never committed.
 COPY pyproject.toml ./
 RUN uv sync --no-dev --no-install-project
 
