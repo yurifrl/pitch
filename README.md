@@ -1,190 +1,202 @@
-# pitch — step 0
+# pitch — step 0: timing
 
-Answers one question, cheaply: **can Music.ai chart a song well enough to build the
-karaoke-with-pitch app on?** It sends one song to Music.ai, then prints every syllable
-with the time it starts and ends and the note it is sung on, and writes `guide.wav` — the
-same chart played as plain sine tones, one per note, at that note's pitch and length. Play
-it against the song (or the vocal stem the run saved) and the chart stops being a table.
+Answers one question, cheaply, before any app exists: **where does each syllable of a song
+start?** One song and its lyrics go to one or both timing services; each answer becomes a
+click track (one click at the start of every syllable) and a printed table of syllable, start,
+end and confidence. Play a click track over the song and the timing stops being a table: you
+hear whether the clicks land on the voice.
 
-Step 0 of `.agents/plans/2026-12-10_pitch-karaoke-app.md`. No app, no server, no screens.
+Step 0 of `.agents/plans/2026-12-10_pitch-karaoke-app.md` (build order row 0). Timing only —
+nothing here measures pitch. No app, no server, no screens.
 
 ## What "good enough" means
 
-The plan's pass mark: pick 20 syllables in a row from the second verse and listen to the
-guide over the voice — **16 of 20 start within a tenth of a second** of what you hear and
-**16 of 20 sit on the sung note**. Below that, the plan's editor has to fix more than it can
-afford. Both modes print this mark; neither claims it was met, because the tool has no
-reference voice to compare against — that call is yours, by ear.
+The plan's pass mark: take 20 syllables in a row from the second verse and play
+`<service>.mix.wav`. The timing is good enough when **16 of 20 clicks land within a tenth of a
+second** of the sung syllable. The tool prints the mark but never claims it was met — it cannot
+hear the voice; that call is yours.
 
-## Setup, once
+## The two services, one interface
 
-1. Account and API key: sign up at <https://music.ai/dash/auth/signup>, then create an
-   application and copy its key at <https://music.ai/dash/org/_/settings>. A job can only be
-   read back with the key that created it.
-2. **Build a workflow in the dashboard.** This is the part the docs do not do for you. The
-   API takes a workflow *slug*, not module names, and the docs publish no list of slugs — only
-   an authenticated `GET /workflow` returns them. In the workflow builder, chain:
+`timing/types.ts` declares `LyricTimer`: audio and lyrics in, a time per word out, plus the
+raw response and what it cost. Two implementations:
 
-   | Step | Module (dashboard name) | What it gives |
-   | --- | --- | --- |
-   | 1 | Stem separation — Vocals stems | the vocal stem the pitch tracker listens to |
-   | 2 | Stem separation — Instrumental stem | backing track (not needed for the spot check) |
-   | 3 | Lyrics and Speech Alignment | aligned lyrics: audio + subtitle in, JSON out |
-   | 4 | Classification — Vocal Pitch Tracker | notes with start/end timestamps |
+| Service | What it is given | What it returns | Used here |
+| --- | --- | --- | --- |
+| ElevenLabs forced alignment | the audio **and the exact lyrics** | a time per character (`characters[]`), plus words | one request per song |
+| OpenRouter speech-to-text | the audio **only** | a time per word (`words[]`), no characters | 60 s pieces, merged |
 
-   Feed step 3 and step 4 the vocal stem, not the original audio. Name the workflow, then
-   `bun scripts/service-test.ts --list-workflows` prints the slug to pass as `--workflow`.
-3. Export the key into the environment. Never a flag, never a file this repo writes:
+That difference drives everything downstream. ElevenLabs knows the text, so its times are per
+character and syllables fall out of it directly. OpenRouter transcribes what it hears, so its
+word list drifts from the lyrics (misspellings, backing vocals, skipped lines); `timing/match.ts`
+lines the two lists up in order and marks what it could not match.
 
-   ```sh
-   export MUSICAI_API_KEY=...        # MUSIC_AI_API_KEY also works
-   ```
+## Keys
+
+Read from the environment only. Never a flag, never printed, never written to disk. Every key a
+run needs is checked before the song is read or the `--out` folder is created, so a run that
+cannot finish refuses first and leaves nothing behind.
+
+```sh
+export ELEVENLABS_API_KEY=...
+export OPENROUTER_API_KEY=...
+```
 
 ## Commands
 
 ```sh
-bun scripts/service-test.ts --list-workflows
-bun scripts/service-test.ts --audio song.mp3 --lyrics song.txt \
-  --workflow <slug> \
-  --param inputFileUrl=@audio --param subtitleInputFileUrl=@lyrics
-bun scripts/service-test.ts --from out/2026-12-10-14-30 --out out/second-listen
-bun test                                                    # no key needed
+# both services, one song
+bun scripts/timing-test.ts --audio song.mp3 --lyrics song.txt --language pt
+
+# one of them
+bun scripts/timing-test.ts --audio song.mp3 --lyrics song.txt --service openrouter
+
+# replay the committed sample: no keys, no network, no bill
+# (the folder's own lyrics.txt is used when --lyrics is not given)
+bun scripts/timing-test.ts --from fixtures/song --out out/sample
+
+bun test              # no key needed
 bun run typecheck
-```
 
-`--param` names must match what your workflow's modules call their inputs. `@audio` and
-`@lyrics` are replaced with the uploaded file URLs; the lyrics file is converted to the
-documented subtitle JSON (`[{"start","end","text"}]`) first, because plain text is not a
-format the alignment module accepts.
+Flags: `--service elevenlabs|openrouter|both` (default `both`), `--out <folder>` (default
+`out/<song name>`), `--language <iso-639-1>` (omitted lets the service decide), `--model
+<openrouter model>` (default `openai/whisper-large-v3`), `--piece-seconds <n>` (default 60),
+`--overlap-seconds <n>` (default 2).
 
-The run prints the table, then one summary block: syllable count, how many are below 0.6
-confidence (marked `?`), wall-clock per stage, song minutes, and the cost.
+Each service lands in `<out>` as four files:
 
-**Cost.** Music.ai reports no billed amount per job — nothing in the API returns one. The
-printed number is an estimate from the published per-minute list prices
-(<https://music.ai/pricing/>): alignment $0.09/min + pitch tracker $0.05/min + vocals stem
-$0.10/min + instrumental stem $0.05/min = **$0.29/min**, so a 4-minute song is about
-**$1.16**. `--rate "name=price"` drops or re-prices any of them; the page also shows a lower
-committed-plan column (pitch tracker $0.0475/min there instead of $0.05).
+| File | What it is |
+| --- | --- |
+| `<service>.raw.json` | what the service answered, exactly as it arrived (wrapped so `--from` can rebuild from it) |
+| `<service>.timing.json` | the syllables derived from it: text, start, end, confidence, per line |
+| `<service>.clicks.wav` | one short click at the start of every syllable; the first syllable of each line clicks higher |
+| `<service>.mix.wav` | the clicks mixed under the song, when `--audio` is given |
 
-Every result file the job returns is saved into `--out` (default `out/<timestamp>/`), plus
-`job.json` with the service's raw answer, `chart.json` with the built chart, and `guide.wav`.
-`--out` is always a **folder**, in both modes: it is created if missing and there is no way to
-name the chart file. `--from` refuses to write into the committed `fixtures/`, so a bare
-re-render of the sample data needs `--out`. When a result file is not recognised, the run says
-so and keeps it: the output formats are unpublished, so the parsers in
-`providers/normalize.ts` accept several plausible shapes and there is no way to know in
-advance which one the service will send.
+`--out` is always a folder, created if missing, and it refuses to write into the committed
+`fixtures/`.
 
-## Listening to the chart
+## What it costs
 
-Both modes write `guide.wav` into the out folder (beside `chart.json`): mono, 16-bit,
-44.1 kHz, as long as the song, one sine tone per chart note from that note's start to its
-end, with a 10 ms fade in and out so nothing clicks. Peak is about -9 dBFS, low enough to
-sit under a voice.
+Per service, for a 4-minute song. The report prints the same number per run and says where it
+came from; ElevenLabs' is an estimate (no money field in its response), OpenRouter's is a
+reading whenever every piece returns `usage.cost`.
 
-```sh
-# both at once: the guide under the vocal stem the online run saved (they start
-# within a few ms; for sample-accurate sync use an editor)
-ffplay -autoexit -nodisp guide.wav vocals.mp3
+| Service | Rate | 4-minute song |
+| --- | --- | --- |
+| ElevenLabs forced alignment | $0.20 per hour of audio, billed per second | **$0.0133** |
+| OpenRouter, default `openai/whisper-large-v3` | $0.0000075 per second (DeepInfra) | **$0.0019** |
+| OpenRouter, cheapest word-timestamp model (`nvidia/nemotron-3.5-asr-streaming-multilingual-0.6b`) | $0.000003325 per second (Morph) | $0.0008 |
+| OpenRouter, dearest (`openai/whisper-1`) | $0.0001 per second (OpenAI) | $0.0248 |
 
-# or drop both into any editor / DAW and listen line by line
-```
+The OpenRouter figure includes the overlap: 60 s pieces with a 2 s overlap bill 248 s for a
+240 s song. Prices are read from the per-model endpoint list on the day the table was written
+(`timing/prices.ts`); a model it does not know is reported as unknown rather than guessed.
 
-Played under a sung line, the tones land where the chart says the notes are; a syllable whose
-tone is early, late, or the wrong pitch is exactly what the spot check should count.
-`--from` writes the same guide, so a run can be re-listened to without paying again.
+## Design choices
 
-## What the documentation confirms
+- **60 s pieces, 2 s overlap.** The endpoint's upstream timeout is 60 s, so one request cannot
+  hold a song. The overlap exists because a word starting at the very end of a piece is often
+  timed by neither piece; 2 s covers any single sung word and costs ~3% extra. The seam between
+  two pieces is the middle of their overlap, and a word belongs to the piece whose half contains
+  its midpoint — a rule that cannot drop a word and needs no agreement on spelling.
+- **Default model `openai/whisper-large-v3`.** It supports `timestamp_granularities: ["word"]`,
+  it is the classic choice for messy audio, and at $0.0018 for four minutes it costs about what
+  the plan predicted ("about $0.002 a song"). The cheaper turbo variants are listed in
+  `timing/prices.ts` if the large model proves no better on singing.
+- **Syllables from spelling, not from a hyphenation library.** `hyphenation.pt` places line
+  breaks, and TeX patterns never break a two-syllable word ("cantar" stays whole), so they are
+  the wrong tool. `timing/syllables.ts` applies vowel-nucleus rules for Portuguese (hiatus,
+  digraphs `nh`/`lh`/`ch`/`qu`/`gu`, diphthongs, a written hyphen is a boundary) and a simpler
+  consonant-run rule for English. English is the fallback and gets some words wrong ("family" →
+  "fa-mi-ly"); the confidence column is what tells you which rows to check.
+- **Times for syllables.** With character times (ElevenLabs) each syllable starts where its
+  first letter starts and ends where the next syllable starts. Without them (OpenRouter) the
+  word's span is shared out by letter count.
+- **Confidence is honest, not decorative.** 1 for a word matched exactly, 0.7 for a near match,
+  lower when the service's own word confidence is lower, and 0 when the word was never heard and
+  its time was spread between its neighbours. Rows below 0.5 are marked `?` and counted.
+
+## What the documentation settles
+
+Read on 2026-12-11. Everything the code asserts about a request or a response is on this list.
+
+**ElevenLabs forced alignment** — <https://elevenlabs.io/docs/overview/capabilities/forced-alignment>,
+<https://elevenlabs.io/docs/api-reference/forced-alignment/create>,
+<https://elevenlabs.io/docs/api-reference/authentication>
 
 | Fact | Source |
 | --- | --- |
-| Base URL `https://api.music.ai/v1` | <https://music.ai/docs/api/reference/> |
-| Auth is one header, `Authorization: <api key>` — the raw key, no `Bearer` | <https://music.ai/docs/api/authentication/> |
-| Upload is two steps: `GET /upload` → `{uploadUrl, downloadUrl}` (both temporary), then `PUT` the bytes to `uploadUrl`; the job is given the `downloadUrl` | <https://music.ai/docs/api/file-upload/> |
-| `POST /job` takes `{name, workflow, params, metadata?}`; `params` is free-form and workflow-specific | <https://music.ai/docs/api/reference/> |
-| Exactly four job states: `QUEUED`, `STARTED`, `SUCCEEDED`, `FAILED` | same |
-| Poll `GET /job/:id/status` → `{id, status}`; `GET /job/:id` returns the job with `result`, described as URLs to output files | same |
-| `401` = missing or invalid key, `400` = invalid parameters | same |
-| `GET /workflow` lists workflows, paginated (`?page=0&size=20`). It is the **only** workflow endpoint in the reference; there is no create, update or delete | same |
-| Jobs run asynchronously — "a job is created to handle that work asynchronously… The job will be processed asynchronously. You can check its status using the `GET /job/:id` endpoint", so a client can disconnect and resume by id | <https://music.ai/docs/api/reference/> |
-| The job object carries `app`, `batchName`, `workflowParams`, `metadata`, `createdAt`, `startedAt`, `completedAt` — enough to measure server-side time, not just wall clock | same |
-| Accepted audio containers: "Include all audio formats, such as `WAV, MP3, OGG, FLAC`, etc."; no size or duration limit stated | <https://music.ai/docs/api/file-formats/> |
-| A Node SDK exists: `npm i @music.ai/sdk` (v1.0.26) with `uploadFile`, `addJob`, `waitForJobCompletion`, `listWorkflows`; its README names the workflow slugs `music-ai/generate-chords`, `music-ai/isolate-drums`, `music-ai/music` | <https://unpkg.com/@music.ai/sdk@1.0.26/README.md> |
-| Neither the API reference nor the SDK can **create** a workflow: the reference's workflow section is `GET /workflow` alone, and the SDK's Workflow API is `listWorkflows` over `{id, name, slug, description, createdAt, updatedAt}` | <https://music.ai/docs/api/reference/> · <https://unpkg.com/@music.ai/sdk@1.0.26/README.md> |
-| Vocal Pitch Tracker: input `inputUrl`, output `notes` — "Vocal pitch detected from audio with start/end timestamps", MIDI 0–127, names C-1…G9 | <https://music.ai/modules/classification/vocal-pitch-tracker/> |
-| Lyrics and Speech Alignment: inputs `audioInputFileUrl` + `subtitleInputFileUrl`, output `alignmentV2` (a URL), "word-by-word and line-by-line aligned data in JSON format"; settings `language`, `alignment`, `diarization` | <https://music.ai/modules/utilities/lyrics-and-speech-alignment/> |
-| Subtitle input format: JSON array of `{start, end, text}` | <https://music.ai/docs/api/file-formats/> |
-| Price list, per minute: Lyrics and speech alignment (Syllable alignment) $0.09, Vocal pitch tracker $0.05, Vocals stems $0.10, Instrumental stem $0.05, Language identification $0.02 | <https://music.ai/pricing/> |
+| `POST https://api.elevenlabs.io/v1/forced-alignment`, `xi-api-key: <key>` | endpoint reference |
+| Exactly two parts, `multipart/form-data`: `file` (binary) and `text` (plain string, not JSON-wrapped) | endpoint reference |
+| 200 body: `{characters:[{text,start,end}], words:[{text,start,end,loss}], loss}`, seconds as doubles | endpoint reference |
+| The one documented error is `422` with `detail: [{loc,msg,type}]` | endpoint reference |
+| Billed "at the same rate as Speech to Text": $0.20 per hour, per second, no minimum | capability page, pricing page |
 
-## What it does not confirm
+**OpenRouter speech-to-text** — <https://openrouter.ai/docs/guides/overview/multimodal/stt.md>,
+<https://openrouter.ai/docs/api/api-reference/stt/create-transcription.md>,
+<https://openrouter.ai/api/v1/audio/transcriptions/models>
 
-- **Workflows are created in the dashboard, not through the API.** The public reference has
-  one workflow route (`GET /workflow`: list) and the SDK's Workflow API is likewise
-  `listWorkflows()` only — `interface Workflow { id, name, slug, description, createdAt,
-  updatedAt }`. So the module → slug mapping has to be built by hand in the workflow builder:
-  `GET /workflow` is the only way to learn slugs, and the SDK README names only three, none for
-  stems, alignment or pitch. This is why step 2 above is manual.
-- **No output schemas.** Every module's output is declared `Type string`, i.e. a URL, and the
-  file behind it is never specified. The field names inside `alignmentV2` and `notes` are
-  unknown until you download one.
-- **No `alignment` setting enum, no `language` enum.** Language is a free-form string that
-  defaults to auto-detection; no supported-language list is published anywhere on the site.
-- **No cost, no duration, no rate limit, no documented job timeout.** The client polls every
-  5 s and gives up after 15 min (its own choice, not a documented limit).
-- **The pitch tracker returns notes, not a curve** — "Vocal pitch detected from audio with
-  start/end timestamps" is the whole output description, and `Vocal Pitch Map` is a
-  per-MIDI-key aggregate profile (<https://music.ai/modules/classification/vocal-pitch-map/>),
-  not a curve either. No published module returns frame-by-frame pitch. Whether `notes` also
-  carries raw frames is unstated; `providers/normalize.ts` reads both `{time, frequency}`
-  frames and `{start, end, note}` rows, so a real run settles it either way.
+| Fact | Source |
+| --- | --- |
+| `POST https://openrouter.ai/api/v1/audio/transcriptions`, `Authorization: Bearer <key>` | guide, endpoint reference |
+| Body: `{model, input_audio:{data:<base64>,format}, language?, response_format, timestamp_granularities?}`; audio inline is base64, **not** a data URI | guide, `STTRequest` schema |
+| `response_format` must be `verbose_json` for timestamps; `json`/`text`/`srt`/`vtt`/`diarize_json` carry none — `text`/`srt`/`vtt` are rejected with 400 | guide |
+| `timestamp_granularities` enum is exactly `["word","segment"]` — **there is no character granularity** | guide, schema |
+| `verbose_json` word entry: `{word,start,end}` required, plus optional `confidence`, `speaker`, `type` | `STTWord` schema |
+| `usage.cost` is the request's total in USD; `usage.seconds` is the audio duration | `STTUsage` schema |
+| 25 MB request cap, and the upstream provider timeout is 60 s — "split long recordings into smaller segments" | guide, best practices |
 
-## Where the plan disagrees with the documentation
+## What it leaves open
 
-1. **A pitch line vs notes.** The plan's `ChartProvider` returns "a pitch line … the sung
-   pitch measured many times a second", and step 3 builds the notes on the phone from it. The
-   only two pitch modules published return a note list and a per-key profile — no continuous
-   curve. The plan's own escape hatch applies: measure the curve on the phone from the voice
-   stem with its own detector. Nothing in the docs contradicts that, and it saves
-   $0.05/min.
-2. **Syllable-level alignment is sold, not promised.** "Syllable alignment" exists only as a
-   priced SKU. The alignment module's prose promises word-by-word and line-by-line. The plan
-   assumes syllables and keeps word-level as a fallback; the fallback may be the real
-   outcome, and only a real run settles it.
-3. **Portuguese is unproven.** The plan assumes pt-BR works. No language list is published;
-   multilingual subtitling appears only in workflow marketing copy, and language
-   identification is a separate $0.02/min SKU. Test with `--language pt` and compare against
-   no language at all.
-4. **~$1 per song holds only at the list prices and a ~4-minute song.** At $0.29/min the
-   estimate is $1.16 for 4:00, $1.02 for 3:30, $1.45 for 5:00. Drop the instrumental stem if
-   the spot check does not need it: $0.24/min.
-5. **"Price per minute the provider reports" is not a thing.** The plan wants the add-song
-   screen to show cost from the provider's own numbers. The API reports nothing; the price
-   table is a web page, so prices live in `scripts/cost.ts` and will drift.
+- **ElevenLabs has no published price for forced alignment itself.** The $0.20/hour is the
+  speech-to-text rate the capability page says it bills at. Its response carries no duration and
+  no cost field, so the report's number is an estimate from the uploaded audio's length.
+- **ElevenLabs' limits contradict each other.** The capability page says 3 GB / 10 h / 675,000
+  characters; the endpoint reference says the file "must be less than 1 GB". The client sends the
+  whole song and reports what the service says, rather than pre-rejecting.
+- **ElevenLabs `loss` direction is unstated.** It is "an average alignment loss/confidence
+  score" with no range and no direction, so it is kept in the saved response and not used.
+- **What ElevenLabs does when the text and the audio disagree** (extra lines, unsung lines,
+  backing vocals) is undocumented. A real run settles it; the code does not guess.
+- **Whether OpenRouter's prices are per second or per token** is not stated for audio models: the
+  catalog exposes no pricing at all, and the per-model endpoint list shows `pricing.prompt`
+  without a unit. The table's cross-checks (Whisper-1 = $0.006/min, Scribe = $0.22/hour) say
+  seconds, and `usage.cost` overrides the estimate on every live run anyway.
+- **How well any of this handles singing** — vibrato, backing vocals, a held note across a word
+  boundary — is exactly what this step exists to measure, by ear.
+- **Portuguese support** is documented for ElevenLabs (29 languages) but not listed per model
+  for OpenRouter, where `language` is an ISO-639-1 hint the provider may ignore. Compare
+  `--language pt` against no language at all.
 
 ## Layout
 
 ```
-chart/       SongChart v1, pitch math, chart builder, guide track — pure, tested
-providers/   Music.ai client and output normalisers
-scripts/     service-test.ts (entry), cli.ts (pipeline), report.ts, cost.ts, wav.ts
-fixtures/    committed sample outputs so tests and --from run without a key
+chart/       pitch math, the SongChart document, the chart builder, guide track, click track
+timing/      the LyricTimer interface, the two clients, syllable rules, word matching,
+             piece planning/merging, prices
+scripts/     timing-test.ts (entry), cli.ts (pipeline), audio.ts (the only place ffmpeg runs),
+             report.ts, wav.ts
+fixtures/    a committed sample answer from each service, so --from runs with no key or bill
 test/
 ```
 
-`fixtures/song` is synthetic: 36 Portuguese syllables, four lines, a pitch track derived from
-a hand-written melody. It proves the plumbing, not the service.
+`chart/build.ts` and `chart/guide.ts` are the pitch half of step 0, kept and tested; they are
+not wired into the timing command, because the pitch model is a later change.
+
+`fixtures/song` is synthetic: 36 Portuguese syllables in four lines, one hand-written
+character timing (ElevenLabs) and one word timing with a dropped word, a misspelling and an
+extra backing vocal (OpenRouter). It proves the plumbing — matching, interpolation, the seam,
+the click track — not the services.
 
 ## Tests
 
 ```sh
-bun test
+bun test        # 59 tests, no network and no key
 ```
 
-44 tests, no network and no key. They pin the documented request shapes (header, upload flow,
-job body, status polling, the job id left on disk when a wait dies), the normalisers (nested
-JSON, CSV, note rows, frame tracks, the `start`-field ambiguity between alignment and frames),
-the chart builder (held note, two notes in one syllable, octave correction, unvoiced syllable,
-phrase breaks), the guide track (silence outside notes, tone pitch, fades, WAV header), the
-cost estimate, the `--out` folder rule (created if missing, refused for the committed
-fixtures), and an end-to-end run against a stub client through `--from`.
+They pin the two documented request shapes and their error paths, the syllable rules
+(Portuguese hiatus, diphthong, digraphs, hyphen; five English words), syllable times from
+characters and from proportional spreading, the click track (positions, the higher line-start
+click, silence between), word matching and interpolation, the piece plan and the seam rule, the
+chart builder and guide track, and an end-to-end `--from` run that checks the printed table and
+that the six files land inside `--out` and nowhere else.
