@@ -60,7 +60,7 @@ The answer lands in `<out>` as four files:
 | File | What it is |
 | --- | --- |
 | `elevenlabs.raw.json` | what the service answered, exactly as it arrived (wrapped so `--from` can rebuild from it) |
-| `elevenlabs.timing.json` | the syllables derived from it: text, start, end, confidence, per line |
+| `elevenlabs.timing.json` | the syllables derived from it: text, start, end, confidence, word break, per line |
 | `elevenlabs.clicks.wav` | one short click at the start of every syllable; the first syllable of each line clicks higher |
 | `elevenlabs.mix.wav` | the clicks mixed under the song, when `--audio` is given |
 
@@ -209,15 +209,16 @@ bun scripts/preview.ts \
   --chart out/song/chart.json \
   --pitch out/song/pitch.raw.json \
   --audio song.mp3 \
-  [--start 60] [--seconds 90] \
+  [--start 60] [--seconds 90] [--title "Song name"] \
   --out out/song/preview.html
 ```
 
 One self-contained HTML file — no requests, no server, opens on a phone. It carries 90 seconds of
 the song as a mono 40 kbps mp3 data URL, cut sample-accurately with `ffmpeg`, and plays it while
 the chart moves with it. Without `--start` the excerpt begins at the phrase nearest 30% of the
-song, which is usually the second verse. The file refuses to go over 1.5 MB; a longer `--seconds`
-is answered with that number, not a bigger page.
+song, which is usually the second verse. `--title` names the song on the card where a video would
+be, so a preview of a renamed file still reads right. The file refuses to go over 1.5 MB; a longer
+`--seconds` is answered with that number, not a bigger page.
 
 On the stage: note names in the left gutter, one row per semitone, and each word on the row of its
 first note at the x its time falls on. The measured pitch is the dotted line, the note the chart

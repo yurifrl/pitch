@@ -12,7 +12,7 @@
  * numbers and follows the clock.
  */
 
-import type { Stage } from "../chart/layout";
+import { MARKER_FONT, MARKER_GAP, type Stage } from "../chart/layout";
 
 /** One syllable of a screen, as the page draws it. */
 export interface PageSyllable {
@@ -132,8 +132,8 @@ html,body{margin:0;background:#050607}
 .pip{position:absolute;right:16px;top:58px;width:136px;height:77px;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.14);box-shadow:0 10px 30px rgba(0,0,0,.55)}
 .pip .bar{position:absolute;left:8px;right:8px;bottom:7px;height:2.5px;border-radius:2px;background:rgba(255,255,255,.25)}
 .pip .bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--cur);border-radius:2px}
-.pip .exp{position:absolute;right:6px;top:6px;width:22px;height:22px;border-radius:7px;background:rgba(0,0,0,.45);display:grid;place-items:center}
-.pip .t{position:absolute;left:8px;bottom:13px;font:600 9.5px var(--mono);color:rgba(255,255,255,.85)}
+.pip .t1{position:absolute;left:10px;right:10px;top:9px;font:600 15px/1.2 var(--ui);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pip .t{position:absolute;left:10px;bottom:14px;font:600 10px var(--mono);color:rgba(255,255,255,.82);letter-spacing:.02em}
 .readout{position:absolute;left:18px;right:18px;top:146px;height:50px;display:flex;align-items:center;gap:10px}
 .readout .note{font:700 38px/1 var(--ui);letter-spacing:-.01em;min-width:58px}
 .readout .note sub{font-size:19px;vertical-align:baseline;color:var(--ink2);margin-left:1px}
@@ -175,7 +175,7 @@ html,body{margin:0;background:#050607}
 #stage .sy[data-st="done"] .dot{fill:var(--done)}
 #stage .sy[data-st="guess"] .dot{fill:var(--near)}
 #stage .sy[data-st="now"] .dot{fill:var(--cur)}
-#stage .q{font-family:"SF Mono",ui-monospace,Menlo,monospace;font-weight:700;font-size:calc(var(--fs) * .8);fill:var(--near)}
+#stage .q{font-family:"SF Mono",ui-monospace,Menlo,monospace;font-weight:700;fill:var(--near)}
 </style>
 </head>
 <body>
@@ -191,7 +191,7 @@ html,body{margin:0;background:#050607}
   <div class="island"></div>
 
   <div class="head"><div class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="3.09" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5 8 12l7 7"/></svg></div><div class="ttl"><b id="line"></b><span id="clock"></span></div></div>
-  <div class="pip"><svg width="136" height="77" viewBox="0 0 390 220" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0"><defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1E24"/><stop offset="1" stop-color="#0B0D10"/></linearGradient></defs><rect width="390" height="220" fill="url(#pg)"/></svg><div class="exp"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.49" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-6 6M4 20l6-6"/></svg></div><div class="t" id="piptime">0:00</div><div class="bar"><i id="pipbar"></i></div></div>
+  <div class="pip"><svg width="136" height="77" viewBox="0 0 390 220" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0"><defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1E24"/><stop offset="1" stop-color="#0B0D10"/></linearGradient></defs><rect width="390" height="220" fill="url(#pg)"/></svg><div class="t1" id="cardtitle"></div><div class="t" id="cardtime">0:00 / 0:00</div><div class="bar"><i id="pipbar"></i></div></div>
 
   <div class="readout"><span class="note" id="note">—</span><span class="chip near" id="incerto" hidden>incerto</span>
     <span class="hint" id="alvo"></span>
@@ -237,6 +237,12 @@ const MEL = '<svg viewBox="0 0 30 7" preserveAspectRatio="none"><path d="M1 1.5H
 const FLAT = [];
 D.phrases.forEach((p, pi) => p.screens.forEach((s, si) => s.syllables.forEach((sy) => FLAT.push({ pi, si, sy }))));
 const SPAN = D.span;
+
+/** The lyric line's size, and the smallest it may shrink to fit its box. */
+const LYRIC_FONT = 19;
+const LYRIC_MIN = 13;
+/** Room the followed word's highlight padding takes, held back from the fit. */
+const LYRIC_ROOM = 12;
 
 /* The stage of the screen on show, and the parts of it the clock rewrites. */
 let S = null;
@@ -334,7 +340,9 @@ function build(pi, si) {
   L = {};
   // Back to front. The pitch is clipped twice over — to the stage, and to the
   // left of the clock — so what the voice has sung stays bright and the rest dim.
-  for (const name of ['rows', 'back', 'trail', 'past', 'text', 'live', 'top', 'gut']) {
+  // The clock's marks sit under the words, so its line and dot never cross a
+  // letter.
+  for (const name of ['rows', 'back', 'trail', 'past', 'mark', 'text', 'live', 'top', 'gut']) {
     L[name] = mk('g', {});
   }
   L.trail.setAttribute('clip-path', 'url(#frame)');
@@ -398,7 +406,11 @@ function build(pi, si) {
       mk('line', { x1: lx0, x2: lx1, y1: centre, y2: centre, class: 'curve' }, g);
     }
     if (sy.unsure && sy.marker > 0) {
-      const q = mk('text', { x: sy.x + sy.textWidth + sy.marker / 2, y: base, 'text-anchor': 'middle', class: 'q' }, g);
+      // The room the layout reserved past the text is the "?" and its gap, so the
+      // mark is drawn from the text's right edge, in the size that room was
+      // measured at, and never over the word.
+      const q = mk('text', { x: sy.x + sy.textWidth + ${MARKER_GAP}, y: base, 'text-anchor': 'start', class: 'q' }, g);
+      q.style.fontSize = (strip ? S.stripFont : S.fontSize) * ${MARKER_FONT} + 'px';
       q.textContent = '?';
     }
     nodes.push({ g: g, st: 'up', lx0: lx0, lx1: lx1, row: centre });
@@ -410,8 +422,8 @@ function build(pi, si) {
   for (const line of screen.trail) {
     if (line.length < 2) continue;
     const d = smooth(line);
-    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .2, filter: 'url(#glow)', 'clip-path': 'url(#frame)' }, L.trail);
-    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .55, filter: 'url(#glow)', 'clip-path': 'url(#before)' }, L.past);
+    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .35, filter: 'url(#glow)', 'clip-path': 'url(#frame)' }, L.trail);
+    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .8, filter: 'url(#glow)', 'clip-path': 'url(#before)' }, L.past);
   }
 
   // The measured pitch flattened and sorted by x, so the readout can ask what the
@@ -419,9 +431,9 @@ function build(pi, si) {
   specks = [];
   for (const line of screen.trail) for (const point of line) specks.push(point);
   specks.sort((a, b) => a[0] - b[0]);
-  live.nowLine = mk('line', { x1: 0, x2: 0, y1: 0, y2: H, stroke: 'rgba(247,241,228,.5)', 'stroke-width': 1.2, 'stroke-dasharray': '2 4' }, L.top);
+  live.nowLine = mk('line', { x1: 0, x2: 0, y1: 0, y2: H, stroke: 'rgba(247,241,228,.5)', 'stroke-width': 1.2, 'stroke-dasharray': '2 4' }, L.mark);
+  live.dot = mk('circle', { cx: 0, cy: 0, r: 6, fill: '#fff', stroke: '#5CC8FF', 'stroke-width': 2.5 }, L.mark);
   live.nowTip = mk('path', { d: 'M-5,0 L5,0 L0,6 Z', fill: '#F7F1E4' }, L.top);
-  live.dot = mk('circle', { cx: 0, cy: 0, r: 6, fill: '#fff', stroke: '#5CC8FF', 'stroke-width': 2.5 }, L.top);
   live.pointer = mk('path', { d: 'M' + (S.gutter + 1) + ',0 l6,5 l-6,5 Z', fill: '#5CC8FF' }, L.gut);
 
   paintLyrics(pi, si);
@@ -450,6 +462,17 @@ function paintLyrics(pi, si) {
     }
     l1.appendChild(span);
     words.push({ span: span, from: word[1], to: word[2] });
+  }
+  // A long screen still reads on one line: the mock's lyric is a single line, so
+  // the words are set smaller until they fit their box instead of running out
+  // under the frame. The followed word wears the highlight's padding, so that
+  // room is held back rather than discovered once the clock reaches a word.
+  const room = l1.clientWidth - LYRIC_ROOM;
+  let size = LYRIC_FONT;
+  l1.style.fontSize = size + 'px';
+  while (size > LYRIC_MIN && l1.scrollWidth > room) {
+    size -= 0.5;
+    l1.style.fontSize = size + 'px';
   }
   $('l2').textContent = nextText(pi, si);
 }
@@ -502,14 +525,18 @@ function draw(t) {
   let active = -1;
 
   screen.syllables.forEach((sy, i) => {
-    let st = 'up';
+    // The chart's own guess is a fact about the chart, so it shows amber from the
+    // first frame instead of waiting for the clock to reach the word.
+    let st = sy.unsure ? 'guess' : 'up';
     if (t >= sy.end) st = sy.unsure ? 'guess' : 'done';
-    else if (liveNow !== null && t >= sy.start) st = 'now';
+    else if (liveNow !== null && t >= sy.start) st = sy.unsure ? 'guess' : 'now';
     if (nodes[i].st !== st) {
       nodes[i].g.setAttribute('data-st', st);
       nodes[i].st = st;
     }
-    if (st === 'now') active = i;
+    // Which syllable the clock is on is a question about time, not about colour:
+    // a guessed word under the playhead is still the word being sung.
+    if (liveNow !== null && t >= sy.start && t < sy.end) active = i;
   });
 
   for (const word of words) {
@@ -522,34 +549,48 @@ function draw(t) {
 
   const x = liveNow === null && at.s > 0 ? timeToX(screen, screen.end) : timeToX(screen, t);
   const y = voiceAt(x);
+  // The dot rides the thread, except where the thread runs under the word being
+  // sung: there it steps just past the text, on the note's own line, so the
+  // letters stay readable.
+  const sung = active >= 0 ? screen.syllables[active] : null;
+  let dotX = x;
+  let dotY = y;
+  if (sung !== null && x < sung.x + sung.textWidth) {
+    dotX = sung.x + sung.textWidth + 4;
+    dotY = nodes[active].row;
+  }
   live.nowLine.setAttribute('x1', x);
   live.nowLine.setAttribute('x2', x);
   live.nowTip.setAttribute('transform', 'translate(' + x + ',0)');
-  live.pointer.setAttribute('transform', 'translate(0,' + (y === null ? -99 : y - 5) + ')');
+  live.pointer.setAttribute('transform', 'translate(0,' + (dotY === null ? -99 : dotY - 5) + ')');
   // The bright copy of the pitch stops at the clock, so the line fills in as the
   // playhead moves instead of lying over the stage in one piece.
   beforeRect.setAttribute('width', Math.max(0, Math.round(x)));
-  live.dot.setAttribute('display', y === null ? 'none' : '');
-  if (y !== null) {
-    live.dot.setAttribute('cx', x);
-    live.dot.setAttribute('cy', y);
+  live.dot.setAttribute('display', dotY === null ? 'none' : '');
+  if (dotY !== null) {
+    live.dot.setAttribute('cx', dotX);
+    live.dot.setAttribute('cy', dotY);
   }
 
-  // The readout says what the chart knows and nothing more: the note the chart
-  // asks for at this moment, the note the screen aims at, whether the chart is
-  // guessing the word being sung, and how much of the excerpt it guessed.
-  const sounding = active >= 0 ? screen.syllables[active].midi : null;
-  const current = sounding === null ? screen.target : sounding;
+  // The readout says what the chart knows and nothing more: the note of the
+  // syllable under the playhead, or the next one coming when the clock sits in a
+  // gap, so the big note never disagrees with what is on the stage. "alvo" is
+  // only a label in the mock: the target row is marked in the gutter, not here.
+  let sounding = active;
+  if (sounding < 0) {
+    sounding = screen.syllables.findIndex((sy) => sy.start > t);
+  }
+  const current = sounding >= 0 ? screen.syllables[sounding].midi : null;
   $('note').innerHTML = current === null ? '—' : sub(nn(current));
-  $('alvo').innerHTML = screen.target === null ? 'sem alvo' : 'alvo <b>' + nn(screen.target) + '</b>';
+  $('alvo').textContent = 'alvo';
   const guessing = active >= 0 && screen.syllables[active].unsure;
   $('incerto').hidden = !guessing;
 
-  // The clock, in the three places the mock shows it.
+  // The clock, in the three places the mock shows it: the header line, the card
+  // that would be the video, and the seek bar.
   const share = Math.min(100, Math.max(0, (t / SPAN) * 100));
   $('clock').textContent = fmt(t) + ' / ' + fmt(SPAN);
-  $('piptime').textContent = fmt(t);
-  $('pipbar').style.width = share.toFixed(1) + '%';
+  $('cardtime').textContent = fmt(t) + ' / ' + fmt(SPAN);
   $('elapsed').textContent = fmt(t);
   $('total').textContent = fmt(SPAN);
   $('knob').style.left = share.toFixed(1) + '%';
@@ -723,6 +764,9 @@ function seekToStart() {
   draw(audio.currentTime);
 }
 $('line').textContent = D.title;
+// The card is where the video would be: the song's name, so it reads as a card
+// rather than a missing image.
+$('cardtitle').textContent = D.title.split('\\n')[0];
 $('line').setAttribute('title', D.title + ' · ' + D.counts.phrases + ' frases, ' + D.counts.unsure + ' de ' + D.counts.syllables + ' sílabas adivinhadas');
 $('unsure').textContent = String(D.counts.unsure);
 $('utotal').textContent = '/' + D.counts.syllables;

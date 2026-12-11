@@ -32,6 +32,8 @@ export interface PreviewOptions {
   start: number | null;
   /** Length of the excerpt in seconds. */
   seconds: number | null;
+  /** The title to show, or null to use the chart's own. */
+  title: string | null;
 }
 
 /** Flags to options. Every path is taken relative to the working directory. */
@@ -47,6 +49,7 @@ export function parsePreviewOptions(argv: readonly string[]): PreviewOptions {
   if (lengthSeconds !== null && !(Number.isFinite(lengthSeconds) && lengthSeconds > 0)) {
     throw new UsageError(`--seconds must be a positive number of seconds, not "${seconds}"`);
   }
+  const title = first(flags, "title");
   return {
     chartPath: resolve(required(flags, "chart")),
     pitchPath: resolve(required(flags, "pitch")),
@@ -54,6 +57,7 @@ export function parsePreviewOptions(argv: readonly string[]): PreviewOptions {
     outPath: resolve(required(flags, "out")),
     start: startSeconds,
     seconds: lengthSeconds,
+    title: title === undefined || title.trim() === "" ? null : title,
   };
 }
 
@@ -78,7 +82,13 @@ function estimateWidth(text: string, fontSize: number): number {
   return em * fontSize * 1.14;
 }
 
-/** A chart file has no reader of its own; refuse one that is not a chart. */
+/**
+ * A chart file has no reader of its own; refuse one that is not a chart.
+ *
+ * A chart built before syllables carried `wordStart` cannot say where its words
+ * begin, and a preview that guessed would glue them together, so an old chart is
+ * refused rather than rendered: the fix is to rebuild it, not to guess.
+ */
 function readChart(body: string): SongChart {
   let parsed: unknown;
   try {
@@ -89,6 +99,15 @@ function readChart(body: string): SongChart {
   const chart = parsed as Partial<SongChart>;
   if (chart.version !== 1 || !Array.isArray(chart.phrases) || chart.source === undefined) {
     throw new UsageError("--chart is not a SongChart: no version 1, source or phrases");
+  }
+  for (const phrase of chart.phrases) {
+    for (const syllable of phrase.syllables) {
+      if (typeof syllable.wordStart !== "boolean") {
+        throw new UsageError(
+          "--chart was built before syllables carried wordStart, so its words cannot be found; rebuild it with scripts/pitch-run.ts --from",
+        );
+      }
+    }
   }
   return chart as SongChart;
 }
@@ -235,7 +254,7 @@ export async function runPreview(run: PreviewRun): Promise<{ result: PreviewAnsw
   const page = renderPreview({
     file: basename(options.chartPath),
     language: excerpt.language,
-    title: chart.source.title || basename(options.audioPath),
+    title: options.title ?? (chart.source.title || basename(options.audioPath).replace(/\.[^.]+$/, "")),
     span: window.end - window.start,
     counts: { phrases: phrases.length, syllables, unsure },
     phrases,
