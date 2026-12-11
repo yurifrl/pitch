@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
+import { elevenLabsTiming, type SavedElevenLabs } from "../timing/elevenlabs";
+import { TimingError } from "../timing/errors";
 import { timeLyrics } from "../timing/lyrics";
 import { flattenPhrases, type TimingResult, type TimedWord } from "../timing/types";
 
@@ -88,5 +91,103 @@ describe("timeLyrics", () => {
     const timed = timeLyrics(aligned, lyrics, { language: "pt", durationSeconds: 6 });
     expect(timed.cost).toEqual({ usd: 0.01, note: "test" });
     expect(timed.language).toBe("pt");
+  });
+});
+
+/**
+ * A real forced-alignment answer: one row per character, and a word list that
+ * carries a row for every space and line break. Built from the text so the
+ * times are the characters' own.
+ */
+function realAnswer(text: string): TimingResult {
+  const characters = [...text].map((character, index) => ({
+    text: character,
+    start: index * 0.25,
+    end: (index + 1) * 0.25,
+  }));
+  const words: TimedWord[] = [];
+  for (const match of text.matchAll(/\s+|\S+/g)) {
+    const start = (match.index ?? 0) * 0.25;
+    words.push({ text: match[0], start, end: start + match[0].length * 0.25 });
+  }
+  return {
+    service: "elevenlabs",
+    model: "forced-alignment",
+    language: "pt",
+    characters,
+    words,
+    costUsd: 0,
+    costNote: "test",
+    raw: {},
+  };
+}
+
+describe("pairing a real answer", () => {
+  test("skips the whitespace rows and times every word from its characters", () => {
+    // Word rows 1, 3 and 4 are " ", "\r" and "\n": pairing them with lyric
+    // words would put every word after "Você" on the wrong row.
+    const timed = timeLyrics(realAnswer("Você não\r\nsabe o sinto"), "Você não\r\nsabe o sinto", {
+      language: "pt",
+      durationSeconds: 3,
+    });
+    const units = flattenPhrases(timed);
+
+    expect(units.map((unit) => unit.text)).toEqual(["Vo", "cê", "não", "sa", "be", "o", "sin", "to"]);
+    expect(units.map((unit) => unit.start)).toEqual([0, 0.5, 1.25, 2.5, 3, 3.75, 4.25, 5]);
+    expect(timed.phrases.map((phrase) => phrase.line)).toEqual([0, 1]);
+  });
+
+  test("a CRLF lyric line pairs the same as an LF one", () => {
+    const text = "Você não\nsabe o sinto";
+    const lf = timeLyrics(realAnswer(text), "Você não\nsabe o sinto", { language: "pt", durationSeconds: 3 });
+    const crlf = timeLyrics(realAnswer(text), "Você não\r\nsabe o sinto", {
+      language: "pt",
+      durationSeconds: 3,
+    });
+
+    expect(crlf).toEqual(lf);
+  });
+
+  test("keeps a bracket joined to its word as one word, and times it from its letters", () => {
+    const text = "I bless the rain (I bless the rain)";
+    const timed = timeLyrics(realAnswer(text), text, { language: "en", durationSeconds: 4 });
+    const units = flattenPhrases(timed);
+
+    expect(units.map((unit) => unit.text)).toEqual([
+      "I", "bless", "the", "rain", "I", "bless", "the", "rain)",
+    ]);
+    expect(units.map((unit) => unit.start)).toEqual([0, 0.5, 2, 3, 4.5, 5, 6.5, 7.5]);
+  });
+
+  test("cuts two words that touch only at a comma, the same rule the lyric is cut with", () => {
+    const text = "hello,world";
+    const timed = timeLyrics(realAnswer(text), text, { language: "en", durationSeconds: 4 });
+    const units = flattenPhrases(timed);
+
+    // One word row covers both words; only the character rows can time them.
+    expect(units.map((unit) => unit.text)).toEqual(["hel", "lo,", "world"]);
+    expect(units.map((unit) => unit.start)).toEqual([0, 0.75, 1.5]);
+  });
+});
+
+describe("the committed real answer", () => {
+  test("times the first two lines where the service heard each first letter", async () => {
+    const saved = (await Bun.file(resolve(import.meta.dir, "..", "fixtures/song/elevenlabs.raw.json")).json()) as SavedElevenLabs;
+    const lyrics = await Bun.file(resolve(import.meta.dir, "..", "fixtures/song/lyrics.txt")).text();
+    const timed = timeLyrics(
+      elevenLabsTiming(saved, { language: saved.language, durationSeconds: saved.durationSeconds }),
+      lyrics,
+      { language: saved.language ?? "pt", durationSeconds: saved.durationSeconds },
+    );
+
+    expect(timed.phrases.map((phrase) => phrase.line)).toEqual([0, 1, 2]);
+    expect(timed.phrases[0]!.syllables.map((syllable) => syllable.text)).toEqual([
+      "Na", "bru", "ma", "le", "ve", "das", "pai", "xões", "que", "vem", "de", "den", "tro",
+    ]);
+    // The service's own rows: N at 31.14, b at 31.46, the "d" of "dentro" at 34.40.
+    expect(timed.phrases[0]!.start).toBe(31.14);
+    expect(timed.phrases[0]!.syllables[1]!.start).toBe(31.46);
+    expect(timed.phrases[0]!.syllables[10]!.start).toBe(34.4);
+    expect(timed.phrases[1]!.start).toBe(37.24);
   });
 });

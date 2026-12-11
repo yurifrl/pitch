@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { parseRunOptions, runSurvey, UsageError } from "../scripts/cli";
 
@@ -35,9 +35,11 @@ describe("a --from run", () => {
       const { result, report } = await runSurvey({ options, env: {} });
 
       // The printed table: one row per syllable, with the time and the confidence.
-      expect(report).toContain("song — elevenlabs — 36 syllables, 4 lines, pt, 0.55 min");
-      expect(report).toContain("cost: $0.0018");
-      expect(report).toContain("cê           1.50     2.00  1.00");
+      expect(report).toContain("song — elevenlabs — 40 syllables, 3 lines, pt, 0.79 min");
+      expect(report).toContain("cost: $0.0026");
+      // A real answer: the first line's syllables come from the service's own
+      // character rows, so "Na" starts where the service heard the "N".
+      expect(report).toContain("Na          31.14    31.42  1.00");
 
       expect(result.files).toHaveLength(3);
       for (const path of result.files) {
