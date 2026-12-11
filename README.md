@@ -278,6 +278,71 @@ with a field `PITCH_SECRET` (the same value goes in this repo's `.env` for local
 `deploy/home-systems/pitch-model.yaml` into the cluster repo's `k8s/applications/`, and make the
 `ghcr.io/yurifrl/pitch-model` package public — the cluster pulls it anonymously.
 
+## The song server
+
+`server/api` is what the phone talks to: a link (or an upload) and the lyrics go in, a chart and a
+small mp4 come out. It imports `chart/`, `timing/` and `pitch/` directly, so the chart the app plays
+is built by the same code `bun scripts/pitch-test.ts` runs; only the processes around that —
+yt-dlp, ffmpeg, the two services — sit behind ports (`fetchSong`, `LyricTimer`, `PitchClient`, a
+file store), which is why the whole pipeline runs against fakes in `bun test`.
+
+The contract is six endpoints and two headers:
+
+| | |
+| --- | --- |
+| `POST /songs` | JSON `{ youtubeUrl, lyrics, language?, title? }`, or multipart with a `file` part plus the same text fields. Answers `202 { id }`. |
+| `GET /songs/:id` | `{ id, status, progress, title, duration, error?, files? }`; `progress` runs 0..1 over `queued`, `fetching`, `timing`, `pitch`, `building`, `done`, and `files` (`/songs/<id>/video`, `/songs/<id>/chart`) appears once it is done. A `failed` job keeps the step it died on and carries `error.code`. |
+| `GET /songs/:id/chart` | the SongChart v1 JSON, as `chart.json` holds it. |
+| `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
+| `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, and its folder goes with it. |
+| `GET /health` | `{ status: "ok" }`, and it is the one route that carries no secret, because the probe has none. |
+
+Every other request needs `X-Pitch-Secret: $API_SECRET` — there is no open mode: unset and the
+process refuses to start, missing or wrong and it is `401`. `POST /songs` also carries
+`X-ElevenLabs-Key`, the caller's own key: it is spent on that one song's alignment, never stored,
+never in a job's state and never in a log line (the app logs the method, the path and the status;
+the pipeline logs the step).
+
+The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture and
+probes the length, ElevenLabs aligns the lyrics with the caller's key, `timing/lyrics.ts` folds the
+answer into syllables, the pitch service measures the line, and `chart/build.ts` turns the two into
+the chart. Anything that stops it becomes one of a closed set of codes the phone can act on:
+`youtube_blocked`, `youtube_unavailable`, `too_long`, `unsupported_media`, `elevenlabs_key_refused`
+(a `401` from the aligner, mapped from the status the client now carries), `elevenlabs_failed`,
+`pitch_failed`, `internal`. A failure deletes the files at once and keeps only the record, so a
+phone can show why the song did not arrive.
+
+One song at a time, on purpose: the service is a queue of one, with `MAX_QUEUED` (3) waiting behind
+it and a `429 busy` beyond that, because yt-dlp and a pitch pass are what the pod's CPU is for.
+`MAX_SONG_SECONDS` (600) is checked against the probed length, before a second of alignment is
+spent; `MAX_UPLOAD_MB` (200) is checked against the declared `Content-Length` before the body is
+read and against the part after. Finished songs are dropped after `JOB_TTL_MINUTES` (1440), on a
+sweep and on the read that finds them stale.
+
+What it does not do: it never downloads the whole video for a song it cannot serve (the format is
+capped at 480p and the served mp4 is scaled to `VIDEO_MAX_HEIGHT`, 240), and it never trusts what
+was pasted — a link is matched against YouTube's host list and rebuilt from the 11-character id, and
+yt-dlp runs with an argument list, never a shell, so neither a hostile link nor a hostile title can
+add a flag.
+
+`server/api/Dockerfile` builds the image from the repository root (the service imports the root
+modules) on `oven/bun` with ffmpeg, and installs yt-dlp as its **universal zipapp** at a pinned
+version, checked against the release's `SHA2-256SUMS` on the file it downloads — it is pure Python,
+so one download serves both architectures. The container runs as uid 1000, so `runAsNonRoot` can be
+verified. `.github/workflows/pitch-api.yml` runs `bun test` and the typecheck first and only then
+pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest`, the SHA and `v<version>` read from
+`package.json`.
+
+`deploy/home-systems/pitch-api.yaml` is the ArgoCD Application: one Deployment, one Service, one
+VirtualService, one ExternalSecret (`pitch-api` in the `kubernetes` vault, holding `API_SECRET` and
+`PITCH_SECRET`), a 5Gi `longhorn-ha` claim for `/data`, and `1 replica` — `strategy: Recreate`,
+because two pods cannot share a `ReadWriteOnce` volume and a queue of one is not worth sharding.
+The chart supports both an `emptyDir` and a PVC (`volumes`/`volumeMounts` are free-form); a claim is
+the one that keeps a finished song across a rollout. `PITCH_MODEL_URL` points at the in-cluster
+Service, and the public host goes through the `tailscale` gateway like the model's, so a `.live`
+host would be the only thing exposed to the open internet — and it would be reachable by anyone with
+the shared secret, spending their own ElevenLabs key.
+
 ## Licence
 
 Read on 2026-12-11. The code and the weights are two different stories, and the weights are the
@@ -325,7 +390,11 @@ scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview
              preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs), report.ts,
              wav.ts
 server/      pitch-model/: FastAPI app, vendored RMVPE, Dockerfile, pytest suite
-deploy/      home-systems/pitch-model.yaml, the ArgoCD Application for the cluster
+             api/: the song server — main.ts (the only file that reads the environment), app.ts
+             (the HTTP contract), jobs.ts (the pipeline and its queue), media.ts (yt-dlp and
+             ffmpeg, with the argument builders as pure functions), files.ts (the volume), and
+             its Dockerfile
+deploy/      home-systems/pitch-model.yaml and pitch-api.yaml, the two ArgoCD Applications
 fixtures/    committed samples, so --from runs with no key, network or bill
 test/
 ```
@@ -351,6 +420,16 @@ phrase (a word on its note's row, no two words overlapping, the strip for words 
 font shrinking on a tall phrase, pitch lines breaking at silence), excerpt slicing (rebasing,
 clipping at the window's edges, which frames survive), and two end-to-end `--from` runs that check
 the printed tables and that the files land inside `--out` and nowhere else.
+
+The song server is tested without a socket, a song or a key: `test/song-fakes.ts` hands the pipeline
+a fetcher, a timer and a pitch client that answer from `fixtures/pitch`, and the suite then pins a
+whole run (the chart's notes are the fixture's two, a perfect fifth apart), the error path a `401`
+from the aligner takes, the queue refusing the fifth song with `429`, a stale song leaving the disk
+on `prune`, and — through the real HTTP app — the gate, the `202`, the `206` range, a rejected link,
+an over-long song, a delete mid-download, and that the caller's key reaches the timer exactly once
+and no log line or file at all. `test/song-media.test.ts` covers the pure builders: the link guard
+against poisoned hosts, encoded ids and junk after the id, and the yt-dlp and ffmpeg argument lists,
+which are arrays and never a shell line.
 
 The service has its own suite:
 
