@@ -15,7 +15,8 @@
  * results).
  */
 
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
+import { resolve } from "node:path";
 import { buildSongChart } from "../chart/build";
 import { GUIDE_SAMPLE_RATE, guideSamples } from "../chart/guide";
 import type { AlignedUnit, ChartProviderInfo, ChartSource, PitchFrame, SongChart } from "../chart/types";
@@ -167,13 +168,14 @@ async function stage<T>(timings: StageTiming[], label: string, work: () => Promi
   return value;
 }
 
-/** chart.json and the guide track beside it, in the folder the caller chose. */
+/** chart.json and guide.wav in the output folder, created if missing. */
 async function writeChartFiles(
   chart: SongChart,
-  chartPath: string,
+  outDir: string,
 ): Promise<{ chartPath: string; guidePath: string }> {
-  const slash = chartPath.lastIndexOf("/");
-  const guidePath = `${slash < 0 ? "." : chartPath.slice(0, slash)}/guide.wav`;
+  await mkdir(outDir, { recursive: true });
+  const chartPath = `${outDir}/chart.json`;
+  const guidePath = `${outDir}/guide.wav`;
   await Bun.write(chartPath, JSON.stringify(chart, null, 2));
   await writeWav(guidePath, guideSamples(chart), GUIDE_SAMPLE_RATE);
   return { chartPath, guidePath };
@@ -324,7 +326,7 @@ export async function runSurvey(options: SurveyOptions): Promise<SurveyResult> {
   });
   const cost = estimateCost(source.duration, options.rates);
   const report = renderReport({ chart, timings, costUsd: cost.usd, costNote: cost.note });
-  const written = await writeChartFiles(chart, `${options.resultsDir}/chart.json`);
+  const written = await writeChartFiles(chart, options.resultsDir);
 
   return {
     chart,
@@ -343,13 +345,29 @@ export interface RenderOptions {
   title?: string;
   language?: string;
   lyricsPath?: string;
-  /** Chart JSON path, default `<dir>/chart.json`. */
-  outPath?: string;
+  /** Folder for chart.json and guide.wav; default `<dir>`. */
+  outDir?: string;
   rates: readonly Rate[];
+}
+
+/** This repo's committed sample outputs; their folder is not scratch space. */
+const FIXTURES = resolve(import.meta.dir, "../fixtures");
+
+function outDirOf(sourceDir: string, requested: string | undefined): string {
+  const outDir = requested ?? sourceDir;
+  const resolved = resolve(outDir);
+  if (requested === undefined && (resolved === FIXTURES || resolved.startsWith(`${FIXTURES}/`))) {
+    throw new UsageError(
+      `--from ${sourceDir} would write chart.json and guide.wav into the committed fixtures. ` +
+        "Pass --out <dir>.",
+    );
+  }
+  return outDir;
 }
 
 /** Offline: build and print a chart from a folder a previous run saved. */
 export async function renderFolder(options: RenderOptions): Promise<SurveyResult> {
+  const outDir = outDirOf(options.dir, options.outDir);
   const timings: StageTiming[] = [];
   const names = (await readdir(options.dir)).sort();
   const files: ResultFile[] = [];
@@ -386,7 +404,7 @@ export async function renderFolder(options: RenderOptions): Promise<SurveyResult
   });
   const cost = estimateCost(source.duration, options.rates);
   const report = renderReport({ chart, timings, costUsd: cost.usd, costNote: cost.note });
-  const written = await writeChartFiles(chart, options.outPath ?? `${options.dir}/chart.json`);
+  const written = await writeChartFiles(chart, outDir);
   return {
     chart,
     report,

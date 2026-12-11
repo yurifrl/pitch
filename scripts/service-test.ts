@@ -34,7 +34,7 @@ const HELP = `Ask Music.ai whether it can chart a song well enough for karaoke.
 
   bun scripts/service-test.ts --audio <file> --lyrics <file> --workflow <slug> \\
     --param name=value [...]
-  bun scripts/service-test.ts --from <results-dir> [--out <chart.json>]
+  bun scripts/service-test.ts --from <results-dir> [--out <dir>]
   bun scripts/service-test.ts --list-workflows
 
 Run flags
@@ -53,7 +53,8 @@ Run flags
                           which is billed separately.
   --title <text>          Song title in the report (default: file name).
   --content-type <mime>   Override the guessed upload type.
-  --out <dir>             Where result files land (default: out/<timestamp>).
+  --out <dir>             Folder for chart.json and guide.wav, created if
+                          missing (default out/<timestamp>).
   --rate "name=price"     Per-minute price used for the cost estimate,
                           repeatable. Defaults to the four published prices in
                           scripts/cost.ts.
@@ -61,7 +62,9 @@ Run flags
 Offline flags
   --from <dir>            Build and print the table from files a previous run
                           saved. Needs no API key.
-  --out <file>            Where chart.json goes (default: <dir>/chart.json).
+  --out <dir>             Folder for chart.json and guide.wav, created if
+                          missing (default: the --from folder; refused there for
+                          the committed fixtures).
 
 Other
   --list-workflows        List the workflow slugs this key can run.
@@ -70,6 +73,17 @@ Other
 Environment
   MUSICAI_API_KEY         API key (or MUSIC_AI_API_KEY); create it at
                           https://music.ai/dash/org/_/settings.
+`;
+
+/**
+ * The plan's pass mark, verbatim in intent: 20 syllables in a row from the
+ * second verse, 16 starting within a tenth of a second and 16 on the sung note.
+ * The tool has no voice reference to compare against, so it states the mark and
+ * never asserts it was met — that judgment is the owner's, by ear.
+ */
+const PASS_MARK = `Pass mark, judged by ear over the guide (the tool cannot hear the voice and
+does not claim the mark is met): 20 syllables in a row from the second verse,
+16 of them starting within 0.1 s of the voice, and 16 of them on the sung note.
 `;
 
 const timestamp = (): string => new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
@@ -107,12 +121,13 @@ async function main(argv: readonly string[]): Promise<number> {
       title: first(flags, "title"),
       language: first(flags, "language"),
       lyricsPath: first(flags, "lyrics"),
-      outPath: out,
+      outDir: out,
       rates,
     });
     process.stdout.write(
       `${result.report}\n\nchart: ${result.chartPath}\nguide: ${result.guidePath}\n`,
     );
+    process.stdout.write(`\n${PASS_MARK}\n`);
     return 0;
   }
 
@@ -140,8 +155,7 @@ async function main(argv: readonly string[]): Promise<number> {
     resultsDir,
     rates,
   });
-
-  process.stdout.write(`${result.report}\n\n`);
+  process.stdout.write(`\n${result.report}\n\n`);
   process.stdout.write(
     `job ${result.jobId}; files: ${result.resultsDir}\nguide: ${result.guidePath}\n`,
   );
@@ -151,10 +165,9 @@ async function main(argv: readonly string[]): Promise<number> {
         "  Open one and extend providers/normalize.ts to its columns.\n",
     );
   }
+  process.stdout.write(`\n${PASS_MARK}\n`);
   process.stdout.write(
-    `\nSpot-check 20 rows by ear. Ready to build on when 16+ start within 0.12 s\n` +
-      `and 16+ notes are within one semitone. Then re-print without the service:\n` +
-      `  bun scripts/service-test.ts --from ${result.resultsDir}\n`,
+    `Then re-print without paying again: bun scripts/service-test.ts --from ${result.resultsDir} --out <dir>\n`,
   );
   return 0;
 }

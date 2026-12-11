@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, cp } from "node:fs/promises";
+import { cp, mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { estimateCost, PUBLISHED_RATES } from "../scripts/cost";
@@ -152,6 +152,24 @@ describe("renderFolder", () => {
       first.chart.phrases.flatMap((phrase) => phrase.syllables),
     );
   });
+
+  test("--out is a folder, created if missing, holding chart.json and guide.wav", async () => {
+    const folder = await fixtureFolder();
+    const outDir = join(await mkdtemp(join(tmpdir(), "pitch-out-")), "step0");
+    const result = await renderFolder({ dir: folder, outDir, rates: PUBLISHED_RATES });
+
+    expect(result.chartPath).toBe(`${outDir}/chart.json`);
+    expect(result.guidePath).toBe(`${outDir}/guide.wav`);
+    expect(await Bun.file(result.chartPath).exists()).toBe(true);
+    expect(await Bun.file(result.guidePath).exists()).toBe(true);
+  });
+
+  test("the committed fixtures are read-only samples, never an output folder", async () => {
+    const before = (await readdir(FIXTURE)).sort();
+
+    await expect(renderFolder({ dir: FIXTURE, rates: PUBLISHED_RATES })).rejects.toThrow(UsageError);
+    expect((await readdir(FIXTURE)).sort()).toEqual(before);
+  });
 });
 
 describe("runSurvey", () => {
@@ -182,6 +200,7 @@ describe("runSurvey", () => {
     expect(await Bun.file(join(result.resultsDir, "alignment.json")).exists()).toBe(true);
     expect(await Bun.file(join(result.resultsDir, "job.json")).exists()).toBe(true);
     expect(result.report).toContain("cost: $");
+    expect(await Bun.file(join(result.resultsDir, "guide.wav")).exists()).toBe(true);
   });
 
   test("a job that succeeded with no output files says so", async () => {

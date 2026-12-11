@@ -10,9 +10,11 @@ Step 0 of `.agents/plans/2026-12-10_pitch-karaoke-app.md`. No app, no server, no
 
 ## What "good enough" means
 
-Spot-check 20 syllables by ear: **16 of 20 start within 0.12 s** of where you hear them and
-**16 of 20 are within one semitone** of the sung note. Below that, the plan's editor has to
-fix more than it can afford to.
+The plan's pass mark: pick 20 syllables in a row from the second verse and listen to the
+guide over the voice — **16 of 20 start within a tenth of a second** of what you hear and
+**16 of 20 sit on the sung note**. Below that, the plan's editor has to fix more than it can
+afford. Both modes print this mark; neither claims it was met, because the tool has no
+reference voice to compare against — that call is yours, by ear.
 
 ## Setup, once
 
@@ -45,7 +47,7 @@ bun scripts/service-test.ts --list-workflows
 bun scripts/service-test.ts --audio song.mp3 --lyrics song.txt \
   --workflow <slug> \
   --param inputFileUrl=@audio --param subtitleInputFileUrl=@lyrics
-bun scripts/service-test.ts --from out/2026-12-10-14-30     # re-print, no key, no network
+bun scripts/service-test.ts --from out/2026-12-10-14-30 --out out/second-listen
 bun test                                                    # no key needed
 bun run typecheck
 ```
@@ -65,11 +67,14 @@ $0.10/min + instrumental stem $0.05/min = **$0.29/min**, so a 4-minute song is a
 **$1.16**. `--rate "name=price"` drops or re-prices any of them; the page also shows a lower
 committed-plan column (pitch tracker $0.0475/min there instead of $0.05).
 
-Every result file the job returns is saved to `--out` (default `out/<timestamp>/`), plus
-`job.json` with the service's raw answer and `chart.json` with the built chart. When a file is
-not recognised, the run says so and keeps it: the output formats are unpublished, so the
-parsers in `providers/normalize.ts` accept several plausible shapes and there is no way to
-know in advance which one the service will send.
+Every result file the job returns is saved into `--out` (default `out/<timestamp>/`), plus
+`job.json` with the service's raw answer, `chart.json` with the built chart, and `guide.wav`.
+`--out` is always a **folder**, in both modes: it is created if missing and there is no way to
+name the chart file. `--from` refuses to write into the committed `fixtures/`, so a bare
+re-render of the sample data needs `--out`. When a result file is not recognised, the run says
+so and keeps it: the output formats are unpublished, so the parsers in
+`providers/normalize.ts` accept several plausible shapes and there is no way to know in
+advance which one the service will send.
 
 ## Listening to the chart
 
@@ -101,11 +106,12 @@ tone is early, late, or the wrong pitch is exactly what the spot check should co
 | Exactly four job states: `QUEUED`, `STARTED`, `SUCCEEDED`, `FAILED` | same |
 | Poll `GET /job/:id/status` → `{id, status}`; `GET /job/:id` returns the job with `result`, described as URLs to output files | same |
 | `401` = missing or invalid key, `400` = invalid parameters | same |
-| `GET /workflow` lists workflows, paginated (`?page=0&size=20`) | same |
+| `GET /workflow` lists workflows, paginated (`?page=0&size=20`). It is the **only** workflow endpoint in the reference; there is no create, update or delete | same |
 | Jobs run asynchronously — "a job is created to handle that work asynchronously… The job will be processed asynchronously. You can check its status using the `GET /job/:id` endpoint", so a client can disconnect and resume by id | <https://music.ai/docs/api/reference/> |
 | The job object carries `app`, `batchName`, `workflowParams`, `metadata`, `createdAt`, `startedAt`, `completedAt` — enough to measure server-side time, not just wall clock | same |
 | Accepted audio containers: "Include all audio formats, such as `WAV, MP3, OGG, FLAC`, etc."; no size or duration limit stated | <https://music.ai/docs/api/file-formats/> |
-| A Node SDK exists: `npm i @music.ai/sdk` (v1.0.26) with `uploadFile`, `addJob`, `waitForJobCompletion`; its README names the workflow slugs `music-ai/generate-chords`, `music-ai/isolate-drums`, `music-ai/music` | <https://unpkg.com/@music.ai/sdk@1.0.26/README.md> |
+| A Node SDK exists: `npm i @music.ai/sdk` (v1.0.26) with `uploadFile`, `addJob`, `waitForJobCompletion`, `listWorkflows`; its README names the workflow slugs `music-ai/generate-chords`, `music-ai/isolate-drums`, `music-ai/music` | <https://unpkg.com/@music.ai/sdk@1.0.26/README.md> |
+| Neither the API reference nor the SDK can **create** a workflow: the reference's workflow section is `GET /workflow` alone, and the SDK's Workflow API is `listWorkflows` over `{id, name, slug, description, createdAt, updatedAt}` | <https://music.ai/docs/api/reference/> · <https://unpkg.com/@music.ai/sdk@1.0.26/README.md> |
 | Vocal Pitch Tracker: input `inputUrl`, output `notes` — "Vocal pitch detected from audio with start/end timestamps", MIDI 0–127, names C-1…G9 | <https://music.ai/modules/classification/vocal-pitch-tracker/> |
 | Lyrics and Speech Alignment: inputs `audioInputFileUrl` + `subtitleInputFileUrl`, output `alignmentV2` (a URL), "word-by-word and line-by-line aligned data in JSON format"; settings `language`, `alignment`, `diarization` | <https://music.ai/modules/utilities/lyrics-and-speech-alignment/> |
 | Subtitle input format: JSON array of `{start, end, text}` | <https://music.ai/docs/api/file-formats/> |
@@ -113,10 +119,12 @@ tone is early, late, or the wrong pitch is exactly what the spot check should co
 
 ## What it does not confirm
 
-- **No published workflow slugs, no OpenAPI file.** A Node SDK exists (row above) but the
-  module → slug mapping is not on the site: `GET /workflow` is the only list, and the SDK
-  README names only three slugs, none for stems, alignment or pitch. This is why step 2 above
-  is manual.
+- **Workflows are created in the dashboard, not through the API.** The public reference has
+  one workflow route (`GET /workflow`: list) and the SDK's Workflow API is likewise
+  `listWorkflows()` only — `interface Workflow { id, name, slug, description, createdAt,
+  updatedAt }`. So the module → slug mapping has to be built by hand in the workflow builder:
+  `GET /workflow` is the only way to learn slugs, and the SDK README names only three, none for
+  stems, alignment or pitch. This is why step 2 above is manual.
 - **No output schemas.** Every module's output is declared `Type string`, i.e. a URL, and the
   file behind it is never specified. The field names inside `alignmentV2` and `notes` are
   unknown until you download one.
@@ -173,9 +181,10 @@ a hand-written melody. It proves the plumbing, not the service.
 bun test
 ```
 
-42 tests, no network and no key. They pin the documented request shapes (header, upload flow,
+44 tests, no network and no key. They pin the documented request shapes (header, upload flow,
 job body, status polling, the job id left on disk when a wait dies), the normalisers (nested
 JSON, CSV, note rows, frame tracks, the `start`-field ambiguity between alignment and frames),
 the chart builder (held note, two notes in one syllable, octave correction, unvoiced syllable,
 phrase breaks), the guide track (silence outside notes, tone pitch, fades, WAV header), the
-cost estimate, and an end-to-end run against a stub client through `--from`.
+cost estimate, the `--out` folder rule (created if missing, refused for the committed
+fixtures), and an end-to-end run against a stub client through `--from`.
