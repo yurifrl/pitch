@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "timing": "bun scripts/timing-test.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

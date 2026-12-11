@@ -1,0 +1,640 @@
+{
+  "service": "elevenlabs",
+  "model": "forced-alignment",
+  "language": "pt",
+  "durationSeconds": 33,
+  "response": {
+    "characters": [
+      {
+        "text": "V",
+        "start": 1,
+        "end": 1.25
+      },
+      {
+        "text": "o",
+        "start": 1.25,
+        "end": 1.5
+      },
+      {
+        "text": "c",
+        "start": 1.5,
+        "end": 1.75
+      },
+      {
+        "text": "ê",
+        "start": 1.75,
+        "end": 2
+      },
+      {
+        "text": " ",
+        "start": 2,
+        "end": 2.25
+      },
+      {
+        "text": "n",
+        "start": 2.25,
+        "end": 2.5
+      },
+      {
+        "text": "ã",
+        "start": 2.5,
+        "end": 2.75
+      },
+      {
+        "text": "o",
+        "start": 2.75,
+        "end": 3
+      },
+      {
+        "text": " ",
+        "start": 3,
+        "end": 3.25
+      },
+      {
+        "text": "s",
+        "start": 3.25,
+        "end": 3.5
+      },
+      {
+        "text": "a",
+        "start": 3.5,
+        "end": 3.75
+      },
+      {
+        "text": "b",
+        "start": 3.75,
+        "end": 4
+      },
+      {
+        "text": "e",
+        "start": 4,
+        "end": 4.25
+      },
+      {
+        "text": " ",
+        "start": 4.25,
+        "end": 4.5
+      },
+      {
+        "text": "o",
+        "start": 4.5,
+        "end": 4.75
+      },
+      {
+        "text": " ",
+        "start": 4.75,
+        "end": 5
+      },
+      {
+        "text": "q",
+        "start": 5,
+        "end": 5.25
+      },
+      {
+        "text": "u",
+        "start": 5.25,
+        "end": 5.5
+      },
+      {
+        "text": "e",
+        "start": 5.5,
+        "end": 5.75
+      },
+      {
+        "text": " ",
+        "start": 5.75,
+        "end": 6
+      },
+      {
+        "text": "e",
+        "start": 6,
+        "end": 6.25
+      },
+      {
+        "text": "u",
+        "start": 6.25,
+        "end": 6.5
+      },
+      {
+        "text": " ",
+        "start": 6.5,
+        "end": 6.75
+      },
+      {
+        "text": "s",
+        "start": 6.75,
+        "end": 7
+      },
+      {
+        "text": "i",
+        "start": 7,
+        "end": 7.25
+      },
+      {
+        "text": "n",
+        "start": 7.25,
+        "end": 7.5
+      },
+      {
+        "text": "t",
+        "start": 7.5,
+        "end": 7.75
+      },
+      {
+        "text": "o",
+        "start": 7.75,
+        "end": 8
+      },
+      {
+        "text": "q",
+        "start": 9,
+        "end": 9.304
+      },
+      {
+        "text": "u",
+        "start": 9.304,
+        "end": 9.609
+      },
+      {
+        "text": "a",
+        "start": 9.609,
+        "end": 9.913
+      },
+      {
+        "text": "n",
+        "start": 9.913,
+        "end": 10.217
+      },
+      {
+        "text": "d",
+        "start": 10.217,
+        "end": 10.522
+      },
+      {
+        "text": "o",
+        "start": 10.522,
+        "end": 10.826
+      },
+      {
+        "text": " ",
+        "start": 10.826,
+        "end": 11.13
+      },
+      {
+        "text": "e",
+        "start": 11.13,
+        "end": 11.435
+      },
+      {
+        "text": "u",
+        "start": 11.435,
+        "end": 11.739
+      },
+      {
+        "text": " ",
+        "start": 11.739,
+        "end": 12.043
+      },
+      {
+        "text": "o",
+        "start": 12.043,
+        "end": 12.348
+      },
+      {
+        "text": "l",
+        "start": 12.348,
+        "end": 12.652
+      },
+      {
+        "text": "h",
+        "start": 12.652,
+        "end": 12.957
+      },
+      {
+        "text": "o",
+        "start": 12.957,
+        "end": 13.261
+      },
+      {
+        "text": " ",
+        "start": 13.261,
+        "end": 13.565
+      },
+      {
+        "text": "p",
+        "start": 13.565,
+        "end": 13.87
+      },
+      {
+        "text": "r",
+        "start": 13.87,
+        "end": 14.174
+      },
+      {
+        "text": "a",
+        "start": 14.174,
+        "end": 14.478
+      },
+      {
+        "text": " ",
+        "start": 14.478,
+        "end": 14.783
+      },
+      {
+        "text": "v",
+        "start": 14.783,
+        "end": 15.087
+      },
+      {
+        "text": "o",
+        "start": 15.087,
+        "end": 15.391
+      },
+      {
+        "text": "c",
+        "start": 15.391,
+        "end": 15.696
+      },
+      {
+        "text": "ê",
+        "start": 15.696,
+        "end": 16
+      },
+      {
+        "text": "t",
+        "start": 17,
+        "end": 17.304
+      },
+      {
+        "text": "o",
+        "start": 17.304,
+        "end": 17.609
+      },
+      {
+        "text": "d",
+        "start": 17.609,
+        "end": 17.913
+      },
+      {
+        "text": "o",
+        "start": 17.913,
+        "end": 18.217
+      },
+      {
+        "text": " ",
+        "start": 18.217,
+        "end": 18.522
+      },
+      {
+        "text": "d",
+        "start": 18.522,
+        "end": 18.826
+      },
+      {
+        "text": "i",
+        "start": 18.826,
+        "end": 19.13
+      },
+      {
+        "text": "a",
+        "start": 19.13,
+        "end": 19.435
+      },
+      {
+        "text": " ",
+        "start": 19.435,
+        "end": 19.739
+      },
+      {
+        "text": "e",
+        "start": 19.739,
+        "end": 20.043
+      },
+      {
+        "text": "u",
+        "start": 20.043,
+        "end": 20.348
+      },
+      {
+        "text": " ",
+        "start": 20.348,
+        "end": 20.652
+      },
+      {
+        "text": "p",
+        "start": 20.652,
+        "end": 20.957
+      },
+      {
+        "text": "e",
+        "start": 20.957,
+        "end": 21.261
+      },
+      {
+        "text": "n",
+        "start": 21.261,
+        "end": 21.565
+      },
+      {
+        "text": "s",
+        "start": 21.565,
+        "end": 21.87
+      },
+      {
+        "text": "o",
+        "start": 21.87,
+        "end": 22.174
+      },
+      {
+        "text": " ",
+        "start": 22.174,
+        "end": 22.478
+      },
+      {
+        "text": "n",
+        "start": 22.478,
+        "end": 22.783
+      },
+      {
+        "text": "i",
+        "start": 22.783,
+        "end": 23.087
+      },
+      {
+        "text": "s",
+        "start": 23.087,
+        "end": 23.391
+      },
+      {
+        "text": "s",
+        "start": 23.391,
+        "end": 23.696
+      },
+      {
+        "text": "o",
+        "start": 23.696,
+        "end": 24
+      },
+      {
+        "text": "e",
+        "start": 25,
+        "end": 25.28
+      },
+      {
+        "text": " ",
+        "start": 25.28,
+        "end": 25.56
+      },
+      {
+        "text": "n",
+        "start": 25.56,
+        "end": 25.84
+      },
+      {
+        "text": "ã",
+        "start": 25.84,
+        "end": 26.12
+      },
+      {
+        "text": "o",
+        "start": 26.12,
+        "end": 26.4
+      },
+      {
+        "text": " ",
+        "start": 26.4,
+        "end": 26.68
+      },
+      {
+        "text": "c",
+        "start": 26.68,
+        "end": 26.96
+      },
+      {
+        "text": "o",
+        "start": 26.96,
+        "end": 27.24
+      },
+      {
+        "text": "n",
+        "start": 27.24,
+        "end": 27.52
+      },
+      {
+        "text": "s",
+        "start": 27.52,
+        "end": 27.8
+      },
+      {
+        "text": "i",
+        "start": 27.8,
+        "end": 28.08
+      },
+      {
+        "text": "g",
+        "start": 28.08,
+        "end": 28.36
+      },
+      {
+        "text": "o",
+        "start": 28.36,
+        "end": 28.64
+      },
+      {
+        "text": " ",
+        "start": 28.64,
+        "end": 28.92
+      },
+      {
+        "text": "t",
+        "start": 28.92,
+        "end": 29.2
+      },
+      {
+        "text": "e",
+        "start": 29.2,
+        "end": 29.48
+      },
+      {
+        "text": " ",
+        "start": 29.48,
+        "end": 29.76
+      },
+      {
+        "text": "e",
+        "start": 29.76,
+        "end": 30.04
+      },
+      {
+        "text": "s",
+        "start": 30.04,
+        "end": 30.32
+      },
+      {
+        "text": "q",
+        "start": 30.32,
+        "end": 30.6
+      },
+      {
+        "text": "u",
+        "start": 30.6,
+        "end": 30.88
+      },
+      {
+        "text": "e",
+        "start": 30.88,
+        "end": 31.16
+      },
+      {
+        "text": "c",
+        "start": 31.16,
+        "end": 31.44
+      },
+      {
+        "text": "e",
+        "start": 31.44,
+        "end": 31.72
+      },
+      {
+        "text": "r",
+        "start": 31.72,
+        "end": 32
+      }
+    ],
+    "words": [
+      {
+        "text": "Você",
+        "start": 1,
+        "end": 2,
+        "loss": 0.05
+      },
+      {
+        "text": "não",
+        "start": 2.25,
+        "end": 3,
+        "loss": 0.05
+      },
+      {
+        "text": "sabe",
+        "start": 3.25,
+        "end": 4.25,
+        "loss": 0.05
+      },
+      {
+        "text": "o",
+        "start": 4.5,
+        "end": 4.75,
+        "loss": 0.05
+      },
+      {
+        "text": "que",
+        "start": 5,
+        "end": 5.75,
+        "loss": 0.05
+      },
+      {
+        "text": "eu",
+        "start": 6,
+        "end": 6.5,
+        "loss": 0.05
+      },
+      {
+        "text": "sinto",
+        "start": 6.75,
+        "end": 8,
+        "loss": 0.05
+      },
+      {
+        "text": "quando",
+        "start": 9,
+        "end": 10.826,
+        "loss": 0.1
+      },
+      {
+        "text": "eu",
+        "start": 11.13,
+        "end": 11.739,
+        "loss": 0.1
+      },
+      {
+        "text": "olho",
+        "start": 12.043,
+        "end": 13.261,
+        "loss": 0.1
+      },
+      {
+        "text": "pra",
+        "start": 13.565,
+        "end": 14.478,
+        "loss": 0.1
+      },
+      {
+        "text": "você",
+        "start": 14.783,
+        "end": 16,
+        "loss": 0.1
+      },
+      {
+        "text": "todo",
+        "start": 17,
+        "end": 18.217,
+        "loss": 0.15
+      },
+      {
+        "text": "dia",
+        "start": 18.522,
+        "end": 19.435,
+        "loss": 0.15
+      },
+      {
+        "text": "eu",
+        "start": 19.739,
+        "end": 20.348,
+        "loss": 0.15
+      },
+      {
+        "text": "penso",
+        "start": 20.652,
+        "end": 22.174,
+        "loss": 0.15
+      },
+      {
+        "text": "nisso",
+        "start": 22.478,
+        "end": 24,
+        "loss": 0.15
+      },
+      {
+        "text": "e",
+        "start": 25,
+        "end": 25.28,
+        "loss": 0.05
+      },
+      {
+        "text": "não",
+        "start": 25.56,
+        "end": 26.4,
+        "loss": 0.05
+      },
+      {
+        "text": "consigo",
+        "start": 26.68,
+        "end": 28.64,
+        "loss": 0.05
+      },
+      {
+        "text": "te",
+        "start": 28.92,
+        "end": 29.48,
+        "loss": 0.05
+      },
+      {
+        "text": "esquecer",
+        "start": 29.76,
+        "end": 32,
+        "loss": 0.05
+      }
+    ],
+    "loss": 0.07
+  }
+}

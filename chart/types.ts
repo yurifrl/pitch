@@ -9,9 +9,9 @@ export interface ChartSource {
 }
 
 export interface ChartProviderInfo {
-  /** Which service produced the chart, e.g. "music.ai". */
+  /** Which service produced the chart, e.g. "elevenlabs". */
   name: string;
-  /** Service-side version or workflow name, when known. */
+  /** Service-side version, model or endpoint, when known. */
   detail?: string;
   /** ISO 8601 timestamp of when the chart was built. */
   builtAt: string;

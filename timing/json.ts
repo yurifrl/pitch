@@ -1,4 +1,4 @@
-/** Narrowing helpers for responses whose schema Music.ai does not publish. */
+/** Narrowing helpers for service responses whose schema is only partly documented. */
 
 /** JSON object view. The cast is safe: the `typeof`/array guards already ran. */
 export function record(value: unknown): Record<string, unknown> | null {

@@ -1,33 +1,40 @@
 /**
- * Step 0 of the pitch plan: ask Music.ai how well it can chart a song.
+ * The command behind `bun scripts/timing-test.ts`.
  *
- * Two ways to get a chart:
- *  - online: upload the audio and the lyrics (converted to the documented
- *    subtitle JSON), wait for the job, print the syllable table. Every result
- *    file the job returns is saved so the owner can inspect the ones this
- *    program did not recognise.
- *  - offline: build and print the same table from a folder a previous run
- *    saved. No network, no key.
+ * One song and its lyrics go to one or both timing services, and each answer
+ * lands in `<out>` as four files the owner can inspect and listen to:
  *
- * Nothing here guesses a request shape. Workflow slugs, the parameter names a
- * workflow wants, and the result file formats are not published by Music.ai, so
- * they are CLI arguments or discovered at run time (`listWorkflows`, saved
- * results).
+ *  - `<service>.raw.json`    what the service answered, exactly as it arrived
+ *  - `<service>.timing.json` the syllables this program derived from it
+ *  - `<service>.clicks.wav`  a click where every syllable starts
+ *  - `<service>.mix.wav`     the song with those clicks under it (needs --audio)
+ *
+ * `--from` skips the services and rebuilds the same files from the `raw.json`
+ * files of an earlier run, so the report and the click track can be checked
+ * without a key or a bill.
  */
-
-import { mkdir, readdir } from "node:fs/promises";
-import { resolve } from "node:path";
-import { buildSongChart } from "../chart/build";
-import { GUIDE_SAMPLE_RATE, guideSamples } from "../chart/guide";
-import type { AlignedUnit, ChartProviderInfo, ChartSource, PitchFrame, SongChart } from "../chart/types";
-import { JobFailedError, MusicAiError, type MusicAiApi } from "../providers/musicai";
-import { UnrecognizedOutputError, parseAlignmentOutput, parsePitchOutput } from "../providers/normalize";
-import { estimateCost, type Rate } from "./cost";
+import { mkdir } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+import { CLICK_SAMPLE_RATE, clickSamples } from "../chart/clicks";
+import { elevenLabsTimer, elevenLabsTiming, type SavedElevenLabs } from "../timing/elevenlabs";
+import { timeLyrics } from "../timing/lyrics";
+import {
+  DEFAULT_MODEL,
+  openRouterTimer,
+  openRouterTiming,
+  type SavedOpenRouter,
+} from "../timing/openrouter";
+import { flattenPhrases } from "../timing/types";
+import type { AudioInput, LyricTimer, TimedLyrics, TimingResult } from "../timing/types";
+import { audioDuration, ffmpegCutter, mixWithSong } from "./audio";
 import { UsageError } from "./errors";
 import { renderReport, type StageTiming } from "./report";
 import { writeWav } from "./wav";
 
 export { UsageError };
+
+/** Which services a run talks to. */
+export type ServiceName = "elevenlabs" | "openrouter";
 
 /** `--name value`, `--name=value`, and repeatable flags collected as arrays. */
 export function parseFlags(argv: readonly string[]): {
@@ -61,367 +68,267 @@ export function required(flags: Record<string, string[]>, name: string): string 
   return value;
 }
 
-/** `--param name=value` pairs, in order; later names win. */
-export function parseParams(values: readonly string[] | undefined): Record<string, string> {
-  const params: Record<string, string> = {};
-  for (const value of values ?? []) {
-    const equals = value.indexOf("=");
-    if (equals <= 0) throw new UsageError(`--param needs name=value, got "${value}"`);
-    params[value.slice(0, equals)] = value.slice(equals + 1);
-  }
-  return params;
+/** The two services, in the order a run reports them. */
+export const SERVICES: readonly ServiceName[] = ["elevenlabs", "openrouter"];
+
+export interface RunOptions {
+  services: readonly ServiceName[];
+  lyricsPath: string;
+  audioPath: string | null;
+  /** Folder to read saved answers from; null means call the services. */
+  fromDir: string | null;
+  outDir: string;
+  language: string | undefined;
+  model: string;
+  pieceSeconds: number | undefined;
+  overlapSeconds: number | undefined;
 }
 
-const CONTENT_TYPES: Record<string, string> = {
-  mp3: "audio/mpeg",
-  wav: "audio/wav",
-  flac: "audio/flac",
-  m4a: "audio/mp4",
-  ogg: "audio/ogg",
-  opus: "audio/opus",
-  json: "application/json",
-  txt: "text/plain",
-};
-
-function contentTypeOf(path: string, override: string | undefined): string {
-  if (override) return override;
-  const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-  return CONTENT_TYPES[extension] ?? "application/octet-stream";
-}
-
-/** Resource URLs carry no extension, so file `name` and the first bytes decide. */
-function looksStructured(bytes: Uint8Array, name: string): boolean {
-  if (/align|lyric|word|syllab|pitch|note|f0/i.test(name)) return true;
-  if (bytes[0] === 0x7b || bytes[0] === 0x5b) return true;
-  const head = new TextDecoder().decode(bytes.subarray(0, 256));
-  return /^[\w ",\r\n.-]{8,}$/.test(head) && head.includes(",");
-}
-
-const sha = (bytes: Uint8Array) =>
-  new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 16);
-
-const lyricLinesOf = (text: string): string[] =>
-  text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
-
-/**
- * The documented subtitle format the alignment module takes
- * (https://music.ai/docs/api/file-formats/: `{"start","end","text"}`). The docs
- * do not say whether the times in it are honoured as fixed or used as hints, so
- * each line gets a placeholder one-second span: order is what the aligner can
- * use, and the first real run answers the rest.
- */
-export function subtitlesFromLyrics(lines: readonly string[]): string {
-  return JSON.stringify(
-    lines.map((text, index) => ({ start: index, end: index + 1, text })),
-    null,
-    2,
-  );
-}
-
-export interface ResultFile {
-  /** Result key from the job, as Music.ai names it. */
-  name: string;
-  /** Local path the bytes were saved to. */
-  path: string;
-  bytes: Uint8Array;
-}
-
-export interface PickedOutputs {
-  alignment: AlignedUnit[] | null;
-  frames: PitchFrame[] | null;
-  /** Saved files neither parser recognised; kept on disk, named in the error. */
-  unrecognized: string[];
-}
-
-/**
- * Output names and formats are unpublished, so every file is offered to both
- * parsers. One file may satisfy both when the workflow returns a single table
- * carrying syllables and their notes.
- */
-export function pickOutputs(files: readonly ResultFile[], lyricLines: readonly string[]): PickedOutputs {
-  let alignment: AlignedUnit[] | null = null;
-  let frames: PitchFrame[] | null = null;
-  const unrecognized: string[] = [];
-  for (const file of files) {
-    // Our own bookkeeping, never provider output.
-    if (file.name === "job.json" || file.name === "chart.json" || file.name === "guide.wav") continue;
-    if (!looksStructured(file.bytes, file.name)) continue;
-    const text = new TextDecoder().decode(file.bytes);
-    const parsedAlignment: AlignedUnit[] | null = tryParse(() =>
-      parseAlignmentOutput(text, lyricLines),
-    );
-    const parsedFrames: PitchFrame[] | null = tryParse(() => parsePitchOutput(text));
-    alignment ??= parsedAlignment;
-    frames ??= parsedFrames;
-    if (parsedAlignment === null && parsedFrames === null) unrecognized.push(file.path);
-  }
-  return { alignment, frames, unrecognized };
-}
-
-async function stage<T>(timings: StageTiming[], label: string, work: () => Promise<T>): Promise<T> {
-  const started = performance.now();
-  const value = await work();
-  timings.push({ label, ms: performance.now() - started });
+/** One number flag, or undefined to let the module default stand. */
+function numberFlag(flags: Record<string, string[]>, name: string): number | undefined {
+  const raw = first(flags, name);
+  if (raw === undefined || raw === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) throw new UsageError(`--${name} must be a positive number, got "${raw}"`);
   return value;
 }
 
-/** chart.json and guide.wav in the output folder, created if missing. */
-async function writeChartFiles(
-  chart: SongChart,
-  outDir: string,
-): Promise<{ chartPath: string; guidePath: string }> {
-  await mkdir(outDir, { recursive: true });
-  const chartPath = `${outDir}/chart.json`;
-  const guidePath = `${outDir}/guide.wav`;
-  await Bun.write(chartPath, JSON.stringify(chart, null, 2));
-  await writeWav(guidePath, guideSamples(chart), GUIDE_SAMPLE_RATE);
-  return { chartPath, guidePath };
+function servicesFlag(flags: Record<string, string[]>): readonly ServiceName[] {
+  const raw = first(flags, "service") ?? "both";
+  if (raw === "both") return SERVICES;
+  if (SERVICES.includes(raw as ServiceName)) return [raw as ServiceName];
+  throw new UsageError(`--service must be elevenlabs, openrouter or both, got "${raw}"`);
 }
 
-/** null when the file is simply not this format; every other failure propagates. */
-function tryParse<T>(parse: () => T): T | null {
-  try {
-    return parse();
-  } catch (error) {
-    if (!(error instanceof UnrecognizedOutputError)) throw error;
-    return null;
+/** Default output folder: `out/<song name>`, never the song's own folder. */
+function defaultOutDir(audioPath: string | null, fromDir: string | null): string {
+  const named = audioPath ?? fromDir;
+  const stem = named === null ? "song" : basename(named).replace(/\.[^.]+$/, "");
+  return resolve("out", stem);
+}
+
+/** Read the flags into options, refusing anything ambiguous before any work. */
+export function parseRunOptions(argv: readonly string[]): RunOptions {
+  const { flags, positionals } = parseFlags(argv);
+  if (positionals.length > 0) {
+    throw new UsageError(`unexpected argument "${positionals[0]}"; every input is a flag`);
   }
+  const audioPath = first(flags, "audio") ?? null;
+  const fromDir = first(flags, "from") ?? null;
+  if (audioPath === null && fromDir === null) {
+    throw new UsageError("give --audio <song> to call the services, or --from <folder> to replay saved answers");
+  }
+  const requested = first(flags, "out");
+  const outDir = requested === undefined || requested === "" ? defaultOutDir(audioPath, fromDir) : resolve(requested);
+  const fixtureDir = resolve("fixtures");
+  if (outDir === fixtureDir || outDir.startsWith(`${fixtureDir}/`)) {
+    throw new UsageError(`--out ${outDir} is inside the committed fixtures; pick another folder`);
+  }
+
+  const lyrics = first(flags, "lyrics");
+  // A saved folder carries its own lyrics.txt, so replaying needs no flag.
+  const lyricsPath =
+    lyrics !== undefined && lyrics !== ""
+      ? lyrics
+      : fromDir === null
+        ? required(flags, "lyrics")
+        : resolve(fromDir, "lyrics.txt");
+  return {
+    services: servicesFlag(flags),
+    lyricsPath,
+    audioPath,
+    fromDir,
+    outDir,
+    language: first(flags, "language") || undefined,
+    model: first(flags, "model") || DEFAULT_MODEL,
+    pieceSeconds: numberFlag(flags, "piece-seconds"),
+    overlapSeconds: numberFlag(flags, "overlap-seconds"),
+  };
 }
 
-function missingOutputsError(jobId: string, picked: PickedOutputs, files: readonly ResultFile[]): Error {
-  const missing = [
-    !picked.alignment && "alignment (syllables with start/end)",
-    !picked.frames && "pitch (frames or notes)",
-  ]
-    .filter(Boolean)
-    .join(" and ");
-  return new Error(
-    `Job ${jobId} produced no recognisable ${missing}. ` +
-      `Files kept: ${files.map((file) => file.path).join(", ")}. ` +
-      "Open one and extend providers/normalize.ts to match its columns.",
-  );
+/** What one service's run produced, before anything is written. */
+export interface SurveyResult {
+  service: ServiceName;
+  timed: TimedLyrics;
+  timings: StageTiming[];
+  files: string[];
 }
 
-function durationOf(alignment: readonly AlignedUnit[], frames: readonly PitchFrame[]): number {
-  const lastFrame = frames.reduce((max, frame) => (frame.time > max ? frame.time : max), 0);
-  return alignment.reduce((max, unit) => (unit.end > max ? unit.end : max), lastFrame);
+/** The environment variable each service reads its key from. */
+const KEY_OF: Record<ServiceName, string> = {
+  elevenlabs: "ELEVENLABS_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+};
+
+/** A key from the environment, named in the error but never printed. */
+function keyFrom(env: Record<string, string | undefined>, service: ServiceName): string {
+  const value = env[KEY_OF[service]];
+  if (value === undefined || value === "") {
+    throw new UsageError(`${KEY_OF[service]} is not set; export it to call this service, or use --from`);
+  }
+  return value;
+}
+
+/** What one service answered, how long it took, and how long the song is. */
+interface SurveyAnswer {
+  result: TimingResult;
+  timings: StageTiming[];
+  durationSeconds: number;
+}
+
+/** Time the lyrics with one service, live, and how long the service took. */
+async function surveyLive(
+  service: ServiceName,
+  options: RunOptions,
+  audio: AudioInput,
+  durationSeconds: number,
+  lyrics: string,
+  env: Record<string, string | undefined>,
+  log: (line: string) => void,
+): Promise<SurveyAnswer> {
+  const timer: LyricTimer =
+    service === "elevenlabs"
+      ? elevenLabsTimer({ apiKey: keyFrom(env, "elevenlabs") })
+      : openRouterTimer({
+          apiKey: keyFrom(env, "openrouter"),
+          model: options.model,
+          pieceSeconds: options.pieceSeconds,
+          overlapSeconds: options.overlapSeconds,
+          cutter: ffmpegCutter,
+        });
+  const started = performance.now();
+  const result = await timer.time({
+    audio,
+    lyrics,
+    durationSeconds,
+    ...(options.language === undefined ? {} : { language: options.language }),
+    fetch: (input, init) => fetch(input, init),
+    log,
+  });
+  return {
+    result,
+    timings: [{ label: timer.model, ms: performance.now() - started }],
+    durationSeconds,
+  };
+}
+
+/** Rebuild one service's answer from the folder an earlier run saved. */
+async function surveySaved(
+  service: ServiceName,
+  options: RunOptions,
+  lyrics: string,
+): Promise<SurveyAnswer> {
+  const path = `${options.fromDir}/${service}.raw.json`;
+  const file = Bun.file(path);
+  if (!(await file.exists())) throw new UsageError(`no saved answer at ${path}`);
+  const saved: unknown = await file.json();
+  const object = typeof saved === "object" && saved !== null ? (saved as Record<string, unknown>) : null;
+  if (object === null || object.service !== service) {
+    throw new UsageError(`${path} is not a ${service} answer this program saved`);
+  }
+  const durationSeconds = Number(object.durationSeconds);
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    throw new UsageError(`${path} has no durationSeconds, so its click track cannot be laid out`);
+  }
+  const language = options.language ?? null;
+  const result =
+    service === "elevenlabs"
+      ? elevenLabsTiming(object as unknown as SavedElevenLabs, { language, durationSeconds })
+      : openRouterTiming(object as unknown as SavedOpenRouter, { language, durationSeconds });
+  return { result, timings: [], durationSeconds };
+}
+
+/** One service's whole pass: time the lyrics, fold them, write the files. */
+async function surveyOne(
+  service: ServiceName,
+  options: RunOptions,
+  audio: AudioInput | null,
+  durationSeconds: number,
+  lyrics: string,
+  env: Record<string, string | undefined>,
+  log: (line: string) => void,
+): Promise<SurveyResult> {
+  const {
+    result,
+    timings,
+    durationSeconds: songSeconds,
+  } =
+    options.fromDir === null
+      ? await surveyLive(service, options, audio!, durationSeconds, lyrics, env, log)
+      : await surveySaved(service, options, lyrics);
+  const timed = timeLyrics(result, lyrics, {
+    language: options.language,
+    durationSeconds: songSeconds,
+  });
+
+  const files: string[] = [];
+  const rawPath = `${options.outDir}/${service}.raw.json`;
+  await writeJson(rawPath, result.raw);
+  files.push(rawPath);
+
+  const timingPath = `${options.outDir}/${service}.timing.json`;
+  await writeJson(timingPath, timed);
+  files.push(timingPath);
+
+  const clicksPath = `${options.outDir}/${service}.clicks.wav`;
+  const samples = clickSamples(flattenPhrases(timed), songSeconds, CLICK_SAMPLE_RATE);
+  await writeWav(clicksPath, samples, CLICK_SAMPLE_RATE);
+  files.push(clicksPath);
+
+  if (audio !== null) {
+    const mixPath = `${options.outDir}/${service}.mix.wav`;
+    await mixWithSong(audio, clicksPath, mixPath);
+    files.push(mixPath);
+  }
+
+  return { service, timed, timings, files };
+}
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+  await Bun.write(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 export interface SurveyOptions {
-  client: MusicAiApi;
-  workflow: string;
-  /** Workflow parameters; `@audio` and `@lyrics` become uploaded file URLs. */
-  params: Record<string, string>;
-  audioPath: string;
-  /** Plain-text lyrics, one line per sung line. Uploaded as the documented
-   *  subtitle JSON and used to number lines in the alignment output. */
-  lyricsPath?: string;
-  /** Language hint sent as the `language` parameter when the workflow takes one. */
-  language?: string;
-  title?: string;
-  contentType?: string;
-  /** Where result files are written. */
-  resultsDir: string;
-  /** Per-minute prices to estimate the bill; the service reports none. */
-  rates: readonly Rate[];
+  options: RunOptions;
+  env?: Record<string, string | undefined>;
+  log?: (line: string) => void;
 }
 
-export interface SurveyResult {
-  chart: SongChart;
-  report: string;
-  timings: StageTiming[];
-  jobId: string;
-  /** Folder the result files and job.json landed in. */
-  resultsDir: string;
-  /** Where chart.json was written. */
-  chartPath: string;
-  /** Where guide.wav (one sine tone per chart note) was written. */
-  guidePath: string;
-  unrecognized: string[];
-}
-
-/** Run the whole pipeline against a client: upload, job, download, parse, chart. */
-export async function runSurvey(options: SurveyOptions): Promise<SurveyResult> {
-  const timings: StageTiming[] = [];
-  const lyricLines =
-    options.lyricsPath === undefined ? [] : lyricLinesOf(await Bun.file(options.lyricsPath).text());
-  const audio = new Uint8Array(await Bun.file(options.audioPath).arrayBuffer());
-  const audioUrl = await stage(timings, "upload song", () =>
-    options.client.uploadFile(audio, contentTypeOf(options.audioPath, options.contentType)),
-  );
-  let lyricsUrl: string | null = null;
-  const uploadLyrics = async (param: string): Promise<string> => {
-    if (lyricLines.length === 0) {
-      throw new UsageError(`--param ${param}=@lyrics needs --lyrics <file>`);
-    }
-    lyricsUrl ??= await options.client.uploadFile(
-      new TextEncoder().encode(subtitlesFromLyrics(lyricLines)),
-      "application/json",
-    );
-    return lyricsUrl;
-  };
-
-  const params: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(options.params)) {
-    if (value === "@audio") params[name] = audioUrl;
-    else if (value === "@lyrics") {
-      params[name] = await stage(timings, "upload lyrics", () => uploadLyrics(name));
-    } else params[name] = value;
+/** Run every requested service and return each one's report text and files. */
+export async function runSurvey(survey: SurveyOptions): Promise<{ results: SurveyResult[]; reports: string[] }> {
+  const { options } = survey;
+  const env = survey.env ?? process.env;
+  const log = survey.log ?? (() => {});
+  // Every key is checked before the out folder exists or the song is read: a run
+  // that cannot finish should not leave half a folder behind.
+  if (options.fromDir === null) {
+    for (const service of options.services) keyFrom(env, service);
   }
-  if (!Object.values(params).includes(audioUrl)) {
-    throw new UsageError("no --param value is @audio, so the service would never see the uploaded file");
-  }
-  if (options.language !== undefined) params["language"] = options.language;
+  const lyrics = await Bun.file(options.lyricsPath).text();
+  if (lyrics.trim() === "") throw new UsageError(`${options.lyricsPath} is empty`);
+  await mkdir(options.outDir, { recursive: true });
 
-  const title =
-    options.title ??
-    options.audioPath.slice(options.audioPath.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
-  const jobId = await stage(timings, "job", () =>
-    options.client.createJob({ name: title, workflow: options.workflow, params }),
-  );
-  // On disk before the first poll: jobs run asynchronously on the service, so a
-  // run killed mid-wait still leaves the id `GET /job/:id` resumes from.
-  await Bun.write(`${options.resultsDir}/job.json`, JSON.stringify({ id: jobId }, null, 2));
-  const job = await stage(timings, "wait", () => options.client.waitForJob(jobId));
-  await Bun.write(`${options.resultsDir}/job.json`, JSON.stringify(job.raw, null, 2));
+  const audio: AudioInput | null = options.audioPath === null ? null : { path: resolve(options.audioPath) };
+  const durationSeconds = audio === null ? 0 : await audioDuration(audio);
 
-  const entries = Object.entries(job.result ?? {});
-  if (entries.length === 0) {
-    throw new Error(`Job ${jobId} succeeded but returned no result files; see ${options.resultsDir}/job.json`);
-  }
-
-  const files = await stage(timings, "download", async () => {
-    const saved: ResultFile[] = [];
-    for (const [name, url] of entries) {
-      const bytes = await options.client.fetchBytes(url);
-      const path = `${options.resultsDir}/${name.replace(/[^\w.-]+/g, "-")}`;
-      await Bun.write(path, bytes);
-      saved.push({ name, path, bytes });
-    }
-    return saved;
-  });
-
-  const picked = pickOutputs(files, lyricLines);
-  if (!picked.alignment || !picked.frames) throw missingOutputsError(jobId, picked, files);
-
-  const source: ChartSource = {
-    id: sha(audio),
-    title,
-    duration: durationOf(picked.alignment, picked.frames),
-  };
-  const provider: ChartProviderInfo = {
-    name: "music.ai",
-    detail: options.workflow,
-    builtAt: new Date().toISOString(),
-  };
-  const chart = buildSongChart({
-    source,
-    language: options.language ?? "auto",
-    provider,
-    syllables: picked.alignment,
-    frames: picked.frames,
-  });
-  const cost = estimateCost(source.duration, options.rates);
-  const report = renderReport({ chart, timings, costUsd: cost.usd, costNote: cost.note });
-  const written = await writeChartFiles(chart, options.resultsDir);
-
-  return {
-    chart,
-    report,
-    timings,
-    jobId,
-    resultsDir: options.resultsDir,
-    ...written,
-    unrecognized: picked.unrecognized,
-  };
-}
-
-export interface RenderOptions {
-  /** Folder a previous run wrote (job.json, result files, chart.json). */
-  dir: string;
-  title?: string;
-  language?: string;
-  lyricsPath?: string;
-  /** Folder for chart.json and guide.wav; default `<dir>`. */
-  outDir?: string;
-  rates: readonly Rate[];
-}
-
-/** This repo's committed sample outputs; their folder is not scratch space. */
-const FIXTURES = resolve(import.meta.dir, "../fixtures");
-
-function outDirOf(sourceDir: string, requested: string | undefined): string {
-  const outDir = requested ?? sourceDir;
-  const resolved = resolve(outDir);
-  if (requested === undefined && (resolved === FIXTURES || resolved.startsWith(`${FIXTURES}/`))) {
-    throw new UsageError(
-      `--from ${sourceDir} would write chart.json and guide.wav into the committed fixtures. ` +
-        "Pass --out <dir>.",
+  const results: SurveyResult[] = [];
+  const reports: string[] = [];
+  for (const service of options.services) {
+    const result = await surveyOne(service, options, audio, durationSeconds, lyrics, env, log);
+    results.push(result);
+    reports.push(
+      renderReport({
+        title: `${basename(options.audioPath ?? options.fromDir ?? "song")} — ${service}`,
+        timed: result.timed,
+        timings: result.timings,
+      }),
     );
   }
-  return outDir;
-}
-
-/** Offline: build and print a chart from a folder a previous run saved. */
-export async function renderFolder(options: RenderOptions): Promise<SurveyResult> {
-  const outDir = outDirOf(options.dir, options.outDir);
-  const timings: StageTiming[] = [];
-  const names = (await readdir(options.dir)).sort();
-  const files: ResultFile[] = [];
-  for (const name of names) {
-    const path = `${options.dir}/${name}`;
-    const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
-    files.push({ name, path, bytes });
-  }
-
-  const lyrics =
-    options.lyricsPath === undefined ? [] : lyricLinesOf(await Bun.file(options.lyricsPath).text());
-  const parseStarted = performance.now();
-  const picked = pickOutputs(files, lyrics);
-  timings.push({ label: "parse", ms: performance.now() - parseStarted });
-  if (!picked.alignment || !picked.frames) throw missingOutputsError("offline", picked, files);
-
-  const title = options.title ?? options.dir.slice(options.dir.replace(/\/$/, "").lastIndexOf("/") + 1);
-  const source: ChartSource = {
-    id: title,
-    title,
-    duration: durationOf(picked.alignment, picked.frames),
-  };
-  const provider: ChartProviderInfo = {
-    name: "music.ai",
-    detail: "offline render",
-    builtAt: new Date().toISOString(),
-  };
-  const chart = buildSongChart({
-    source,
-    language: options.language ?? "auto",
-    provider,
-    syllables: picked.alignment,
-    frames: picked.frames,
-  });
-  const cost = estimateCost(source.duration, options.rates);
-  const report = renderReport({ chart, timings, costUsd: cost.usd, costNote: cost.note });
-  const written = await writeChartFiles(chart, outDir);
-  return {
-    chart,
-    report,
-    timings,
-    jobId: "offline",
-    resultsDir: options.dir,
-    ...written,
-    unrecognized: picked.unrecognized,
-  };
+  return { results, reports };
 }
 
 /** Shared error formatting: every command exits with the code this returns. */
 export function describeError(error: unknown): { message: string; exitCode: number } {
   if (error instanceof UsageError) return { message: error.message, exitCode: 2 };
-  if (error instanceof MusicAiError) return { message: `${error.message}\n${error.body}`, exitCode: 1 };
-  if (error instanceof JobFailedError) {
-    return { message: `${error.message}\n${JSON.stringify(error.job.raw, null, 2)}`, exitCode: 1 };
-  }
   return { message: error instanceof Error ? (error.stack ?? error.message) : String(error), exitCode: 1 };
 }
