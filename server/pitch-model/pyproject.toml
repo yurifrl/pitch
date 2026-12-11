@@ -2,7 +2,9 @@
 name = "pitch-model"
 version = "0.1.0"
 description = "RMVPE pitch line for a song, behind HTTP"
-requires-python = ">=3.12"
+# Capped where the pinned torch stops publishing wheels (cp312, cp313): a newer
+# interpreter on the build machine otherwise finds no wheel and the build fails.
+requires-python = ">=3.12,<3.14"
 dependencies = [
   "fastapi>=0.115",
   "numpy>=2.0",
