@@ -10,6 +10,7 @@
  *
  * The first 80 ms are ignored: the consonant that starts a syllable smears the
  * pitch, and a tracker that reports it puts the reading a semitone or two off.
+ * A syllable too short to have readings left after that keeps all of them.
  */
 
 import { hzToMidi, median } from "./pitch";
@@ -26,6 +27,11 @@ import type {
 
 /** How much of a syllable's start is ignored, where the consonant is. */
 const ATTACK_SECONDS = 0.08;
+/**
+ * The attack is only skipped when this many readings remain: a short syllable
+ * whose whole life is the attack would otherwise end with no note at all.
+ */
+const MIN_ATTACK_READINGS = 5;
 /** Readings within this many semitones of a note are on it. */
 const ON_NOTE_SEMITONES = 0.5;
 /** A new level has to hold this long before it becomes a note of its own. */
@@ -204,15 +210,21 @@ export function buildSongChart(input: BuildChartInput): SongChart {
   let cursor = 0;
   for (const unit of input.syllables) {
     while (cursor < frames.length && frames[cursor]!.time < unit.start) cursor += 1;
-    const attack = unit.end - unit.start >= 2 * ATTACK_SECONDS ? unit.start + ATTACK_SECONDS : unit.start;
-    const readings: Reading[] = [];
+    const heard: Reading[] = [];
     for (let index = cursor; index < frames.length; index += 1) {
       const frame = frames[index]!;
       if (frame.time >= unit.end) break;
-      if (frame.time < attack) continue;
       const midi = hzToMidi(frame.hz);
-      if (midi !== null) readings.push({ time: frame.time, midi });
+      if (midi !== null) heard.push({ time: frame.time, midi });
     }
+    // The consonant at the start is not the note, so it is dropped when enough
+    // of the syllable is left to sing: a syllable too short for the skip, or
+    // one whose whole life is the attack, keeps every reading. A syllable that
+    // was heard must not come back with no note.
+    const afterAttack = heard.filter((reading) => reading.time >= unit.start + ATTACK_SECONDS);
+    const skipAttack =
+      unit.end - unit.start >= 2 * ATTACK_SECONDS && afterAttack.length >= MIN_ATTACK_READINGS;
+    const readings = skipAttack ? afterAttack : heard;
 
     const center = readings.length === 0 ? 0 : median(readings.map((reading) => reading.midi));
     const notes = notesOf(readings, center);

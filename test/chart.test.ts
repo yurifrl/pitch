@@ -74,6 +74,27 @@ describe("buildSongChart", () => {
     expect(syllable.notes[0]!.midi).toBe(71);
   });
 
+  test("a long syllable keeps its attack rather than ending with no note", () => {
+    // 0.2 s, but every reading is in the consonant: dropping the attack would
+    // leave nothing to sing on, so the attack counts too.
+    const syllable = only([unit("la", 0, 0.2)], steady(0, 0.05, 71, 0.005));
+
+    expect(syllable.notes).toHaveLength(1);
+    expect(syllable.notes[0]!.midi).toBe(71);
+    expect(syllable.confidence).toBe(1);
+  });
+
+  test("the attack is dropped as soon as five readings remain after it", () => {
+    // 16 readings in the consonant, then exactly 5 on the vowel.
+    const syllable = only(
+      [unit("la", 0, 0.2)],
+      [...steady(0, 0.08, 71, 0.005), ...steady(0.08, 0.105, 64, 0.005)],
+    );
+
+    expect(syllable.notes).toHaveLength(1);
+    expect(syllable.notes[0]!.midi).toBe(64);
+  });
+
   test("a line change starts a new phrase, and the phrase carries its line", () => {
     const chart = buildSongChart({
       source,
