@@ -47,10 +47,12 @@ export function clickSamples(
   const seenLines = new Set<number>();
 
   for (const unit of units) {
+    const offset = Math.round(unit.start * sampleRate);
+    // A unit outside the song is not heard, so it cannot have begun its line:
+    // the first unit that is heard gets the higher click.
+    if (offset < 0 || offset >= total) continue;
     const lineStart = !seenLines.has(unit.line);
     seenLines.add(unit.line);
-    const offset = Math.round(unit.start * sampleRate);
-    if (offset < 0 || offset >= total) continue;
     const hz = lineStart ? LINE_CLICK_HZ : CLICK_HZ;
     const stop = Math.min(total, offset + length);
     for (let index = offset; index < stop; index += 1) {

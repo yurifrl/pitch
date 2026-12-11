@@ -55,6 +55,14 @@ describe("clickSamples", () => {
     expect(peakWithin(samples, 0, samples.length)).toBe(0);
   });
 
+  test("a unit outside the song does not use up its line's higher click", () => {
+    const heard = clickSamples([unit("a", 0.5, 0.9, 0)], 2, SAMPLE_RATE);
+    const withLostFirst = clickSamples([unit("lost", 9, 9.5, 0), unit("a", 0.5, 0.9, 0)], 2, SAMPLE_RATE);
+
+    // The only audible click is the line's first, so both tracks are the same.
+    expect(Array.from(withLostFirst)).toEqual(Array.from(heard));
+  });
+
   test("runs at the sample rate it is given", () => {
     expect(CLICK_SAMPLE_RATE).toBe(44100);
     const samples = clickSamples([unit("a", 0, 0.2, 0)], 1, 44100);
