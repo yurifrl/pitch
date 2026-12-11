@@ -37,8 +37,8 @@ export type { CostEstimate } from "./timing/prices";
 export { charactersByWord, shapeWord, splitSyllables, syllableSpans } from "./timing/syllables";
 export type { SyllableSpan, WordShape } from "./timing/syllables";
 export { audioName, flattenPhrases, readAudio, readTimedLyrics } from "./timing/types";
-export { SECRET_HEADER, framesOf, pitchClient, readAnswer } from "./pitch/client";
-export type { PitchAnswer, PitchClient, PitchClientOptions } from "./pitch/client";
+export { AUDIO_FIELD, SECRET_HEADER, framesOf, pitchClient, PitchError, readAnswer, readHealth } from "./pitch/client";
+export type { PitchAnswer, PitchClient, PitchClientOptions, PitchHealth } from "./pitch/client";
 export type {
   AudioInput,
   FetchLike,
