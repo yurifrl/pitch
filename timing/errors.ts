@@ -10,11 +10,18 @@ export class TimingError extends Error {
   readonly source: string;
   /** Whatever the far side said, printed verbatim when there is any. */
   readonly detail: string | null;
+  /**
+   * The HTTP status the service answered with, when it answered at all. The app
+   * reads it to tell a refused key from a broken request; the command never
+   * looks at it, because the message already carries it.
+   */
+  readonly status: number | null;
 
-  constructor(source: string, message: string, detail: string | null = null) {
+  constructor(source: string, message: string, detail: string | null = null, status: number | null = null) {
     super(detail === null || detail === "" ? `${source}: ${message}` : `${source}: ${message}\n${detail}`);
     this.name = "TimingError";
     this.source = source;
     this.detail = detail;
+    this.status = status;
   }
 }

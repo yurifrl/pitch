@@ -144,7 +144,7 @@ export function elevenLabsTimer(options: { apiKey: string; url?: string }): Lyri
       });
       const body = await response.text();
       if (!response.ok) {
-        throw new TimingError("elevenlabs", `HTTP ${response.status} ${response.statusText}`, describeBody(body));
+        throw new TimingError("elevenlabs", `HTTP ${response.status} ${response.statusText}`, describeBody(body), response.status);
       }
       const { raw } = readElevenLabsResponse(body);
       const saved = savedElevenLabs(input.language ?? null, input.durationSeconds, raw);
