@@ -18,6 +18,7 @@ from fastapi import Depends, FastAPI, File, Header, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from .audio import SAMPLE_RATE, AudioError, AudioTooLong, decode_to_pcm
+from .config import Settings
 from .rmvpe import HOP_MS, Estimator
 
 MODEL_NAME = "rmvpe"
