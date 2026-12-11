@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { elevenLabsTiming, type SavedElevenLabs } from "../timing/elevenlabs";
 import { TimingError } from "../timing/errors";
 import { timeLyrics } from "../timing/lyrics";
-import { flattenPhrases, type TimingResult, type TimedWord } from "../timing/types";
+import { flattenPhrases, readTimedLyrics, type TimingResult, type TimedWord } from "../timing/types";
 
 /** A service answer made of the words and times a test cares about. */
 function answer(words: TimedWord[]): TimingResult {
@@ -91,6 +91,30 @@ describe("timeLyrics", () => {
     const timed = timeLyrics(aligned, lyrics, { language: "pt", durationSeconds: 6 });
     expect(timed.cost).toEqual({ usd: 0.01, note: "test" });
     expect(timed.language).toBe("pt");
+  });
+
+  test("marks each lyric word's first syllable, whatever its spelling holds", () => {
+    // The apostrophe, the trailing comma and the brackets all stay with their
+    // word: the break the timing records is where a space was, and nothing else.
+    const written = answer([
+      { text: "There's", start: 0, end: 0.9 },
+      { text: "nothing,", start: 1, end: 1.9 },
+      { text: "(Africa)", start: 2, end: 2.9 },
+    ]);
+    const timed = timeLyrics(written, "There's nothing, (Africa)", {
+      language: "en",
+      durationSeconds: 4,
+    });
+
+    expect(flattenPhrases(timed).map((unit) => [unit.text, unit.wordStart])).toEqual([
+      ["The", true],
+      ["re's", false],
+      ["no", true],
+      ["thing,", false],
+      ["A", true],
+      ["fri", false],
+      ["ca)", false],
+    ]);
   });
 });
 
@@ -213,5 +237,29 @@ describe("the language", () => {
     expect(pt.language).toBe("pt-BR");
     expect(en.language).toBe("en-US");
     expect(flattenPhrases(pt).map((unit) => unit.text)).toEqual(["la", "la"]);
+  });
+});
+
+describe("reading a timing file", () => {
+  const document = (syllable: Record<string, unknown>): string =>
+    JSON.stringify({
+      service: "elevenlabs",
+      language: "pt",
+      duration: 2,
+      phrases: [{ line: 0, start: 0, end: 1, syllables: [syllable] }],
+    });
+
+  test("keeps the word breaks the timing step wrote", () => {
+    const timed = readTimedLyrics(
+      document({ text: "re's", start: 0, end: 1, confidence: 1, wordStart: false }),
+    );
+
+    expect(timed.phrases[0]!.syllables[0]!.wordStart).toBe(false);
+  });
+
+  test("refuses a file written before the break was carried, rather than guessing one", () => {
+    expect(() => readTimedLyrics(document({ text: "la", start: 0, end: 1, confidence: 1 }))).toThrow(
+      /has no wordStart; re-run the timing step/,
+    );
   });
 });

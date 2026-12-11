@@ -5,13 +5,14 @@ import type { ChartPhrase, ChartSyllable, PitchFrame, SongChart } from "../chart
 const source = { id: "test", title: "Test song", duration: 300 };
 const provider = { name: "fixture", builtAt: "2026-12-10T00:00:00.000Z" };
 
-function word(text: string, start: number, end: number): ChartSyllable {
+function word(text: string, start: number, end: number, wordStart = true): ChartSyllable {
   return {
     text,
     start,
     end,
     notes: [{ midi: 60, start, end }],
     confidence: 0.9,
+    wordStart,
     kind: "sung",
     edited: false,
   };
@@ -96,6 +97,38 @@ describe("sliceChart", () => {
     expect(sliced.source).toEqual(source);
     expect(sliced.provider).toEqual(provider);
     expect(sliced.version).toBe(1);
+  });
+
+  test("keeps the word breaks the chart was built with", () => {
+    const chart = chartOf([
+      {
+        start: 8,
+        end: 14,
+        line: 0,
+        syllables: [word("The", 8, 10, true), word("re's", 10, 11, false), word("no", 12, 14, true)],
+      },
+    ]);
+
+    const [phrase] = sliceChart(chart, { start: 10, end: 20 }).phrases;
+
+    expect(phrase!.syllables.map((syllable) => syllable.wordStart)).toEqual([false, true]);
+  });
+
+  test("keeps a syllable the aligner gave no width, which a squeezed line is made of", () => {
+    const chart = chartOf([
+      { start: 12, end: 13, line: 0, syllables: [word("I,", 12, 12), word("I,", 12.5, 13)] },
+    ]);
+
+    const [phrase] = sliceChart(chart, { start: 10, end: 20 }).phrases;
+
+    expect(phrase!.syllables.map((syllable) => syllable.text)).toEqual(["I,", "I,"]);
+    expect(phrase!.syllables[0]!.start).toBe(2);
+    expect(phrase!.syllables[0]!.end).toBe(2);
+    // Its note keeps the row the syllable was sung on, so the word still draws.
+    expect(phrase!.syllables[0]!.notes).toEqual([{ midi: 60, start: 2, end: 2 }]);
+
+    const outside = chartOf([{ start: 30, end: 31, line: 0, syllables: [word("far", 30, 30)] }]);
+    expect(sliceChart(outside, { start: 10, end: 20 }).phrases).toEqual([]);
   });
 });
 

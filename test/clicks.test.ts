@@ -8,6 +8,7 @@ const unit = (text: string, start: number, end: number, line: number): AlignedUn
   start,
   end,
   line,
+  wordStart: true,
 });
 
 /** Peak amplitude within a window, in samples. */

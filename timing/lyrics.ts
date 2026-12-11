@@ -235,18 +235,16 @@ export function timeLyrics(result: TimingResult, lyrics: string, options: TimeLy
   }
 
   const phrases: TimedPhrase[] = [];
-  let wordInLine = 0;
   for (const word of placed as PlacedWord[]) {
     const spans = syllableSpans(word.text, word.start, word.end, language, word.characters);
     const last = phrases[phrases.length - 1];
     const sameLine = last !== undefined && last.line === word.line;
-    if (!sameLine) wordInLine = 0;
     const syllables = spans.map((span) => ({
       text: span.text,
       start: span.start,
       end: span.end,
       confidence: word.confidence,
-      word: wordInLine,
+      wordStart: span.wordStart,
     }));
 
     if (sameLine && last !== undefined) {
@@ -255,7 +253,6 @@ export function timeLyrics(result: TimingResult, lyrics: string, options: TimeLy
     } else {
       phrases.push({ line: word.line, start: word.start, end: word.end, syllables });
     }
-    wordInLine += 1;
   }
 
   // A line squeezed into less time than its syllables need was mis-aligned as a

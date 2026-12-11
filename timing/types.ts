@@ -97,6 +97,13 @@ export interface TimedSyllable {
    * line was squeezed into less time than its syllables need.
    */
   confidence: number;
+  /**
+   * The lyric word's first syllable. The aligner gives syllable text and time
+   * only, so a word break is carried here rather than guessed from the gaps: a
+   * squeezed line has every syllable at the same instant, and punctuation can
+   * sit where a space would.
+   */
+  wordStart: boolean;
 }
 
 /** One sung lyric line. */
@@ -170,11 +177,21 @@ export function readTimedLyrics(body: string): TimedLyrics {
         if (typeof syllable?.text !== "string" || !Number.isFinite(start) || !Number.isFinite(end)) {
           throw new TimingError("timing file", `phrase ${index}, syllable ${position} has no text or time`);
         }
+        // A file written before word breaks were carried has no way to say where
+        // a word starts, and guessing one glues words together; re-timing from the
+        // saved answer is the only honest fix.
+        if (typeof syllable.wordStart !== "boolean") {
+          throw new TimingError(
+            "timing file",
+            `phrase ${index}, syllable ${position} has no wordStart; re-run the timing step to add it`,
+          );
+        }
         return {
           text: syllable.text,
           start,
           end,
           confidence: typeof syllable.confidence === "number" ? syllable.confidence : 0,
+          wordStart: syllable.wordStart,
         };
       }),
     };

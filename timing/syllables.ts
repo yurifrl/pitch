@@ -250,6 +250,8 @@ export interface SyllableSpan {
   text: string;
   start: number;
   end: number;
+  /** The word's first syllable: a word break sits before this one. */
+  wordStart: boolean;
 }
 
 /**
@@ -281,7 +283,7 @@ export function syllableSpans(
     const next = letterTimes?.[cut];
     const from = first?.start ?? start + ((end - start) * startLetter) / Math.max(shape.letters.length, 1);
     const to = cut >= shape.letters.length ? end : (next?.start ?? start + ((end - start) * cut) / Math.max(shape.letters.length, 1));
-    spans.push({ text: texts[index]!, start: from, end: Math.max(to, from) });
+    spans.push({ text: texts[index]!, start: from, end: Math.max(to, from), wordStart: index === 0 });
     startLetter = cut;
   }
   return spans;

@@ -234,6 +234,7 @@ export function buildSongChart(input: BuildChartInput): SongChart {
       end: unit.end,
       notes,
       confidence: agreement(readings, notes, center),
+      wordStart: unit.wordStart,
       kind: "sung",
       edited: false,
     };

@@ -41,6 +41,13 @@ export interface ChartSyllable {
    */
   confidence: number;
   /**
+   * The lyric word's first syllable. Carried from the timing step, which is the
+   * only place a word break is known: the chart's times cannot show one, since a
+   * squeezed line puts every syllable at the same instant and a comma can close
+   * a word with no space after it.
+   */
+  wordStart: boolean;
+  /**
    * `sung` unless the provider says the line is spoken. No provider publishes a
    * spoken marker, so the builder writes `sung` today (plan: "drawn, never scored").
    */
@@ -86,6 +93,8 @@ export interface AlignedUnit {
   end: number;
   /** Zero-based lyric line index; a change of line starts a new phrase. */
   line: number;
+  /** The lyric word's first syllable; see `ChartSyllable.wordStart`. */
+  wordStart: boolean;
   /** Provider-supplied alignment confidence, 0..1, when it gives one. */
   confidence?: number;
 }

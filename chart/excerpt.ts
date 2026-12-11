@@ -58,6 +58,29 @@ export function excerptWindow(chart: SongChart, options: ExcerptOptions = {}): E
 }
 
 /**
+ * One span's edges relative to the window, or null when it falls outside.
+ *
+ * A span the aligner gave no width — a syllable whose start is its end, which
+ * is common where a line was squeezed into one instant — is kept when it lies
+ * inside the window. Dropping it would drop a word's first letters and glue the
+ * lyric line around the hole.
+ */
+function sliceSpan(start: number, end: number, window: ExcerptWindow): [number, number] | null {
+  if (end < start) return null;
+  // A span starting in the window is in it, however wide; one that starts before
+  // the window is in it only if it reaches past the window's start.
+  if (start >= window.start) {
+    if (start >= window.end) return null;
+  } else if (end <= window.start) {
+    return null;
+  }
+  const from = Math.max(start, window.start);
+  const to = Math.min(end, window.end);
+  if (to < from) return null;
+  return [from - window.start, to - window.start];
+}
+
+/**
  * The chart with only what the window covers, every time relative to its start.
  *
  * A phrase is kept when any part of it falls inside the window, and so is each
@@ -72,22 +95,15 @@ export function sliceChart(chart: SongChart, window: ExcerptWindow): SongChart {
     if (end <= start) continue;
     const syllables = [];
     for (const syllable of phrase.syllables) {
-      const syllableStart = Math.max(syllable.start, window.start);
-      const syllableEnd = Math.min(syllable.end, window.end);
-      if (syllableEnd <= syllableStart) continue;
+      const span = sliceSpan(syllable.start, syllable.end, window);
+      if (span === null) continue;
       const notes = [];
       for (const note of syllable.notes) {
-        const noteStart = Math.max(note.start, window.start);
-        const noteEnd = Math.min(note.end, window.end);
-        if (noteEnd <= noteStart) continue;
-        notes.push({ midi: note.midi, start: noteStart - window.start, end: noteEnd - window.start });
+        const noteSpan = sliceSpan(note.start, note.end, window);
+        if (noteSpan === null) continue;
+        notes.push({ midi: note.midi, start: noteSpan[0], end: noteSpan[1] });
       }
-      syllables.push({
-        ...syllable,
-        start: syllableStart - window.start,
-        end: syllableEnd - window.start,
-        notes,
-      });
+      syllables.push({ ...syllable, start: span[0], end: span[1], notes });
     }
     if (syllables.length === 0) continue;
     phrases.push({ start: start - window.start, end: end - window.start, line: phrase.line, syllables });

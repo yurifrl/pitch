@@ -28,7 +28,13 @@ function glide(start: number, end: number, from: number, to: number, step = 0.01
   return frames;
 }
 
-const unit = (text: string, start: number, end: number, line = 0): AlignedUnit => ({ text, start, end, line });
+const unit = (text: string, start: number, end: number, line = 0): AlignedUnit => ({
+  text,
+  start,
+  end,
+  line,
+  wordStart: true,
+});
 
 /** The one syllable of a one-syllable chart. */
 function only(syllables: AlignedUnit[], frames: PitchFrame[]) {
@@ -111,6 +117,28 @@ describe("buildSongChart", () => {
     expect(chart.phrases[1]!.syllables.map((s) => s.text)).toEqual(["three"]);
     expect(chart.phrases[1]!.start).toBe(0.4);
     expect(chart.phrases[1]!.end).toBe(0.6);
+  });
+
+  test("carries the timing's word breaks into the chart, unguessed", () => {
+    // Two syllables of one word, then a word of its own: the break is the timing
+    // step's, so the builder copies it rather than reading anything into the times.
+    const chart = buildSongChart({
+      source,
+      language: "en",
+      provider,
+      syllables: [
+        { ...unit("The", 0, 0.2), wordStart: true },
+        { ...unit("re's", 0.2, 0.4), wordStart: false },
+        { ...unit("no", 0.4, 0.6), wordStart: true },
+      ],
+      frames: steady(0, 0.6, 62),
+    });
+
+    expect(chart.phrases[0]!.syllables.map((syllable) => syllable.wordStart)).toEqual([
+      true,
+      false,
+      true,
+    ]);
   });
 
   test("frames arriving out of order still produce the same chart", () => {
