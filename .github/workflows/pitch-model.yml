@@ -1,8 +1,8 @@
-# Builds and pushes the pitch-model image.
+# Tests, then builds and pushes the pitch-model image.
 #
 # Only the service triggers it: the timing half of this repository ships no
-# image. The cluster pulls `latest` by digest, so both tags point at the same
-# build and a rollout is a digest bump.
+# image. The suite runs first and the image job needs it, so a broken service
+# never reaches the registry.
 name: pitch-model
 
 on:
@@ -23,12 +23,45 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository_owner }}/pitch-model
+  # The uv version the Dockerfile uses, so CI and the image resolve alike.
+  UV_VERSION: 0.13.9
 
 jobs:
+  test:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server/pitch-model
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The pinned installer rather than a marketplace action: one less moving
+      # part, and the same version the Dockerfile copies in.
+      - name: Install uv
+        run: |
+          curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # The decode tests shell out to ffmpeg for real; the runner image usually
+      # has it, and installing it says so out loud instead of depending on that.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install the environment
+        run: uv sync
+
+      - name: Run the suite
+        run: uv run pytest -q
+
   image:
     name: Build and push ghcr.io/${{ github.repository_owner }}/pitch-model
+    needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -44,6 +77,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The version the cluster manifest pins: bump `version` in pyproject.toml
+      # to publish a new tag.
+      - name: Read the service version
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' server/pitch-model/pyproject.toml | head -1)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v6
@@ -52,12 +94,15 @@ jobs:
           tags: |
             type=raw,value=latest
             type=raw,value=${{ github.sha }}
+            type=raw,value=v${{ steps.version.outputs.version }}
 
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
           context: server/pitch-model
-          platforms: linux/amd64
+          # CPU torch ships for both, so the same image runs on the cluster and
+          # on an Apple-silicon machine running containers locally.
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
