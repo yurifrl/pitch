@@ -132,8 +132,8 @@ It speaks HTTP on port 8000:
 
 | Route | What it does |
 | --- | --- |
-| `GET /health` | `{"status":"ok","model_loaded":true,"model":"rmvpe","device":"cuda"}`; `503` and `"status":"loading"` before the model is in memory. No secret. |
-| `POST /pitch` | multipart field `file` (audio) → `{"hop_ms":10,"frames":[[440.0,0.82],[0,0.01], …],"duration":201.4,"model":"rmvpe","device":"cuda","seconds_taken":3.9}` |
+| `GET /health` | `{"status":"ok","model_loaded":true,"model":"rmvpe","device":"cpu"}`; `503` and `"status":"loading"` before the model is in memory. No secret. |
+| `POST /pitch` | multipart field `file` (audio) → `{"hop_ms":10,"frames":[[440.0,0.82],[0,0.01], …],"duration":201.4,"model":"rmvpe","device":"cpu","seconds_taken":3.9}` |
 
 `frames` is one pair per 10 ms of audio, in order: hertz (`0` when nothing was sung) and the
 model's confidence, which is its salience peak — sigmoid output, so 0 to 1. A frame is reported
@@ -148,7 +148,7 @@ the client sends — mp3, m4a, wav, the audio track of a video.
 | --- | --- | --- |
 | `PITCH_SECRET` | — | required; the shared secret above |
 | `PITCH_MODEL_PATH` | `/models/rmvpe.pt` | the checkpoint |
-| `PITCH_DEVICE` | `cuda` if a card is visible, else `cpu` | where the model runs |
+| `PITCH_DEVICE` | `cuda` if a card is visible, else `cpu`; the image sets `cpu` | where the model runs |
 | `PITCH_MAX_UPLOAD_MB` | `64` | upload size cap |
 | `PITCH_MAX_AUDIO_SECONDS` | `900` | decoded length cap, i.e. fifteen minutes |
 | `PITCH_CONFIDENCE_THRESHOLD` | `0.03` | below this a frame is unvoiced |
@@ -237,16 +237,22 @@ itself, and `scripts/preview-run.ts` is the command's work.
 
 ## The image and the cluster
 
-`.github/workflows/pitch-model.yml` builds and pushes `ghcr.io/yurifrl/pitch-model` on pushes to
-`main` that touch `server/pitch-model/**`, tagging `latest` and the commit SHA, linux/amd64 only
-(the GPU node is amd64 and torch's CUDA wheels are per-architecture). It uses only `GITHUB_TOKEN`
-with `packages: write`.
+`.github/workflows/pitch-model.yml` runs the pytest suite first and only then builds and pushes
+`ghcr.io/yurifrl/pitch-model` on pushes to `main` that touch `server/pitch-model/**`, tagging
+`latest`, the commit SHA and `v<version>` read from `pyproject.toml`. The image is multi-arch
+(linux/amd64 and linux/arm64) because the service is CPU-only. It uses only `GITHUB_TOKEN` with
+`packages: write`.
 
-The Dockerfile's base is `nvidia/cuda:12.0.1-runtime-ubuntu22.04`: the cluster's device plugin is
-documented to work with a 12.0 image and not with 12.5. torch is pinned to 2.7.1 because that
-wheel carries its own CUDA 12.6 runtime — any CUDA 12 driver runs it — while torch 2.15 would pull
-CUDA 13, which needs a much newer driver than a 12.0 base image implies. The weights are **not**
-committed: the build downloads them from a commit-pinned URL and verifies the SHA-256.
+The Dockerfile is a slim Python base with ffmpeg and PyTorch's **CPU** wheel, running as a non-root
+user; the weights are **not** committed: the build downloads them from a commit-pinned URL and
+verifies the SHA-256. `torch` comes from `download.pytorch.org/whl/cpu` rather than PyPI, and that
+is what removed the CUDA base image and its driver pin: 180 MB of weights and a few seconds on a
+couple of cores do not need a card, and the CPU wheel is the one published for both architectures.
+
+`uv.lock` is not committed. It is resolved per platform where it is used — CI, and the image build,
+which runs `uv sync` without `--frozen` — and `pyproject.toml` names the three environments that
+are supported (linux/x86_64, linux/aarch64, darwin/arm64). A lock resolved on the owner's Mac is
+what made the image build fail with "torch has no wheel for the current platform".
 
 `deploy/home-systems/pitch-model.yaml` is the ArgoCD Application for the cluster repo: the support
 chart with one Deployment, one ExternalSecret, one Service and one VirtualService. The support
@@ -260,10 +266,15 @@ tailnet through the subnet router, not from the open internet. `pitch-model.sysc
 the `dev` gateway. Nothing authenticates in front of any of them, so the shared secret is the
 whole of the access control — which is why `.live` deserves a long random value.
 
-Two caveats are written into that file rather than papered over: the support chart's Deployment
-template cannot express `runtimeClassName: nvidia` (three lines would add it, and the file names
-them), and the GPU node is selected by `syscd.dev/gpu=true`. The 1Password item to create is
-`pitch-model` in the `kubernetes` vault, with a field `PITCH_SECRET`.
+Three things are spelled out in that file rather than left to a default: the tag is pinned to
+`v0.1.0` instead of `latest`, so a rollout is visible in git; `PITCH_DEVICE=cpu` is set, so the pod
+never asks for a card even if one is scheduled beside it; and the probes point at `/health`, which
+only answers once the model is in memory.
+
+What the owner still has to do: create the 1Password item `pitch-model` in the `kubernetes` vault
+with a field `PITCH_SECRET` (the same value goes in this repo's `.env` for local runs), copy
+`deploy/home-systems/pitch-model.yaml` into the cluster repo's `k8s/applications/`, and make the
+`ghcr.io/yurifrl/pitch-model` package public — the cluster pulls it anonymously.
 
 ## Licence
 
@@ -307,18 +318,21 @@ chart/       pitch math, the SongChart document, the chart builder, guide track,
 timing/      the LyricTimer interface, the ElevenLabs client, syllable rules, prices
 pitch/       the pitch-model client: multipart upload in, PitchFrame[] out
 scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts (preview
-             entry), cli.ts and pitch-run.ts (the two pipelines), preview-run.ts (the preview's
-             work), preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs),
-             report.ts, wav.ts
+             entry), cli.ts and pitch-run.ts (the two pipelines), options.ts (the flag, out-folder
+             and fixtures rules every command shares), preview-run.ts (the preview's work),
+             preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs), report.ts,
+             wav.ts
 server/      pitch-model/: FastAPI app, vendored RMVPE, Dockerfile, pytest suite
 deploy/      home-systems/pitch-model.yaml, the ArgoCD Application for the cluster
 fixtures/    committed samples, so --from runs with no key, network or bill
 test/
 ```
 
-`fixtures/song` is synthetic: 36 Portuguese syllables in four lines and one hand-written character
-timing. `fixtures/pitch` is two syllables on a 2 s timeline, a perfect fifth apart, so the chart
-builder's notes are predictable. They prove the plumbing, not the services.
+`fixtures/song` and `fixtures/song-en` are real excerpts: the first three lines of a Portuguese
+song and of an English one, cut from saved ElevenLabs answers, so they carry the shape the service
+actually returns — a word row for every space and line break, and CRLF line endings. They are what
+proves the pairing, and they cover both syllable rule sets. `fixtures/pitch` is two syllables on a
+2 s timeline, a perfect fifth apart, so the chart builder's notes are predictable.
 
 ## Tests
 
@@ -339,11 +353,15 @@ the printed tables and that the files land inside `--out` and nowhere else.
 The service has its own suite:
 
 ```sh
-cd server/pitch-model && uv run pytest
+cd server/pitch-model && uv sync && uv run pytest
 ```
 
-which covers the settings, the audio caps, the HTTP contract with a stub model, the salience
-decoding arithmetic, and — when a checkpoint is present at `PITCH_MODEL_PATH` or
+ffmpeg must be on the `PATH` (the audio tests decode real bytes). `uv sync` resolves for this
+platform and writes `uv.lock` here, untracked, which is intended: see the note above on why the
+lock is not committed.
+
+The suite covers the settings, the audio caps and the decode timeout, the HTTP contract with a stub
+model, the salience decoding arithmetic, and — when a checkpoint is present at `PITCH_MODEL_PATH` or
 `~/.cache/pitch-model/rmvpe.pt` — the real network on synthetic tones: 220 Hz, 440 Hz and 660 Hz
 come back within 2% and silence comes back unvoiced. That last test is the one that proves the
 port is faithful; it is skipped when the weights are absent, because they are not in this repo.
