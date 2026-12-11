@@ -9,14 +9,22 @@ output is read with a hard cap so a crafted file cannot exhaust memory.
 
 from __future__ import annotations
 
+import os
+import select
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
 
 SAMPLE_RATE = 16000
+
+
+DECODE_TIMEOUT_SECONDS = 60.0
+"""A decode still running after this is a hang, not a slow song: the longest
+upload the service accepts decodes in a few seconds."""
 
 
 class AudioError(RuntimeError):
@@ -25,6 +33,21 @@ class AudioError(RuntimeError):
 
 class AudioTooLong(AudioError):
     """The decoded audio would be longer than the service accepts."""
+
+
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    """End a decode we will not use, and reap it so no zombie is left behind."""
+    process.kill()
+    process.wait()
+
+
+def _wait(process: subprocess.Popen[bytes], deadline: float) -> int:
+    """ffmpeg's exit code, or a refusal when it outlives the deadline."""
+    try:
+        return process.wait(timeout=max(deadline - time.monotonic(), 0.0))
+    except subprocess.TimeoutExpired:
+        _stop(process)
+        raise AudioError(f"ffmpeg did not finish in {DECODE_TIMEOUT_SECONDS:.0f} s") from None
 
 
 def decode_to_pcm(data: bytes, *, max_seconds: float, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
@@ -55,22 +78,32 @@ def _ffmpeg_pcm(source: Path, cap_bytes: int, sample_rate: int) -> np.ndarray:
             stdout=subprocess.PIPE,
             stderr=errors,
         )
+        deadline = time.monotonic() + DECODE_TIMEOUT_SECONDS
         chunks: list[bytes] = []
         read = 0
         assert process.stdout is not None
+        pipe = process.stdout.fileno()
         while True:
-            chunk = process.stdout.read(1 << 20)
+            # A crafted upload can make ffmpeg stall with its output still open,
+            # and a plain read would wait for it forever. The deadline turns
+            # that hang into a refused upload.
+            left = deadline - time.monotonic()
+            if left <= 0:
+                _stop(process)
+                raise AudioError(f"ffmpeg did not finish in {DECODE_TIMEOUT_SECONDS:.0f} s")
+            if not select.select([pipe], [], [], left)[0]:
+                continue
+            chunk = os.read(pipe, 1 << 20)
             if not chunk:
                 break
             read += len(chunk)
             if read > cap_bytes:
-                process.kill()
-                process.wait()
+                _stop(process)
                 raise AudioTooLong(
                     f"the audio is longer than the {cap_bytes / (sample_rate * 4):.0f} s this service accepts"
                 )
             chunks.append(chunk)
-        code = process.wait()
+        code = _wait(process, deadline)
         errors.seek(0)
         stderr = errors.read().decode("utf-8", "replace")
     if code != 0:

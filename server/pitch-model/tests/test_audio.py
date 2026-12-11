@@ -8,6 +8,7 @@ import wave
 import numpy as np
 import pytest
 
+from pitch_model import audio
 from pitch_model.audio import AudioError, AudioTooLong, decode_to_pcm
 
 
@@ -40,3 +41,11 @@ def test_bytes_that_are_not_audio_are_refused_with_what_ffmpeg_said() -> None:
 def test_audio_past_the_length_cap_is_refused_rather_than_truncated() -> None:
     with pytest.raises(AudioTooLong):
         decode_to_pcm(wav_bytes(2.0), max_seconds=0.5)
+
+
+def test_a_decode_that_outlives_the_deadline_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crafted upload can stall ffmpeg with its output open; the deadline ends it."""
+    monkeypatch.setattr(audio, "DECODE_TIMEOUT_SECONDS", 0.0)
+    with pytest.raises(AudioError) as raised:
+        decode_to_pcm(wav_bytes(0.1), max_seconds=10.0)
+    assert "did not finish" in str(raised.value)
