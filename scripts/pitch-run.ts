@@ -13,7 +13,7 @@
  * `--from` skips the network and rebuilds everything from `pitch.raw.json`.
  */
 
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 
 import { buildSongChart } from "../chart/build";
@@ -33,6 +33,9 @@ const CHART_FILE = "chart.json";
 const GUIDE_FILE = "guide.wav";
 const GUIDE_MIX_FILE = "guide.mix.wav";
 const TIMING_FILE = "elevenlabs.timing.json";
+
+/** Seconds a saved answer and the timing file may disagree on and still match. */
+const DURATION_TOLERANCE = 0.5;
 
 export interface PitchRunOptions {
   /** The song, or null when replaying a saved answer. */
@@ -106,8 +109,9 @@ function secretFrom(env: Record<string, string | undefined>): string {
 /**
  * Measure, build the chart, write the files.
  *
- * The order matters: the secret and the timing file are checked before the out
- * folder exists, so a run that cannot finish leaves nothing behind.
+ * The order matters: the secret, the timing file and the saved answer are all
+ * read and checked before the out folder exists, so a run that cannot finish
+ * leaves nothing behind.
  */
 export async function runPitch(run: RunPitchOptions): Promise<PitchRun> {
   const { options } = run;
@@ -120,13 +124,23 @@ export async function runPitch(run: RunPitchOptions): Promise<PitchRun> {
     throw new UsageError(`${options.timingPath} has no syllables; run the timing step first`);
   }
 
-  await mkdir(options.outDir, { recursive: true });
+  // A replay answers for the song the timing was made from, so a pitch track of
+  // another song (or another cut of it) is refused rather than silently drawn
+  // against the wrong syllables. Half a second is wider than any decoder
+  // disagreement and far narrower than a different recording.
+  const savedPath = options.fromDir === null ? null : resolve(options.fromDir, RAW_FILE);
   const answer =
-    options.fromDir !== null
-      ? readAnswer(await Bun.file(resolve(options.fromDir, RAW_FILE)).text())
-      : await measure(options, secret!, log);
+    savedPath === null ? await measure(options, secret!, log) : readAnswer(await Bun.file(savedPath).text());
+  if (savedPath !== null && Math.abs(answer.duration - timed.duration) > DURATION_TOLERANCE) {
+    throw new UsageError(
+      `${savedPath} is ${answer.duration.toFixed(1)} s of audio but ${options.timingPath} was made from ${timed.duration.toFixed(1)} s; the two are not the same song`,
+    );
+  }
+  // A replay keeps the time it was measured; only a live run stamps the clock.
+  const builtAt = savedPath === null ? new Date().toISOString() : (await stat(savedPath)).mtime.toISOString();
 
   const rawPath = resolve(options.outDir, RAW_FILE);
+  await mkdir(options.outDir, { recursive: true });
   await Bun.write(rawPath, `${JSON.stringify(answer, null, 2)}\n`);
 
   const source = sourceOf(options, timed);
@@ -136,7 +150,7 @@ export async function runPitch(run: RunPitchOptions): Promise<PitchRun> {
     provider: {
       name: answer.model,
       detail: `${answer.model} on ${answer.device}`,
-      builtAt: new Date().toISOString(),
+      builtAt,
     },
     syllables,
     frames: framesOf(answer),

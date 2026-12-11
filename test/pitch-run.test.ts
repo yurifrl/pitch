@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { parsePitchOptions, runPitch } from "../scripts/pitch-run";
 import { UsageError } from "../scripts/errors";
@@ -32,13 +32,54 @@ describe("a --from run", () => {
     }
   });
 
+  test("keeps the time the saved answer was measured, not the time of the replay", async () => {
+    const outDir = resolve(ROOT, "out", `pitch-test-stamp-${process.pid}`);
+    try {
+      const saved = resolve(ROOT, "fixtures/pitch/pitch.raw.json");
+      const options = parsePitchOptions(["--from", "fixtures/pitch", "--out", outDir]);
+      const run = await runPitch({ options, env: {} });
+
+      expect(run.chart.provider.builtAt).toBe((await stat(saved)).mtime.toISOString());
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses a saved answer that is not the timing file's song", async () => {
+    const fromDir = resolve(ROOT, "out", `pitch-test-dur-src-${process.pid}`);
+    const outDir = resolve(ROOT, "out", `pitch-test-dur-${process.pid}`);
+    await mkdir(fromDir, { recursive: true });
+    try {
+      const saved = (await Bun.file(resolve(ROOT, "fixtures/pitch/pitch.raw.json")).json()) as Record<
+        string,
+        unknown
+      >;
+      // The timing file was made from 2 s of audio; this answer says 99.
+      await Bun.write(resolve(fromDir, "pitch.raw.json"), JSON.stringify({ ...saved, duration: 99 }));
+      await Bun.write(
+        resolve(fromDir, "elevenlabs.timing.json"),
+        Bun.file(resolve(ROOT, "fixtures/pitch/elevenlabs.timing.json")),
+      );
+
+      const options = parsePitchOptions(["--from", fromDir, "--out", outDir]);
+      const thrown = await runPitch({ options, env: {} }).catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(UsageError);
+      expect((thrown as Error).message).toContain("not the same song");
+      // The refusal comes before the folder exists.
+      expect(await readdir(outDir).then(() => "created", () => "absent")).toBe("absent");
+    } finally {
+      await rm(fromDir, { recursive: true, force: true });
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
   test("writes nothing when the timing file is not one", async () => {
     const outDir = resolve(ROOT, "out", `pitch-test-bad-${process.pid}`);
     try {
       const options = { ...parsePitchOptions(["--from", "fixtures/pitch", "--out", outDir]) };
       const broken = { ...options, timingPath: resolve(ROOT, "fixtures/pitch/pitch.raw.json") };
       await expect(runPitch({ options: broken, env: {} })).rejects.toThrow(/timing file/);
-      expect(await readdir(outDir).catch(() => [])).toEqual([]);
+      expect(await readdir(outDir).then(() => "created", () => "absent")).toBe("absent");
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
@@ -58,7 +99,7 @@ describe("a live run", () => {
     const thrown = await runPitch({ options, env: {} }).catch((error: unknown) => error);
     expect(thrown).toBeInstanceOf(UsageError);
     expect((thrown as Error).message).toContain("PITCH_SECRET");
-    expect(await readdir(outDir).catch(() => [])).toEqual([]);
+    expect(await readdir(outDir).then(() => "created", () => "absent")).toBe("absent");
   });
 });
 

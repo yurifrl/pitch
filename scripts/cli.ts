@@ -96,7 +96,12 @@ interface SurveyAnswer {
   durationSeconds: number;
 }
 
-/** Time the lyrics live, and how long the service took. */
+/**
+ * Time the lyrics live, and how long the service took.
+ *
+ * `injected` is the one seam a test uses to answer without the service; a real
+ * run passes nothing and gets the timer the key names.
+ */
 async function surveyLive(
   options: RunOptions,
   audio: AudioInput,
@@ -104,8 +109,9 @@ async function surveyLive(
   lyrics: string,
   env: Record<string, string | undefined>,
   log: (line: string) => void,
+  injected: LyricTimer | undefined,
 ): Promise<SurveyAnswer> {
-  const timer = elevenLabsTimer({ apiKey: keyFrom(env) });
+  const timer = injected ?? elevenLabsTimer({ apiKey: keyFrom(env) });
   const started = performance.now();
   const result = await timer.time({
     audio,
@@ -149,13 +155,14 @@ async function surveyOne(
   lyrics: string,
   env: Record<string, string | undefined>,
   log: (line: string) => void,
+  injected: LyricTimer | undefined,
 ): Promise<SurveyResult> {
   const {
     result,
     timings,
     durationSeconds: songSeconds,
   } = options.fromDir === null
-    ? await surveyLive(options, audio!, durationSeconds, lyrics, env, log)
+    ? await surveyLive(options, audio!, durationSeconds, lyrics, env, log, injected)
     : await surveySaved(options);
   const language = options.language ?? result.language;
   if (language === null || language === undefined || language === "") {
@@ -167,6 +174,16 @@ async function surveyOne(
   });
 
   const files: string[] = [];
+  // The folder appears with the first file, not before: a run that cannot finish
+  // leaves nothing behind.
+  await mkdir(options.outDir, { recursive: true });
+  if (options.fromDir === null) {
+    // The lyrics a live run was given belong with its answer: `--from` on this
+    // folder must find them, or the run cannot be replayed at all.
+    const lyricsPath = `${options.outDir}/lyrics.txt`;
+    await Bun.write(lyricsPath, lyrics);
+    files.push(lyricsPath);
+  }
   const rawPath = `${options.outDir}/${SERVICE}.raw.json`;
   await writeJson(rawPath, result.raw);
   files.push(rawPath);
@@ -197,6 +214,8 @@ export interface SurveyOptions {
   options: RunOptions;
   env?: Record<string, string | undefined>;
   log?: (line: string) => void;
+  /** Answer without the service; a real run passes nothing. */
+  timer?: LyricTimer;
 }
 
 /** Time the lyrics and return the report text and the files written. */
@@ -209,12 +228,10 @@ export async function runSurvey(survey: SurveyOptions): Promise<{ result: Survey
   if (options.fromDir === null) keyFrom(env);
   const lyrics = await Bun.file(options.lyricsPath).text();
   if (lyrics.trim() === "") throw new UsageError(`${options.lyricsPath} is empty`);
-  await mkdir(options.outDir, { recursive: true });
-
   const audio: AudioInput | null = options.audioPath === null ? null : { path: resolve(options.audioPath) };
   const durationSeconds = audio === null ? 0 : await audioDuration(audio);
 
-  const result = await surveyOne(options, audio, durationSeconds, lyrics, env, log);
+  const result = await surveyOne(options, audio, durationSeconds, lyrics, env, log, survey.timer);
   const report = renderReport({
     title: `${basename(options.audioPath ?? options.fromDir ?? "song")} — ${result.timed.service}`,
     timed: result.timed,

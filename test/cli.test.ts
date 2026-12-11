@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, rm } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { parseRunOptions, runSurvey, UsageError } from "../scripts/cli";
+import { writeWav } from "../scripts/wav";
+import { elevenLabsTiming, savedElevenLabs } from "../timing/elevenlabs";
+import type { LyricTimer } from "../timing/types";
 
 const ROOT = resolve(import.meta.dir, "..");
 
@@ -93,8 +96,8 @@ describe("a --from run", () => {
       }
       expect(error).toBeInstanceOf(UsageError);
       expect((error as Error).message).toContain("--language");
-      // The refusal comes before any output.
-      expect(await readdir(outDir).catch(() => [] as string[])).toEqual([]);
+      // The refusal comes before the folder exists, let alone a file in it.
+      expect(await readdir(outDir).then(() => "created", () => "absent")).toBe("absent");
 
       // Naming the language by hand is enough.
       const named = parseRunOptions(["--from", fromDir, "--out", outDir, "--language", "pt"]);
@@ -153,5 +156,58 @@ describe("a live run", () => {
     expect(await treeOf(ROOT)).toEqual(before);
     const created = await readdir(resolve(ROOT, "out")).catch(() => [] as string[]);
     expect(created).not.toContain(name);
+  });
+
+  test("saves the lyrics it was given, so its own folder replays without them", async () => {
+    const liveDir = resolve(ROOT, "out", `cli-live-${process.pid}`);
+    const replayDir = resolve(ROOT, "out", `cli-live-replay-${process.pid}`);
+    const audioPath = resolve(liveDir, "song.wav");
+    const lyricsPath = resolve(liveDir, "words.txt");
+    try {
+      await mkdir(liveDir, { recursive: true });
+      // One second of silence: the run only needs a length it can probe.
+      await writeWav(audioPath, new Int16Array(8000), 8000);
+      await Bun.write(lyricsPath, "la la\n");
+
+      // The service's answer, without the service: the same document a live run
+      // saves, folded the same way.
+      const saved = savedElevenLabs("pt", 1, {
+        characters: [
+          { text: "l", start: 0, end: 0.1 },
+          { text: "a", start: 0.1, end: 0.2 },
+          { text: " ", start: 0.2, end: 0.25 },
+          { text: "l", start: 0.25, end: 0.35 },
+          { text: "a", start: 0.35, end: 0.45 },
+        ],
+        words: [
+          { text: "la", start: 0, end: 0.2 },
+          { text: " ", start: 0.2, end: 0.25 },
+          { text: "la", start: 0.25, end: 0.45 },
+        ],
+      });
+      const timer: LyricTimer = {
+        name: "elevenlabs",
+        model: "forced-alignment",
+        time: async () => elevenLabsTiming(saved, { language: "pt", durationSeconds: 1 }),
+      };
+
+      const options = parseRunOptions([
+        "--audio", audioPath,
+        "--lyrics", lyricsPath,
+        "--out", liveDir,
+      ]);
+      const live = await runSurvey({ options, env: { ELEVENLABS_API_KEY: "test" }, timer });
+      expect(live.result.files.map((file) => basename(file))).toContain("lyrics.txt");
+
+      // No --lyrics this time: the replay finds the file the live run wrote.
+      const replay = await runSurvey({
+        options: parseRunOptions(["--from", liveDir, "--out", replayDir]),
+        env: {},
+      });
+      expect(replay.result.timed.phrases).toEqual(live.result.timed.phrases);
+    } finally {
+      await rm(liveDir, { recursive: true, force: true });
+      await rm(replayDir, { recursive: true, force: true });
+    }
   });
 });
