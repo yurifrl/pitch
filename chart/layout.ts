@@ -71,8 +71,14 @@ const STRETCH = 22;
 const MELISMA = 40;
 /** A run longer than this is a glissando, not a melody: shown as its first note. */
 const MAX_NOTES = 3;
-/** Room the "?" of a guessed note takes after its text, as a multiple of the font. */
-const MARKER = 0.5;
+/**
+ * The "?" of a guessed note: its size as a multiple of the syllable's font, and
+ * the clear space between the text and it. The room it takes is measured from
+ * the glyph itself rather than guessed from the font, because a mark narrower
+ * than the glyph it holds puts the "?" on top of the word.
+ */
+export const MARKER_FONT = 0.8;
+export const MARKER_GAP = 4;
 /** The band at the bottom for syllables with no note, and its text size. */
 const STRIP_HEIGHT = 32;
 const STRIP_FONT = 13;
@@ -190,31 +196,21 @@ export function axisOf(options: LayoutOptions = {}): { left: number; right: numb
   return { left: opts.gutter + 12, right: opts.width - opts.rightPad };
 }
 
-/** A syllable whose text closes its word, whatever the timing says. */
-const WORD_END = /[,;:.!?)"…]$/;
-
 /**
  * The line's syllables grouped into the words they were split from.
  *
- * The chart keeps syllables, not words, so the grouping is read off the text and
- * the timing together. The aligner tiles a word's own span with no gap, so a
- * syllable that starts after its predecessor ends opens a new word — and three
- * things the timing cannot show are taken from the text: punctuation closes a
- * word, a capital letter opens one, and a syllable the aligner gave no span at
- * all (start and end the same instant) is its own word, because nothing tiles
- * against it.
+ * The timing step is the only place a word break is known, because it is the
+ * step that cut each word into syllables; it records the break on the syllable
+ * as `wordStart`. Nothing here reads the times or the spelling: an alignment
+ * that put a whole line in one instant gives every syllable the same time, and
+ * a comma closes a word with no space after it, so a grouping inferred from
+ * either glues or splits the wrong things.
  */
 export function lineWords(phrase: { syllables: readonly ChartSyllable[] }): number[][] {
   const words: number[][] = [];
-  let ended = Number.NEGATIVE_INFINITY;
-  let closed = true;
   phrase.syllables.forEach((syllable, index) => {
-    const empty = syllable.end - syllable.start <= 1e-9;
-    const opens = closed || empty || syllable.start > ended + 1e-9 || /^\p{Lu}/u.test(syllable.text);
-    if (opens || words.length === 0) words.push([]);
+    if (index === 0 || syllable.wordStart) words.push([]);
     words[words.length - 1]!.push(index);
-    ended = syllable.end;
-    closed = WORD_END.test(syllable.text);
   });
   return words;
 }
@@ -364,8 +360,11 @@ function partOf(
   const size = onStrip ? STRIP_FONT : font;
   const text = measure(syllable.text, size);
   const connector = held ? (melisma ? MELISMA : STRETCH) : 0;
-  const guess = !onStrip && (many || syllable.confidence < UNSURE_CONFIDENCE);
-  const marker = guess ? size * MARKER : 0;
+  // The guess mark is the syllable's own honesty, not the row's: a word the
+  // tracker could not place sits on the strip, and that is the same uncertainty
+  // the amber mark says on a row.
+  const guess = many || syllable.confidence < UNSURE_CONFIDENCE;
+  const marker = guess ? measure("?", size * MARKER_FONT) + MARKER_GAP : 0;
   return {
     index,
     start: syllable.start,

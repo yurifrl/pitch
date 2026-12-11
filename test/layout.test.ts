@@ -5,6 +5,7 @@ import {
   STAGE,
   isUnsure,
   layoutPhrase,
+  lineWords,
   pitchPolylines,
   timeToX,
   type MeasureText,
@@ -24,7 +25,7 @@ function word(
   text: string,
   start: number,
   midi: number | null,
-  { confidence = 0.9, seconds = 0.4 } = {},
+  { confidence = 0.9, seconds = 0.4, wordStart = true } = {},
 ): ChartSyllable {
   return {
     text,
@@ -32,6 +33,7 @@ function word(
     end: start + seconds,
     notes: midi === null ? [] : [{ midi, start, end: start + seconds }],
     confidence,
+    wordStart,
     kind: "sung",
     edited: false,
   };
@@ -176,6 +178,7 @@ describe("layoutPhrase", () => {
         { midi: 55, start: 0.6, end: 1.2 },
       ],
       confidence: 1,
+      wordStart: true,
       kind: "sung",
       edited: false,
     };
@@ -230,6 +233,23 @@ describe("timeToX", () => {
     }
     expect(xs[0]!).toBeGreaterThanOrEqual(0);
     expect(xs.at(-1)!).toBeLessThanOrEqual(screen.stage.width);
+  });
+});
+
+describe("lineWords", () => {
+  /** One syllable at one instant, as a squeezed line reaches the layout. */
+  const at = (text: string, wordStart: boolean): ChartSyllable => ({ ...word(text, 0, 60), wordStart });
+
+  test("groups by the word break the timing recorded, not by the times", () => {
+    // "There's nothing" as an alignment failure leaves it: every syllable at the
+    // same instant, so no gap tells where one word ends.
+    const squeezed = { syllables: [at("The", true), at("re's", false), at("no", false), at("thing", true)] };
+    expect(lineWords(squeezed)).toEqual([[0, 1, 2], [3]]);
+  });
+
+  test("keeps a word's letters together and its punctuation attached", () => {
+    const written = { syllables: [at("ver,", true), at("da", false), at("(luz)", true)] };
+    expect(lineWords(written)).toEqual([[0, 1], [2]]);
   });
 });
 
