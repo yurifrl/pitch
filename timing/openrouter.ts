@@ -147,6 +147,9 @@ export function readOpenRouterResponse(body: string, model: string): PieceRespon
       throw new TimingError("openrouter", `words[${index}] has no word, start or end`, clip(body));
     }
     const confidence = numberField(entry, ["confidence"]);
+    // `type` is documented as `word` or `audio_event`; an event is not a lyric.
+    const kind = stringField(entry, ["type"]);
+    if (kind !== null && kind !== "word") continue;
     const clean = text.trim();
     if (clean === "") continue;
     words.push(confidence === null ? { text: clean, start, end } : { text: clean, start, end, confidence });

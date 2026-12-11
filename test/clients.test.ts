@@ -167,6 +167,28 @@ describe("openRouterTimer", () => {
     expect((error as Error).message).toMatch(/timestamp_granularities/);
   });
 
+  test("keeps only the words, not the sound events", async () => {
+    const fetchStub: FetchLike = async () =>
+      new Response(
+        JSON.stringify({
+          text: "[risos] oi",
+          words: [
+            { word: "[risos]", start: 0, end: 0.4, type: "audio_event" },
+            { word: "oi", start: 0.4, end: 1, type: "word" },
+          ],
+        }),
+        { status: 200 },
+      );
+    const timer = openRouterTimer({ apiKey: "secret-key", cutter });
+    const result = await timer.time({
+      audio: { bytes: new Uint8Array([1]), format: "mp3" },
+      lyrics: "oi",
+      durationSeconds: 10,
+      fetch: fetchStub,
+    });
+    expect(result.words).toEqual([{ text: "oi", start: 0.4, end: 1 }]);
+  });
+
   test("estimates from the price table when the response reports no cost", async () => {
     const fetchStub: FetchLike = async () =>
       new Response(JSON.stringify({ text: "oi", words: [{ word: "oi", start: 0, end: 0.5 }] }), {
