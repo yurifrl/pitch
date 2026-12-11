@@ -6,12 +6,12 @@
  */
 
 export { buildSongChart } from "./chart/build";
-export type { BuildChartInput, BuildOptions } from "./chart/build";
+export type { BuildChartInput } from "./chart/build";
 export { CLICK_SAMPLE_RATE, clickSamples } from "./chart/clicks";
 export { GUIDE_SAMPLE_RATE, guideSamples } from "./chart/guide";
 export { DEFAULT_SECONDS, excerptWindow, sliceChart, sliceFrames } from "./chart/excerpt";
 export type { ExcerptOptions, ExcerptWindow } from "./chart/excerpt";
-export { axisOf, isUnsure, layoutPhrase, pitchPolylines, UNSURE_BELOW } from "./chart/layout";
+export { axisOf, isUnsure, layoutPhrase, pitchPolylines } from "./chart/layout";
 export type {
   LayoutBox,
   LayoutNote,
@@ -32,6 +32,7 @@ export type {
   PitchFrame,
   SongChart,
 } from "./chart/types";
+export { UNSURE_CONFIDENCE } from "./chart/types";
 export {
   ELEVENLABS_URL,
   alignmentOf,

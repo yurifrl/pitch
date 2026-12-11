@@ -15,6 +15,7 @@
  */
 
 import { hzToMidi, midiToNoteName } from "./pitch";
+import { UNSURE_CONFIDENCE } from "./types";
 import type { ChartPhrase, ChartSyllable, PitchFrame } from "./types";
 
 /** Text width in pixels at a font size; the page passes a canvas measurement. */
@@ -65,7 +66,7 @@ const MARKER_SCALE = 0.8;
  * more than a text's own height, so two stacked lanes never touch. */
 const LANE_STEP = 1.45;
 /** Chart confidence under which the eye is told to look: the editor's threshold. */
-export const UNSURE_BELOW = 0.6;
+export { UNSURE_CONFIDENCE as UNSURE_BELOW } from "./types";
 /** Baseline offset from a text's vertical centre. */
 const BASELINE = 0.35;
 
@@ -80,7 +81,7 @@ export interface LayoutRow {
 
 /** No note at all, or a confidence the editor would not sign off on. */
 export function isUnsure(syllable: Pick<ChartSyllable, "confidence" | "notes">): boolean {
-  return syllable.notes.length === 0 || syllable.confidence < UNSURE_BELOW;
+  return syllable.notes.length === 0 || syllable.confidence < UNSURE_CONFIDENCE;
 }
 
 export interface LayoutNote {

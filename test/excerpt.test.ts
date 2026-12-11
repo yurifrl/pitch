@@ -24,9 +24,9 @@ function chartOf(phrases: ChartPhrase[]): SongChart {
 describe("excerptWindow", () => {
   test("starts at the phrase nearest 30% of the song and lasts the default", () => {
     const chart = chartOf([
-      { start: 0, end: 2, syllables: [word("a", 0, 2)] },
-      { start: 84, end: 88, syllables: [word("b", 84, 88)] },
-      { start: 200, end: 204, syllables: [word("c", 200, 204)] },
+      { start: 0, end: 2, line: 0, syllables: [word("a", 0, 2)] },
+      { start: 84, end: 88, line: 0, syllables: [word("b", 84, 88)] },
+      { start: 200, end: 204, line: 0, syllables: [word("c", 200, 204)] },
     ]);
 
     const window = excerptWindow(chart);
@@ -36,14 +36,14 @@ describe("excerptWindow", () => {
   });
 
   test("stops at the end of the song rather than past it", () => {
-    const chart = chartOf([{ start: 0, end: 2, syllables: [word("a", 0, 2)] }]);
+    const chart = chartOf([{ start: 0, end: 2, line: 0, syllables: [word("a", 0, 2)] }]);
     const short = { ...chart, source: { ...source, duration: 100 } };
 
     expect(excerptWindow(short, { start: 60, seconds: 90 })).toEqual({ start: 60, end: 100 });
   });
 
   test("refuses a start that is negative or past the song", () => {
-    const chart = chartOf([{ start: 0, end: 2, syllables: [word("a", 0, 2)] }]);
+    const chart = chartOf([{ start: 0, end: 2, line: 0, syllables: [word("a", 0, 2)] }]);
 
     expect(() => excerptWindow(chart, { start: -1 })).toThrow();
     expect(() => excerptWindow(chart, { start: 300 })).toThrow();
@@ -53,9 +53,9 @@ describe("excerptWindow", () => {
 describe("sliceChart", () => {
   test("keeps only what the window covers, every time relative to its start", () => {
     const chart = chartOf([
-      { start: 0, end: 4, syllables: [word("before", 0, 4)] },
-      { start: 8, end: 14, syllables: [word("in", 8, 10), word("window", 12, 14)] },
-      { start: 30, end: 32, syllables: [word("after", 30, 32)] },
+      { start: 0, end: 4, line: 0, syllables: [word("before", 0, 4)] },
+      { start: 8, end: 14, line: 0, syllables: [word("in", 8, 10), word("window", 12, 14)] },
+      { start: 30, end: 32, line: 0, syllables: [word("after", 30, 32)] },
     ]);
 
     const sliced = sliceChart(chart, { start: 10, end: 20 });
@@ -71,7 +71,7 @@ describe("sliceChart", () => {
   });
 
   test("clips a word and its note at the window's start instead of keeping a negative time", () => {
-    const chart = chartOf([{ start: 0, end: 20, syllables: [word("straddle", 8, 12)] }]);
+    const chart = chartOf([{ start: 0, end: 20, line: 0, syllables: [word("straddle", 8, 12)] }]);
 
     const [phrase] = sliceChart(chart, { start: 10, end: 20 }).phrases;
 
@@ -82,14 +82,14 @@ describe("sliceChart", () => {
 
   test("drops a phrase whose words all fall outside the window", () => {
     const chart = chartOf([
-      { start: 5, end: 20, syllables: [word("early", 5, 6), word("late", 18, 19)] },
+      { start: 5, end: 20, line: 0, syllables: [word("early", 5, 6), word("late", 18, 19)] },
     ]);
 
     expect(sliceChart(chart, { start: 8, end: 17 }).phrases).toEqual([]);
   });
 
   test("leaves the song's own fields alone", () => {
-    const chart = chartOf([{ start: 0, end: 20, syllables: [word("a", 0, 2)] }]);
+    const chart = chartOf([{ start: 0, end: 20, line: 0, syllables: [word("a", 0, 2)] }]);
 
     const sliced = sliceChart(chart, { start: 0, end: 10 });
 

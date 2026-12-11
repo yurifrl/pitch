@@ -16,6 +16,7 @@ function chartWithNote(midi: number, start: number, end: number, duration: numbe
       {
         start,
         end,
+        line: 0,
         syllables: [
           {
             text: "la",
@@ -75,21 +76,17 @@ describe("guideSamples", () => {
 
   test("leaves a rest between two notes silent", () => {
     const chart = chartWithNote(60, 1, 2, 4);
-    chart.phrases.push({
-      start: 3,
-      end: 4,
-      syllables: [
-        {
-          text: "la",
-          start: 3,
-          end: 4,
-          notes: [{ midi: 67, start: 3, end: 4 }],
-          confidence: 1,
-          kind: "sung",
-          edited: false,
-        },
-      ],
-    });
+    chart.phrases.push({ start: 3, end: 4, line: 0, syllables: [
+      {
+        text: "la",
+        start: 3,
+        end: 4,
+        notes: [{ midi: 67, start: 3, end: 4 }],
+        confidence: 1,
+        kind: "sung",
+        edited: false,
+      },
+    ] });
     const samples = guideSamples(chart, { sampleRate: SAMPLE_RATE });
 
     expect(samples.slice(2 * SAMPLE_RATE, 3 * SAMPLE_RATE).every((value) => value === 0)).toBe(true);

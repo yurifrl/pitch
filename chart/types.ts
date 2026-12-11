@@ -29,9 +29,16 @@ export interface ChartSyllable {
   text: string;
   start: number;
   end: number;
-  /** One note, or several when the syllable is sung over more than one note. */
+  /**
+   * The syllable's note: one, or none when no pitch was heard. The builder
+   * writes one; the editor may add more.
+   */
   notes: ChartNote[];
-  /** 0..1; low values are where the editor points first. 0 means no voiced pitch. */
+  /**
+   * Share of the syllable's voiced readings that sit on `notes[0]`, to two
+   * decimals; 0 when there is no note. Below `UNSURE_CONFIDENCE` the editor
+   * flags the syllable.
+   */
   confidence: number;
   /**
    * `sung` unless the provider says the line is spoken. No provider publishes a
@@ -45,8 +52,16 @@ export interface ChartSyllable {
 export interface ChartPhrase {
   start: number;
   end: number;
+  /** The lyric line this phrase sings, so two phrases of the same words stay apart. */
+  line: number;
   syllables: ChartSyllable[];
 }
+
+/**
+ * Below this a syllable's note is a guess worth a listen: the readings were
+ * split between semitones, or the tracker's octave was overruled.
+ */
+export const UNSURE_CONFIDENCE = 0.6;
 
 export interface SongChart {
   version: 1;

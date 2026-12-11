@@ -216,7 +216,7 @@ export function buildSongChart(input: BuildChartInput, options: BuildOptions = {
       current.syllables.push(syllable);
       current.end = syllable.end;
     } else {
-      phrases.push({ start: syllable.start, end: syllable.end, syllables: [syllable] });
+      phrases.push({ start: syllable.start, end: syllable.end, line: item.unit.line, syllables: [syllable] });
       phraseLine = item.unit.line;
     }
   }

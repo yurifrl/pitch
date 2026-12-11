@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { excerptWindow, sliceChart, sliceFrames, type ExcerptWindow } from "../chart/excerpt";
 import { layoutPhrase, pitchPolylines } from "../chart/layout";
-import type { ChartPhrase, SongChart } from "../chart/types";
+import { UNSURE_CONFIDENCE, type ChartPhrase, type SongChart } from "../chart/types";
 import { framesOf, readAnswer } from "../pitch/client";
 import { cutExcerpt } from "./audio";
 import { first, parseFlags, required } from "./cli";
@@ -219,7 +219,7 @@ export function renderPreviewReport(result: PreviewAnswer, chart: SongChart): st
     `wrote      ${result.outPath}  ${(result.bytes / 1e3).toFixed(0)} kB`,
     `excerpt    ${result.window.start.toFixed(1)}s - ${result.window.end.toFixed(1)}s of ${chart.source.duration.toFixed(1)}s`,
     `phrases    ${result.phrases} with ${result.syllables} syllables`,
-    `unsure     ${result.unsure} of ${result.syllables} syllables below confidence 0.6`,
+    `unsure     ${result.unsure} of ${result.syllables} syllables below confidence ${UNSURE_CONFIDENCE}`,
   ];
   return rows.join("\n");
 }

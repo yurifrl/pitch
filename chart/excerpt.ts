@@ -90,7 +90,7 @@ export function sliceChart(chart: SongChart, window: ExcerptWindow): SongChart {
       });
     }
     if (syllables.length === 0) continue;
-    phrases.push({ start: start - window.start, end: end - window.start, syllables });
+    phrases.push({ start: start - window.start, end: end - window.start, line: phrase.line, syllables });
   }
   return { ...chart, phrases };
 }

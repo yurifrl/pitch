@@ -24,7 +24,7 @@ function word(text: string, start: number, midi: number | null, confidence = 0.9
 /** One word every half second, so the phrase runs 0, 0.5, 1.0 … */
 function line(midis: ReadonlyArray<number | null>): ChartPhrase {
   const syllables = midis.map((midi, index) => word(`la${index}`, index * 0.5, midi));
-  return { start: 0, end: syllables.length * 0.5, syllables };
+  return { start: 0, end: syllables.length * 0.5, line: 0, syllables };
 }
 
 describe("layoutPhrase", () => {
@@ -44,7 +44,7 @@ describe("layoutPhrase", () => {
 
   test("two words on the same row never overlap", () => {
     const crowded = Array.from({ length: 8 }, (_, index) => word("la", index * 0.02, 60));
-    const layout = layoutPhrase({ start: 0, end: 1, syllables: crowded }, measure);
+    const layout = layoutPhrase({ start: 0, end: 1, line: 0, syllables: crowded }, measure);
     const boxes = layout.syllables.map((syllable) => syllable.box).sort((a, b) => a.x - b.x);
 
     for (let index = 1; index < boxes.length; index += 1) {
@@ -70,7 +70,7 @@ describe("layoutPhrase", () => {
   });
 
   test("the ? mark's width belongs to the word's box", () => {
-    const layout = layoutPhrase({ start: 0, end: 0.4, syllables: [word("la", 0, 60, 0.3)] }, measure);
+    const layout = layoutPhrase({ start: 0, end: 0.4, line: 0, syllables: [word("la", 0, 60, 0.3)] }, measure);
     const syllable = layout.syllables[0]!;
 
     expect(syllable.unsure).toBe(true);
