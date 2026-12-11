@@ -1,0 +1,17 @@
+# What the song server's image build does not need (context: the repo root).
+#
+# The image copies only package.json, bun.lock, chart/, pitch/, timing/ and
+# server/api/, but the context is the whole repository, and `out/` holds whole
+# songs and mixes from local runs.
+node_modules/
+out/
+data/
+.git/
+.agents/
+fixtures/
+server/pitch-model/
+scripts/
+providers/
+test/
+index.ts
+tsconfig.json
