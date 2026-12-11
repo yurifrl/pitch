@@ -7,9 +7,10 @@ dependencies = [
   "fastapi>=0.115",
   "numpy>=2.0",
   "python-multipart>=0.0.9",
-  # Pinned: the wheel brings its own CUDA 12.6 runtime, which runs on any CUDA 12
-  # driver. torch 2.15 would bring CUDA 13, and the cluster's GPU node is
-  # documented to work with CUDA 12 (not 12.5+ base images, and no newer driver).
+  # The CPU build on purpose: the model is 180 MB and a song's pitch line takes
+  # a few seconds on a couple of cores, so the service needs no CUDA driver, no
+  # GPU node and no 4 GB of runtime libraries. The CUDA wheel also dragged the
+  # image onto an nvidia base whose torch pin no longer resolved for linux.
   "torch==2.7.1",
   "uvicorn>=0.32",
 ]
@@ -19,6 +20,28 @@ dev = [
   "httpx>=0.27",
   "pytest>=8.3",
 ]
+
+[tool.uv]
+# Resolved for every platform this service actually runs on, and only those: the
+# cluster and CI are linux/x86_64, the image is also built for linux/aarch64, and
+# the owner runs the suite on an Apple-silicon Mac. Naming them is what keeps a
+# lock made on one of them from silently lacking a wheel for another — the
+# failure that broke the image build. The lock itself is generated where it is
+# used and is not committed (see .gitignore).
+environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "sys_platform == 'linux' and platform_machine == 'aarch64'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[[tool.uv.index]]
+# PyTorch's own CPU index: same version, no CUDA payload.
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["pitch_model"]

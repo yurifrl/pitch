@@ -7,3 +7,6 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+# Resolved per platform, in CI (linux/x86_64) and in the image build. A lock
+# made on a Mac is what broke the image once, so it is not committed.
+uv.lock
