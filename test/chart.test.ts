@@ -17,124 +17,61 @@ function steady(from: number, to: number, midi: number | null, step = 0.01): Pit
   return frames;
 }
 
+/** Frames that walk from `from` to `to` semitones across the span. */
+function glide(start: number, end: number, from: number, to: number, step = 0.01): PitchFrame[] {
+  const frames: PitchFrame[] = [];
+  const count = Math.round((end - start) / step);
+  for (let index = 0; index < count; index += 1) {
+    const midi = from + ((to - from) * index) / count;
+    frames.push({ time: Math.round((start + index * step) * 1000) / 1000, hz: hz(midi) });
+  }
+  return frames;
+}
+
 const unit = (text: string, start: number, end: number, line = 0): AlignedUnit => ({ text, start, end, line });
 
-describe("buildSongChart", () => {
-  test("held note becomes one note at its pitch", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      syllables: [unit("la", 0, 0.5)],
-      frames: steady(0, 0.5, 69),
-    });
+/** The one syllable of a one-syllable chart. */
+function only(syllables: AlignedUnit[], frames: PitchFrame[]) {
+  const chart = buildSongChart({ source, language: "en", provider, syllables, frames });
+  return chart.phrases[0]!.syllables[0]!;
+}
 
-    const syllable = chart.phrases[0]!.syllables[0]!;
+describe("buildSongChart", () => {
+  test("a held note is one note at its pitch, spanning its own readings", () => {
+    const syllable = only([unit("la", 0, 0.5)], steady(0, 0.5, 69));
+
     expect(syllable.notes).toHaveLength(1);
-    expect(syllable.notes[0]).toEqual({ midi: 69, start: 0, end: 0.5 });
+    // The note starts where the vowel does, after the 80 ms attack, and ends on
+    // the last reading rather than on the syllable's edge.
+    expect(syllable.notes[0]!.midi).toBe(69);
+    expect(syllable.notes[0]!.start).toBe(0.08);
+    expect(syllable.notes[0]!.end).toBe(0.49);
     expect(syllable.confidence).toBe(1);
     expect(syllable.edited).toBe(false);
   });
 
-  test("a syllable sung across two pitches keeps one note, the one most readings sit on", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      syllables: [unit("la", 0, 0.8)],
-      frames: [...steady(0, 0.4, 57), ...steady(0.4, 0.8, 64)],
-    });
+  test("a syllable with no voiced pitch gets no notes and zero confidence", () => {
+    const syllable = only([unit("shh", 0, 0.4)], steady(0, 0.4, null));
 
-    const syllable = chart.phrases[0]!.syllables[0]!;
-    // One note per syllable: a slide is drawn from the pitch line, not written
-    // into the document as two notes.
-    expect(syllable.notes).toHaveLength(1);
-    expect(syllable.notes[0]!.midi).toBe(64);
-    expect(syllable.notes[0]!.start).toBe(0);
-    expect(syllable.notes[0]!.end).toBe(0.8);
-    // 40 of the 72 readings that count sit on 64.
-    expect(syllable.confidence).toBe(0.56);
-  });
-
-  test("a tie between two semitones goes to the one nearest the median", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      syllables: [unit("la", 0, 0.14)],
-      frames: [...steady(0, 0.07, 60), ...steady(0.07, 0.14, 62)],
-    });
-
-    // Seven readings on each, the median between them: the lower one wins, and
-    // the choice does not depend on frame order.
-    expect(chart.phrases[0]!.syllables[0]!.notes[0]!.midi).toBe(60);
+    expect(syllable.notes).toEqual([]);
+    expect(syllable.confidence).toBe(0);
   });
 
   test("the first 80 ms are ignored, where the consonant smears the pitch", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      // 200 Hz: 16 frames of attack at the wrong pitch, then 8 on the vowel.
-      syllables: [unit("la", 0, 0.3)],
-      frames: [...steady(0, 0.08, 71, 0.005), ...steady(0.08, 0.12, 64, 0.005), ...steady(0.12, 0.3, null, 0.005)],
-    });
+    const syllable = only(
+      [unit("la", 0, 0.3)],
+      // 16 frames of attack at the wrong pitch, then 8 on the vowel.
+      [...steady(0, 0.08, 71, 0.005), ...steady(0.08, 0.12, 64, 0.005), ...steady(0.12, 0.3, null, 0.005)],
+    );
 
-    expect(chart.phrases[0]!.syllables[0]!.notes[0]!.midi).toBe(64);
+    expect(syllable.notes[0]!.midi).toBe(64);
   });
 
   test("a syllable too short to have an attack keeps all its readings", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      syllables: [unit("la", 0, 0.1)],
-      frames: [...steady(0, 0.08, 71), ...steady(0.08, 0.1, 64)],
-    });
+    const syllable = only([unit("la", 0, 0.1)], [...steady(0, 0.08, 71), ...steady(0.08, 0.1, 64)]);
 
     // Under twice the attack there is nothing safe to throw away.
-    expect(chart.phrases[0]!.syllables[0]!.notes[0]!.midi).toBe(71);
-  });
-
-  test("a pitch tracker octave jump is folded onto the neighbours", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      syllables: [unit("a", 0, 0.3), unit("b", 0.3, 0.6), unit("c", 0.6, 0.9)],
-      frames: [...steady(0, 0.3, 60), ...steady(0.3, 0.6, 72), ...steady(0.6, 0.9, 59)],
-    });
-
-    const syllables = chart.phrases[0]!.syllables;
-    expect(syllables.map((s) => s.notes[0]!.midi)).toEqual([60, 60, 59]);
-    // The readings were an octave off the note, so the fold shows up as doubt.
-    expect(syllables[1]!.confidence).toBe(0);
-  });
-
-  test("a real leap is left alone", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      syllables: [unit("a", 0, 0.3), unit("b", 0.3, 0.6)],
-      frames: [...steady(0, 0.3, 60), ...steady(0.3, 0.6, 67)],
-    });
-
-    expect(chart.phrases[0]!.syllables.map((s) => s.notes[0]!.midi)).toEqual([60, 67]);
-  });
-
-  test("a syllable with no voiced pitch gets no notes and zero confidence", () => {
-    const chart = buildSongChart({
-      source,
-      language: "en",
-      provider,
-      syllables: [unit("shh", 0, 0.4)],
-      frames: steady(0, 0.4, null),
-    });
-
-    const syllable = chart.phrases[0]!.syllables[0]!;
-    expect(syllable.notes).toEqual([]);
-    expect(syllable.confidence).toBe(0);
+    expect(syllable.notes[0]!.midi).toBe(71);
   });
 
   test("a line change starts a new phrase, and the phrase carries its line", () => {
@@ -156,15 +93,109 @@ describe("buildSongChart", () => {
   });
 
   test("frames arriving out of order still produce the same chart", () => {
-    const frames = [...steady(0, 0.4, 65)].reverse();
+    const syllable = only([unit("la", 0, 0.4)], [...steady(0, 0.4, 65)].reverse());
+
+    expect(syllable.notes[0]!.midi).toBe(65);
+  });
+});
+
+describe("the note a syllable is sung on", () => {
+  test("a voice sitting on the edge between two semitones lands on the lower one", () => {
+    // Readings around 54.3: most of them round to 55, so counting rounded
+    // semitones would call this a 55. The cluster is one level, and its median
+    // says 54.
+    const syllable = only(
+      [unit("la", 0, 0.14)],
+      [...steady(0, 0.06, 53.9), ...steady(0.06, 0.12, 54.5), ...steady(0.12, 0.14, 55.4)],
+    );
+
+    expect(syllable.notes).toHaveLength(1);
+    expect(syllable.notes[0]!.midi).toBe(54);
+  });
+
+  test("a voice split between two pitches takes the cluster that holds more of it", () => {
+    // Alternating 54 and 56: the median is 55, a pitch nobody sang.
+    const frames: PitchFrame[] = [];
+    for (let index = 0; index < 14; index += 1) {
+      frames.push(...steady(index * 0.01, index * 0.01 + 0.01, index % 2 === 0 ? 54 : 56));
+    }
+    const syllable = only([unit("la", 0, 0.14)], frames);
+
+    expect(syllable.notes).toHaveLength(1);
+    expect(syllable.notes[0]!.midi).toBe(54);
+  });
+
+  test("a tracker octave flip inside one syllable is folded onto the syllable", () => {
+    // 100 ms an octave low, then 200 ms where the voice is.
+    const syllable = only([unit("la", 0, 0.4)], [...steady(0, 0.18, 54), ...steady(0.18, 0.38, 66)]);
+
+    expect(syllable.notes).toHaveLength(1);
+    expect(syllable.notes[0]!.midi).toBe(66);
+  });
+});
+
+describe("several notes in one syllable", () => {
+  test("two held levels become two notes, one after the other, without overlap", () => {
+    // 90 ms of 57 after the attack, then 170 ms of 59: both last longer than a
+    // note may be, and they are two semitones apart.
+    const syllable = only([unit("la", 0, 0.34)], [...steady(0, 0.17, 57), ...steady(0.17, 0.34, 59)]);
+    const [first, second] = syllable.notes;
+
+    expect(syllable.notes).toHaveLength(2);
+    expect([first!.midi, second!.midi]).toEqual([57, 59]);
+    expect(first!.start).toBe(0.08);
+    expect(first!.end).toBe(0.16);
+    expect(second!.start).toBe(0.17);
+    expect(second!.end).toBe(0.33);
+    expect(first!.end).toBeLessThan(second!.start);
+    // Every reading sits on one of the two notes.
+    expect(syllable.confidence).toBe(1);
+  });
+
+  test("a slide that never settles stays one note", () => {
+    const syllable = only([unit("la", 0, 0.4)], glide(0, 0.4, 54, 58));
+
+    expect(syllable.notes).toHaveLength(1);
+  });
+
+  test("a vibrato stays one note", () => {
+    const frames: PitchFrame[] = [];
+    for (let index = 0; index < 40; index += 1) {
+      const t = index * 0.01;
+      frames.push({ time: Math.round(t * 1000) / 1000, hz: hz(57 + 0.4 * Math.sin(2 * Math.PI * 5 * t)) });
+    }
+    const syllable = only([unit("la", 0, 0.4)], frames);
+
+    expect(syllable.notes).toHaveLength(1);
+    expect(syllable.notes[0]!.midi).toBe(57);
+  });
+});
+
+describe("the phrase's octave rule", () => {
+  test("a note an octave above the phrase's median is folded into the phrase", () => {
     const chart = buildSongChart({
       source,
       language: "en",
       provider,
-      syllables: [unit("la", 0, 0.4)],
-      frames,
+      syllables: [unit("a", 0, 0.3), unit("b", 0.3, 0.6), unit("c", 0.6, 0.9)],
+      frames: [...steady(0, 0.3, 60), ...steady(0.3, 0.6, 60), ...steady(0.6, 0.9, 72)],
     });
 
-    expect(chart.phrases[0]!.syllables[0]!.notes[0]!.midi).toBe(65);
+    expect(chart.phrases[0]!.syllables.map((s) => s.notes[0]!.midi)).toEqual([60, 60, 60]);
+    // The readings were an octave off the note the phrase sings, and confidence
+    // is what the syllable itself heard, so the fold does not rewrite it.
+    expect(chart.phrases[0]!.syllables[2]!.confidence).toBe(1);
+  });
+
+  test("a real leap is left alone", () => {
+    const chart = buildSongChart({
+      source,
+      language: "en",
+      provider,
+      syllables: [unit("a", 0, 0.3), unit("b", 0.3, 0.6)],
+      frames: [...steady(0, 0.3, 60), ...steady(0.3, 0.6, 67)],
+    });
+
+    expect(chart.phrases[0]!.syllables.map((s) => s.notes[0]!.midi)).toEqual([60, 67]);
   });
 });

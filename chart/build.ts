@@ -1,10 +1,12 @@
 /**
- * The chart's notes: one per syllable, from the measured pitch line.
+ * The chart's notes, from the measured pitch line.
  *
- * A syllable is sung on one note. The note is the semitone most of the
- * syllable's voiced readings sit on, so a slide, a vibrato or a single stray
- * frame cannot invent a second note; what the syllable does with the note is the
- * drawing's job, not the document's.
+ * A syllable is sung on one note, or on several when the voice settles on a new
+ * level and stays there. A note's pitch is the median of the densest one-semitone
+ * cluster of its readings: the window may sit anywhere, not on semitone edges, so
+ * a voice that sits on the edge between two semitones (54.3) still lands on one
+ * note, and a voice split between two pitches takes the cluster that holds more
+ * of it rather than the meaningless midpoint.
  *
  * The first 80 ms are ignored: the consonant that starts a syllable smears the
  * pitch, and a tracker that reports it puts the reading a semitone or two off.
@@ -24,10 +26,16 @@ import type {
 
 /** How much of a syllable's start is ignored, where the consonant is. */
 const ATTACK_SECONDS = 0.08;
-/** A note both neighbours sit this far away from, on the same side, is a slip. */
-const OCTAVE = 12;
-/** How far from a whole octave a neighbour may sit and still count. */
-const OCTAVE_SLACK = 1;
+/** Readings within this many semitones of a note are on it. */
+const ON_NOTE_SEMITONES = 0.5;
+/** A new level has to hold this long before it becomes a note of its own. */
+const HOLD_SECONDS = 0.08;
+/** ...and has to sit this far from the note being sung. */
+const MOVE_SEMITONES = 1;
+/** Octave folding: bring a reading within this many semitones of its centre. */
+const FOLD_WITHIN = 6;
+/** A note this far from its phrase's median may be an octave slip. */
+const FOLD_BEYOND = 9;
 
 export interface BuildChartInput {
   source: ChartSource;
@@ -39,97 +47,187 @@ export interface BuildChartInput {
   frames: readonly PitchFrame[];
 }
 
-/** The semitone most of the readings sit on; a tie goes to the nearest median. */
-function noteOf(readings: readonly number[]): number | null {
-  if (readings.length === 0) return null;
-  const counts = new Map<number, number>();
-  for (const midi of readings) {
-    const semitone = Math.round(midi);
-    counts.set(semitone, (counts.get(semitone) ?? 0) + 1);
-  }
-  const center = median(readings);
-  const candidates = [...counts].map(([midi, count]) => ({ midi, count, distance: Math.abs(midi - center) }));
-  candidates.sort((a, b) => b.count - a.count || a.distance - b.distance || a.midi - b.midi);
-  return candidates[0]!.midi;
+/** One voiced frame, in song time. */
+interface Reading {
+  time: number;
+  midi: number;
 }
 
-/** Share of the readings that sit on `midi`, to two decimals. */
-function agreement(readings: readonly number[], midi: number): number {
+/** The densest cluster of readings: its median, and the note that median names. */
+interface Cluster {
+  median: number;
+  note: number;
+}
+
+/** Move `midi` by whole octaves to within `FOLD_WITHIN` of `center`. */
+function foldTo(midi: number, center: number): number {
+  let value = midi;
+  while (value - center > FOLD_WITHIN) value -= 12;
+  while (center - value > FOLD_WITHIN) value += 12;
+  return value;
+}
+
+/**
+ * The densest one-semitone window over `readings`, and the median inside it.
+ *
+ * Every window worth trying starts on a reading or one semitone below it, so a
+ * window that holds the most readings is always among those. A tie goes to the
+ * window nearest the readings' own median.
+ */
+function clusterOf(readings: readonly number[], center: number): Cluster | null {
+  if (readings.length === 0) return null;
+  const folded = readings.map((midi) => foldTo(midi, center)).sort((a, b) => a - b);
+  const middle = median(folded);
+  let start = folded[0]!;
+  let count = -1;
+  let distance = 0;
+  for (const value of folded) {
+    for (const left of [value, value - 1]) {
+      let inside = 0;
+      for (const other of folded) if (other >= left && other <= left + 1) inside += 1;
+      const away = Math.abs(left + 0.5 - middle);
+      if (inside > count || (inside === count && away < distance)) {
+        start = left;
+        count = inside;
+        distance = away;
+      }
+    }
+  }
+  const kept = folded.filter((midi) => midi >= start && midi <= start + 1);
+  const level = median(kept);
+  return { median: level, note: Math.round(level) };
+}
+
+/**
+ * Where the readings from `index` stop holding one level.
+ *
+ * The level is the run's own median, so a vibrato stays on it while a slide
+ * walks off it. Returns null when the run is shorter than a note may be, which
+ * is how a slide and a vibrato fail to become notes of their own.
+ */
+function plateauEnd(readings: readonly Reading[], index: number): number | null {
+  let end = index;
+  while (end + 1 < readings.length) {
+    const run = readings.slice(index, end + 2).map((reading) => reading.midi);
+    if (Math.abs(run[run.length - 1]! - median(run)) > ON_NOTE_SEMITONES) break;
+    end += 1;
+  }
+  if (readings[end]!.time - readings[index]!.time < HOLD_SECONDS) return null;
+  // A glide slow enough to look level for a moment still drifts, so the level
+  // has to hold from the run's first third to its last.
+  const third = Math.max(1, Math.floor((end - index + 1) / 3));
+  const head = median(readings.slice(index, index + third).map((reading) => reading.midi));
+  const tail = median(readings.slice(end - third + 1, end + 1).map((reading) => reading.midi));
+  return Math.abs(tail - head) <= ON_NOTE_SEMITONES ? end : null;
+}
+
+/**
+ * Where one note gives way to the next inside a syllable.
+ *
+ * A new note starts only when the voice has left the note being sung by a full
+ * semitone and then holds a level for 80 ms, and the note being sung has itself
+ * lasted 80 ms. A slide never leaves the level it is passing through, and a
+ * vibrato never holds one, so both stay a single note.
+ */
+function cutsOf(readings: readonly Reading[], center: number): number[] {
+  const cuts: number[] = [];
+  let start = 0;
+  for (let index = 1; index < readings.length; index += 1) {
+    // The stretch from `start` is one level by construction, so its median is
+    // the median of the cluster it holds.
+    const sung = foldTo(median(readings.slice(start, index).map((reading) => reading.midi)), center);
+    const moved = Math.abs(foldTo(readings[index]!.midi, center) - sung) >= MOVE_SEMITONES;
+    if (!moved) continue;
+    if (readings[index]!.time - readings[start]!.time < HOLD_SECONDS) continue;
+    if (plateauEnd(readings, index) === null) continue;
+    cuts.push(index);
+    start = index;
+  }
+  return cuts;
+}
+
+/** The notes one syllable is sung on, in order and without overlap. */
+function notesOf(readings: readonly Reading[], center: number): ChartNote[] {
+  if (readings.length === 0) return [];
+  const cuts = [0, ...cutsOf(readings, center), readings.length];
+  const notes: ChartNote[] = [];
+  for (let index = 1; index < cuts.length; index += 1) {
+    const stretch = readings.slice(cuts[index - 1]!, cuts[index]!);
+    const cluster = clusterOf(stretch.map((reading) => reading.midi), center);
+    if (cluster === null) continue;
+    const previous = notes[notes.length - 1];
+    // Two stretches folded onto the same level are one note, not two.
+    if (previous !== undefined && previous.midi === cluster.note) {
+      previous.end = stretch[stretch.length - 1]!.time;
+    } else {
+      notes.push({ midi: cluster.note, start: stretch[0]!.time, end: stretch[stretch.length - 1]!.time });
+    }
+  }
+  return notes;
+}
+
+/** Share of the readings that sit on one of the syllable's notes, to two decimals. */
+function agreement(readings: readonly Reading[], notes: readonly ChartNote[], center: number): number {
+  if (readings.length === 0 || notes.length === 0) return 0;
   let hits = 0;
   for (const reading of readings) {
-    if (Math.round(reading) === midi) hits += 1;
+    const midi = foldTo(reading.midi, center);
+    if (notes.some((note) => Math.abs(midi - note.midi) <= ON_NOTE_SEMITONES)) hits += 1;
   }
   return Math.round((hits / readings.length) * 100) / 100;
 }
 
-/** The first note before or after `from`. */
-function neighbourNote(notes: readonly (number | null)[], from: number, direction: 1 | -1): number | null {
-  for (let j = from + direction; j >= 0 && j < notes.length; j += direction) {
-    const note = notes[j];
-    if (note !== null && note !== undefined) return note;
+/**
+ * Move the phrase's octave slips back into its register.
+ *
+ * A note within 9 semitones of the phrase's median is left exactly as heard: 9
+ * is the first interval past a sixth, and everything up to a sixth is a real
+ * thing to sing, so a smaller gap is a melody rather than a tracker slip. Past
+ * that the note moves by whole octaves until it sits within 6 of the median,
+ * which is the register the phrase is sung in.
+ */
+function foldPhrase(notes: ChartNote[]): void {
+  if (notes.length === 0) return;
+  const middle = median(notes.map((note) => note.midi));
+  for (const note of notes) {
+    if (Math.abs(note.midi - middle) > FOLD_BEYOND) note.midi = foldTo(note.midi, middle);
   }
-  return null;
 }
 
 /** Turn aligned syllables plus a pitch track into a SongChart v1. */
 export function buildSongChart(input: BuildChartInput): SongChart {
   const frames = [...input.frames].sort((a, b) => a.time - b.time);
-
-  const readings: number[][] = [];
-  const notes: Array<number | null> = [];
+  const phrases: ChartPhrase[] = [];
+  let phraseLine: number | null = null;
   // The syllables arrive in song order, so one forward sweep over the frames is
   // enough; a syllable that is out of order would see no readings, not stale ones.
   let cursor = 0;
   for (const unit of input.syllables) {
     while (cursor < frames.length && frames[cursor]!.time < unit.start) cursor += 1;
     const attack = unit.end - unit.start >= 2 * ATTACK_SECONDS ? unit.start + ATTACK_SECONDS : unit.start;
-    const heard: number[] = [];
+    const readings: Reading[] = [];
     for (let index = cursor; index < frames.length; index += 1) {
       const frame = frames[index]!;
       if (frame.time >= unit.end) break;
       if (frame.time < attack) continue;
       const midi = hzToMidi(frame.hz);
-      if (midi !== null) heard.push(midi);
+      if (midi !== null) readings.push({ time: frame.time, midi });
     }
-    readings.push(heard);
-    notes.push(noteOf(heard));
-  }
 
-  // A syllable both neighbours put an octave away, on the same side, is the
-  // tracker dropping or doubling an octave, not a jump. Folding it leaves the
-  // readings an octave off the note, so the confidence falls with it.
-  for (let index = 0; index < notes.length; index += 1) {
-    const note = notes[index];
-    if (note === null || note === undefined) continue;
-    const previous = neighbourNote(notes, index, -1);
-    const next = neighbourNote(notes, index, 1);
-    if (previous === null || next === null) continue;
-    const direction = Math.sign(previous - note);
-    if (direction === 0 || Math.sign(next - note) !== direction) continue;
-    if (Math.abs(Math.abs(previous - note) - OCTAVE) > OCTAVE_SLACK) continue;
-    if (Math.abs(Math.abs(next - note) - OCTAVE) > OCTAVE_SLACK) continue;
-    notes[index] = note + direction * OCTAVE;
-  }
-
-  const phrases: ChartPhrase[] = [];
-  let phraseLine: number | null = null;
-  for (const [index, unit] of input.syllables.entries()) {
-    const note = notes[index] ?? null;
-    const heard = readings[index]!;
-    const chartNotes: ChartNote[] = note === null ? [] : [{ midi: note, start: unit.start, end: unit.end }];
-
+    const center = readings.length === 0 ? 0 : median(readings.map((reading) => reading.midi));
+    const notes = notesOf(readings, center);
     const syllable: ChartSyllable = {
       text: unit.text,
       start: unit.start,
       end: unit.end,
-      notes: chartNotes,
-      confidence: note === null ? 0 : agreement(heard, note),
+      notes,
+      confidence: agreement(readings, notes, center),
       kind: "sung",
       edited: false,
     };
 
     const current = phrases[phrases.length - 1];
-    if (current && phraseLine === unit.line) {
+    if (current !== undefined && phraseLine === unit.line) {
       current.syllables.push(syllable);
       current.end = syllable.end;
     } else {
@@ -137,6 +235,10 @@ export function buildSongChart(input: BuildChartInput): SongChart {
       phraseLine = unit.line;
     }
   }
+
+  // Confidence stays as the syllable heard it: a note moved by an octave is the
+  // same note to the voice that sang it.
+  for (const phrase of phrases) foldPhrase(phrase.syllables.flatMap((syllable) => syllable.notes));
 
   return {
     version: 1,
