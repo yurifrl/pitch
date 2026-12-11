@@ -7,13 +7,17 @@ export function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** First string-valued field among `names`, else null. */
+/**
+ * First string-valued field among `names`, else null.
+ *
+ * Numbers are not coerced: a numeric `text` is a response of another shape, and
+ * turning it into "42" would hand a syllable a word nobody sang.
+ */
 export function stringField(object: Record<string, unknown> | null, names: readonly string[]): string | null {
   if (!object) return null;
   for (const name of names) {
     const value = object[name];
     if (typeof value === "string" && value.length > 0) return value;
-    if (typeof value === "number" && Number.isFinite(value)) return String(value);
   }
   return null;
 }

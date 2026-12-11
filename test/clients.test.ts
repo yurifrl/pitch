@@ -29,6 +29,16 @@ describe("readElevenLabsResponse", () => {
   test("refuses a body that is not JSON", () => {
     expect(() => readElevenLabsResponse("<html>nope</html>")).toThrow(/not JSON/);
   });
+
+  test("a row whose text is a number is refused, not turned into a word", () => {
+    // A number is not a word anybody sang; reading it as "42" would put a
+    // syllable in the chart that the lyrics never had.
+    const body = JSON.stringify({
+      characters: [{ text: 42, start: 1.0, end: 1.1 }],
+      words: [],
+    });
+    expect(() => readElevenLabsResponse(body)).toThrow(/no text, start or end/);
+  });
 });
 
 describe("elevenLabsTimer", () => {
