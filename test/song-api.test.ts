@@ -1,0 +1,253 @@
+import { describe, expect, test } from "bun:test";
+import type { Hono } from "hono";
+import { SECRET_HEADER } from "../pitch/client";
+import { KEY_HEADER, createApp, parseRange } from "../server/api/app";
+import { STORE_FILES, type JobDeps } from "../server/api/jobs";
+import { KEY, SONG_URL, chartOf, harness, type Harness } from "./song-fakes";
+
+const SECRET = "service-secret";
+
+function jobId(body: unknown): string {
+  if (typeof body === "object" && body !== null && "id" in body && typeof body.id === "string") return body.id;
+  throw new Error(`the create answer carried no id: ${JSON.stringify(body)}`);
+}
+
+/** The `error.code` a refusal answers with, checked rather than assumed. */
+function errorCode(body: unknown): string {
+  if (typeof body === "object" && body !== null && "error" in body) {
+    const error = body.error;
+    if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") return error.code;
+  }
+  throw new Error(`the answer carried no error code: ${JSON.stringify(body)}`);
+}
+
+interface AppUnderTest {
+  readonly app: Hono;
+  readonly fake: Harness;
+  /** An authorised request to the app, without leaving the process. */
+  send(path: string, init?: RequestInit): Promise<Response>;
+  /** The same, carrying the caller's key, as the phone does on a create. */
+  create(body: unknown): Promise<Response>;
+}
+
+async function appUnderTest(overrides: Partial<JobDeps> = {}): Promise<AppUnderTest> {
+  const fake = await harness(overrides);
+  const app = createApp({
+    jobs: fake.jobs,
+    store: fake.store,
+    secret: SECRET,
+    maxUploadBytes: fake.deps.limits.maxUploadBytes,
+    // The sink the pipeline writes to as well: a leak in either shows up below.
+    log: fake.deps.log,
+  });
+  return {
+    app,
+    fake,
+    send: async (path, init = {}) =>
+      app.request(path, { ...init, headers: { [SECRET_HEADER]: SECRET, ...init.headers } }),
+    create: async (body) =>
+      app.request("/songs", {
+        method: "POST",
+        headers: {
+          [SECRET_HEADER]: SECRET,
+          [KEY_HEADER]: KEY,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+  };
+}
+
+/** The song, created through the app the way the phone creates it. */
+async function queued(under: AppUnderTest): Promise<string> {
+  const response = await under.create({ youtubeUrl: SONG_URL, lyrics: "la\nla", title: "La" });
+  expect(response.status).toBe(202);
+  const id = jobId(await response.json());
+  await under.fake.jobs.idle();
+  return id;
+}
+
+describe("the gate", () => {
+  test("refuses every request that does not carry the service secret", async () => {
+    const { app } = await appUnderTest();
+
+    const listed = await app.request("/songs/whatever");
+    expect(listed.status).toBe(401);
+    expect(await listed.json()).toEqual({
+      error: { code: "unauthorized", message: "the request did not carry the service secret" },
+    });
+
+    const wrong = await app.request("/songs/whatever", { headers: { [SECRET_HEADER]: "not-it" } });
+    expect(wrong.status).toBe(401);
+  });
+
+  test("answers the probe without a secret, so the kubelet can read it", async () => {
+    const { app } = await appUnderTest();
+    const response = await app.request("/health");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok" });
+  });
+});
+
+describe("a song through the app", () => {
+  test("creates, finishes, and serves the chart the pipeline built", async () => {
+    const under = await appUnderTest();
+    const id = await queued(under);
+
+    const view = await under.send(`/songs/${id}`);
+    expect(view.status).toBe(200);
+    expect(await view.json()).toEqual({
+      id,
+      status: "done",
+      progress: 1,
+      title: "La",
+      duration: 2,
+      files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` },
+    });
+
+    const served = await under.send(`/songs/${id}/chart`);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toContain("application/json");
+
+    // What came over the wire is byte for byte what the pipeline wrote, and the
+    // chart on disk is the fixture's notes: 440 Hz then 523 Hz.
+    const chart = chartOf(under.fake.store, id);
+    expect(JSON.parse(await served.text())).toEqual(chart);
+    expect(chart.phrases.map((phrase) => phrase.syllables.map((cell) => cell.notes.map((note) => note.midi)))).toEqual([
+      [[69]],
+      [[72]],
+    ]);
+  });
+
+  test("serves the video whole and in ranges", async () => {
+    const under = await appUnderTest();
+    const id = await queued(under);
+    under.fake.store.files.set(`${id}/${STORE_FILES.video}`, new TextEncoder().encode("0123456789"));
+
+    const whole = await under.send(`/songs/${id}/video`);
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("content-type")).toBe("video/mp4");
+    expect(await whole.text()).toBe("0123456789");
+
+    const slice = await under.send(`/songs/${id}/video`, { headers: { range: "bytes=2-4" } });
+    expect(slice.status).toBe(206);
+    expect(slice.headers.get("content-range")).toBe("bytes 2-4/10");
+    expect(slice.headers.get("content-length")).toBe("3");
+    expect(await slice.text()).toBe("234");
+  });
+
+  test("deletes a song, and answers 404 once it is gone", async () => {
+    const under = await appUnderTest();
+    const id = await queued(under);
+
+    const removed = await under.send(`/songs/${id}`, { method: "DELETE" });
+    expect(removed.status).toBe(204);
+    expect(under.fake.store.files.size).toBe(0);
+
+    const again = await under.send(`/songs/${id}`);
+    expect(again.status).toBe(404);
+    expect((await under.send(`/songs/${id}`, { method: "DELETE" })).status).toBe(404);
+  });
+
+  test("stops a song that is still running", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const under = await appUnderTest({
+      fetchSong: async () => {
+        await gate;
+        return { audioPath: "audio.m4a", title: "Held", duration: 2 };
+      },
+    });
+
+    const created = await under.create({ youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    const id = jobId(await created.json());
+    const removed = await under.send(`/songs/${id}`, { method: "DELETE" });
+    expect(removed.status).toBe(204);
+
+    release();
+    await under.fake.jobs.idle();
+    expect(under.fake.jobs.get(id)).toBeNull();
+  });
+
+  test("the caller's key never reaches the log", async () => {
+    const under = await appUnderTest();
+    await queued(under);
+    await under.send("/songs/nope");
+    expect(under.fake.keys).toEqual([KEY]);
+    expect(under.fake.logs.join("\n")).not.toContain(KEY);
+  });
+});
+
+describe("a request the app can refuse", () => {
+  test("refuses a link that is not a YouTube watch link", async () => {
+    const under = await appUnderTest();
+    const response = await under.create({ youtubeUrl: "https://evil.example/watch?v=dQw4w9WgXcQ", lyrics: "la" });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: { code: "youtube_unavailable", message: "that is not a YouTube watch link" },
+    });
+    expect(under.fake.store.files.size).toBe(0);
+  });
+
+  test("refuses lyrics too long to be a song's", async () => {
+    const under = await appUnderTest();
+    const response = await under.create({ youtubeUrl: SONG_URL, lyrics: "la ".repeat(20_000) });
+    expect(response.status).toBe(413);
+    expect(errorCode(await response.json())).toBe("bad_request");
+  });
+
+  test("refuses an upload larger than the limit before reading it", async () => {
+    const under = await appUnderTest();
+    const form = new FormData();
+    form.set("lyrics", "la");
+    form.set("file", new File([new Uint8Array(64)], "song.mp3", { type: "audio/mpeg" }));
+    const response = await under.app.request("/songs", {
+      method: "POST",
+      headers: {
+        [SECRET_HEADER]: SECRET,
+        [KEY_HEADER]: KEY,
+        "content-length": String(under.fake.deps.limits.maxUploadBytes + 2_000_000),
+      },
+      body: form,
+    });
+    expect(response.status).toBe(413);
+    expect(under.fake.store.files.size).toBe(0);
+  });
+
+  test("refuses a create with no key, and a body that is not JSON", async () => {
+    const under = await appUnderTest();
+    const noKey = await under.app.request("/songs", {
+      method: "POST",
+      headers: { [SECRET_HEADER]: SECRET, "content-type": "application/json" },
+      body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la" }),
+    });
+    expect(noKey.status).toBe(400);
+    expect(errorCode(await noKey.json())).toBe("elevenlabs_key_refused");
+
+    const notJson = await under.app.request("/songs", {
+      method: "POST",
+      headers: { [SECRET_HEADER]: SECRET, [KEY_HEADER]: KEY, "content-type": "application/json" },
+      body: "not json at all",
+    });
+    expect(notJson.status).toBe(400);
+  });
+});
+
+describe("parseRange", () => {
+  test("resolves the shapes a player sends", () => {
+    expect(parseRange("bytes=0-", 10)).toEqual({ start: 0, end: 9 });
+    expect(parseRange("bytes=2-4", 10)).toEqual({ start: 2, end: 4 });
+    expect(parseRange("bytes=8-99", 10)).toEqual({ start: 8, end: 9 });
+    expect(parseRange("bytes=-3", 10)).toEqual({ start: 7, end: 9 });
+  });
+
+  test("refuses what cannot be answered", () => {
+    expect(parseRange("bytes=10-12", 10)).toBeNull();
+    expect(parseRange("bytes=4-2", 10)).toBeNull();
+    expect(parseRange("bytes=-0", 10)).toBeNull();
+    expect(parseRange("items=0-1", 10)).toBeNull();
+    expect(parseRange("bytes=0-1", 0)).toBeNull();
+  });
+});
