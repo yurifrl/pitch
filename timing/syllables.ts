@@ -297,24 +297,3 @@ function letterTimesOf(
   if (timed.length !== shape.letters.length) return null;
   return timed.map((character) => ({ start: character.start, end: character.end }));
 }
-
-/**
- * Hand each character to the word it belongs to.
- *
- * Both lists are in song order, so one forward sweep is enough; a character that
- * starts before a word's end belongs to it even if its midpoint is early, which
- * is what keeps the first letter of a word from being stolen by the previous one.
- */
-export function charactersByWord(
-  words: ReadonlyArray<{ start: number; end: number }>,
-  characters: readonly TimedCharacter[],
-): TimedCharacter[][] {
-  const buckets: TimedCharacter[][] = words.map(() => []);
-  if (words.length === 0) return buckets;
-  let wordIndex = 0;
-  for (const character of characters) {
-    while (wordIndex < words.length - 1 && character.start >= words[wordIndex]!.end) wordIndex += 1;
-    buckets[wordIndex]!.push(character);
-  }
-  return buckets;
-}
