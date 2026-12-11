@@ -1,0 +1,444 @@
+/**
+ * The pipeline, and the one-at-a-time queue in front of it.
+ *
+ * Everything here is a function of injected ports: the song fetcher, the timing
+ * service, the pitch service, the files on disk and the clock. Nothing in this
+ * file starts a process or opens a socket, so the whole pipeline runs in a test
+ * against fakes, and the wiring that does reach the world lives in `media.ts`
+ * and `main.ts`.
+ *
+ * The caller's ElevenLabs key never reaches a job record: it is held in the
+ * queue entry, used to build the timer for the timing step, and dropped when the
+ * run returns.
+ */
+
+import { buildSongChart } from "../../chart/build";
+import type { SongChart } from "../../chart/types";
+import { PitchError, framesOf, type PitchClient } from "../../pitch/client";
+import { TimingError } from "../../timing/errors";
+import { timeLyrics } from "../../timing/lyrics";
+import { flattenPhrases, type FetchLike, type LyricTimer } from "../../timing/types";
+
+export type JobStatus = "queued" | "fetching" | "timing" | "pitch" | "building" | "done" | "failed";
+
+/** The codes the phone shows. The set is closed: anything else is `internal`. */
+export type ErrorCode =
+  | "youtube_blocked"
+  | "youtube_unavailable"
+  | "too_long"
+  | "unsupported_media"
+  | "elevenlabs_key_refused"
+  | "elevenlabs_failed"
+  | "pitch_failed"
+  | "internal";
+
+/** A failure the pipeline already classified, raised by any port. */
+export class SongError extends Error {
+  readonly code: ErrorCode;
+
+  constructor(code: ErrorCode, message: string) {
+    super(message);
+    this.name = "SongError";
+    this.code = code;
+  }
+}
+
+/** The queue is full; the request is refused rather than kept waiting. */
+export class QueueFullError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "QueueFullError";
+  }
+}
+
+/** The files a job leaves behind, and the name each is served under. */
+export const STORE_FILES = { video: "video.mp4", chart: "chart.json", upload: "upload.bin" } as const;
+
+export type StoreFile = keyof typeof STORE_FILES;
+
+/** The files a finished job serves. */
+export type ResultName = "video" | "chart";
+
+/** An inclusive slice of a file, already known to be inside it. */
+export interface ByteRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Where a job's files live.
+ *
+ * One folder per job id. The fetcher writes `video.mp4` and the audio it cut
+ * there, the pipeline writes `chart.json`, and the app reads both back by name.
+ * Removing a job's files is one call, the same whether it failed, was cancelled
+ * or expired.
+ */
+export interface FileStore {
+  /** The folder one job works in. Created by the first write. */
+  dir(id: string): string;
+  put(id: string, file: StoreFile, body: string | Uint8Array | Blob): Promise<void>;
+  /** The file's size, or null when there is no such file. */
+  stat(id: string, name: ResultName): Promise<{ size: number } | null>;
+  read(id: string, name: ResultName, range?: ByteRange): Promise<Uint8Array>;
+  remove(id: string): Promise<void>;
+}
+
+/** What the song fetcher needs and returns. It owns whatever `dir` holds. */
+export interface FetchSongInput {
+  /** The validated watch link, when the song comes from YouTube. */
+  readonly youtubeUrl?: string;
+  /** The job's own folder: `upload.bin` sits there for an uploaded song. */
+  readonly dir: string;
+  /** Aborted when the job is cancelled, so the download dies with it. */
+  readonly signal: AbortSignal;
+}
+
+export interface FetchedSong {
+  /** Audio the timing and pitch services read. */
+  readonly audioPath: string;
+  readonly title: string;
+  /** Seconds. */
+  readonly duration: number;
+}
+
+export type SongFetcher = (input: FetchSongInput) => Promise<FetchedSong>;
+
+export interface Limits {
+  /** Longest song the service accepts, in seconds. */
+  readonly maxSeconds: number;
+  /** Largest upload accepted, in bytes. */
+  readonly maxUploadBytes: number;
+  /** How many jobs may wait behind the running one before the answer is 429. */
+  readonly maxQueued: number;
+  /** How long a finished job's files live, in milliseconds. */
+  readonly ttlMs: number;
+}
+
+export interface JobDeps {
+  readonly fetchSong: SongFetcher;
+  /** The timing service, built per job so the caller's key never outlives it. */
+  readonly timerFor: (elevenLabsKey: string) => LyricTimer;
+  readonly pitch: PitchClient;
+  readonly store: FileStore;
+  /** Milliseconds since the epoch. */
+  readonly now: () => number;
+  /** One line per step. Never given the key, and never given the audio. */
+  readonly log: (line: string) => void;
+  /** The fetch the timing client posts with; a test passes a stub. */
+  readonly http: FetchLike;
+  readonly limits: Limits;
+}
+
+/** One song to process, as the request described it. */
+export interface NewSong {
+  /** Absent for an upload, which is already in the job's folder. */
+  readonly youtubeUrl?: string;
+  readonly lyrics: string;
+  readonly language?: string;
+  /** The caller's own name for the song; the fetcher's title is the fallback. */
+  readonly title?: string;
+}
+
+/** What `GET /songs/:id` answers. */
+export interface JobView {
+  readonly id: string;
+  readonly status: JobStatus;
+  /** 0..1: one step of the five between queued and done; done is 1. */
+  readonly progress: number;
+  readonly title: string | null;
+  readonly duration: number | null;
+  readonly error?: { readonly code: ErrorCode; readonly message: string };
+  readonly files?: { readonly video: string; readonly chart: string };
+}
+
+export interface Jobs {
+  /** Queues a song. Throws `QueueFullError` when the queue is already full. */
+  create(id: string, song: NewSong, elevenLabsKey: string): void;
+  get(id: string): JobView | null;
+  stat(id: string, name: ResultName): Promise<{ size: number } | null>;
+  read(id: string, name: ResultName, range?: ByteRange): Promise<Uint8Array | null>;
+  /** Cancels a queued or running job, or deletes a finished one. */
+  remove(id: string): boolean;
+  /** Resolves once nothing is queued or running. */
+  idle(): Promise<void>;
+  /** Deletes every job past its ttl, files included. */
+  prune(): Promise<void>;
+}
+
+/** The steps in order, which is also the progress scale. */
+const STEPS: readonly JobStatus[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
+
+/** Raised after a cancel arrived, to unwind the step that was running. */
+class Cancelled extends Error {}
+
+interface Job {
+  readonly id: string;
+  status: JobStatus;
+  /** The furthest step reached, so a failure keeps its own progress. */
+  reached: JobStatus;
+  title: string | null;
+  duration: number | null;
+  error: { code: ErrorCode; message: string } | null;
+  readonly createdAt: number;
+  readonly cancel: AbortController;
+  cancelled: boolean;
+}
+
+/** A queued song plus the key it will use; both live only while it runs. */
+interface Work {
+  readonly job: Job;
+  readonly song: NewSong;
+  readonly key: string;
+}
+
+export function createJobs(deps: JobDeps): Jobs {
+  const jobs = new Map<string, Job>();
+  const pending: Work[] = [];
+  const waiters: Array<() => void> = [];
+  let running: Work | null = null;
+
+  function progressOf(job: Job): number {
+    const at = STEPS.indexOf(job.reached);
+    return at <= 0 ? 0 : at / (STEPS.length - 1);
+  }
+
+  function view(job: Job): JobView {
+    const files = job.status === "done" ? { video: `/songs/${job.id}/video`, chart: `/songs/${job.id}/chart` } : undefined;
+    return {
+      id: job.id,
+      status: job.status,
+      progress: progressOf(job),
+      title: job.title,
+      duration: job.duration,
+      ...(job.error === null ? {} : { error: job.error }),
+      ...(files === undefined ? {} : { files }),
+    };
+  }
+
+  function expired(job: Job): boolean {
+    return deps.now() - job.createdAt >= deps.limits.ttlMs;
+  }
+
+  /** Only a job that has stopped can expire; a queued one still has work. */
+  function finished(job: Job): boolean {
+    return job.status === "done" || job.status === "failed";
+  }
+
+  /** Forget a job and its files; never called for the one that is running. */
+  function drop(job: Job): void {
+    jobs.delete(job.id);
+    void deps.store.remove(job.id).catch(() => {});
+  }
+
+  function settle(): void {
+    if (running !== null || pending.length > 0) return;
+    for (const wake of waiters.splice(0)) wake();
+  }
+
+  function pump(): void {
+    if (running !== null) return;
+    const work = pending.shift();
+    if (work === undefined) {
+      settle();
+      return;
+    }
+    running = work;
+    void run(work).finally(() => {
+      running = null;
+      pump();
+    });
+  }
+
+  async function run(work: Work): Promise<void> {
+    const { job, song, key } = work;
+
+    function step(status: JobStatus): void {
+      job.status = status;
+      job.reached = status;
+    }
+
+    function checkCancelled(): void {
+      if (job.cancelled) throw new Cancelled();
+    }
+
+    try {
+      step("fetching");
+      deps.log(`job ${job.id}: fetching ${song.youtubeUrl === undefined ? "the upload" : "the link"}`);
+      const fetched = await deps.fetchSong({
+        ...(song.youtubeUrl === undefined ? {} : { youtubeUrl: song.youtubeUrl }),
+        dir: deps.store.dir(job.id),
+        signal: job.cancel.signal,
+      });
+      checkCancelled();
+      if (fetched.duration > deps.limits.maxSeconds) {
+        throw new SongError(
+          "too_long",
+          `the song is ${Math.round(fetched.duration)}s long; the limit is ${deps.limits.maxSeconds}s`,
+        );
+      }
+      job.title = song.title ?? fetched.title;
+      job.duration = fetched.duration;
+
+      step("timing");
+      deps.log(`job ${job.id}: timing the lyrics`);
+      const timer = deps.timerFor(key);
+      const result = await timer.time({
+        audio: { path: fetched.audioPath },
+        lyrics: song.lyrics,
+        ...(song.language === undefined ? {} : { language: song.language }),
+        durationSeconds: fetched.duration,
+        fetch: deps.http,
+        log: deps.log,
+      });
+      checkCancelled();
+      const timed = timeLyrics(result, song.lyrics, {
+        ...(song.language === undefined ? {} : { language: song.language }),
+        durationSeconds: fetched.duration,
+      });
+      const syllables = flattenPhrases(timed);
+      if (syllables.length === 0) {
+        throw new SongError("internal", "the lyrics have no word the aligner could place");
+      }
+
+      step("pitch");
+      deps.log(`job ${job.id}: measuring the pitch line of ${syllables.length} syllables`);
+      const answer = await deps.pitch.pitch({ path: fetched.audioPath });
+      checkCancelled();
+
+      step("building");
+      const chart: SongChart = buildSongChart({
+        source: { id: job.id, title: job.title ?? "song", duration: fetched.duration },
+        language: timed.language ?? song.language ?? "und",
+        provider: {
+          name: timer.name,
+          detail: `${answer.model} on ${answer.device}`,
+          builtAt: new Date(deps.now()).toISOString(),
+        },
+        syllables,
+        frames: framesOf(answer),
+      });
+      await deps.store.put(job.id, "chart", `${JSON.stringify(chart, null, 2)}\n`);
+      checkCancelled();
+
+      step("done");
+      deps.log(`job ${job.id}: done, ${chart.phrases.length} phrases`);
+    } catch (error) {
+      if (job.cancelled) {
+        await deps.store.remove(job.id).catch(() => {});
+        return;
+      }
+      const { code, message } = describe(error, job.reached);
+      job.status = "failed";
+      job.error = { code, message };
+      deps.log(`job ${job.id}: failed with ${code}`);
+      // A failed job keeps its record and its error, and loses its files now:
+      // the phone has nothing to play and the disk has nothing to hold.
+      await deps.store.remove(job.id).catch(() => {});
+    }
+  }
+
+  return {
+    create(id, song, elevenLabsKey) {
+      if (pending.length >= deps.limits.maxQueued) {
+        throw new QueueFullError(`the queue already holds ${deps.limits.maxQueued} songs`);
+      }
+      const job: Job = {
+        id,
+        status: "queued",
+        reached: "queued",
+        title: null,
+        duration: null,
+        error: null,
+        createdAt: deps.now(),
+        cancel: new AbortController(),
+        cancelled: false,
+      };
+      jobs.set(id, job);
+      pending.push({ job, song, key: elevenLabsKey });
+      pump();
+    },
+
+    get(id) {
+      const job = jobs.get(id);
+      if (job === undefined) return null;
+      if (finished(job) && expired(job)) {
+        drop(job);
+        return null;
+      }
+      return view(job);
+    },
+
+    async stat(id, name) {
+      const job = jobs.get(id);
+      if (job === undefined || job.status !== "done") return null;
+      return deps.store.stat(id, name);
+    },
+
+    async read(id, name, range) {
+      const job = jobs.get(id);
+      if (job === undefined || job.status !== "done") return null;
+      try {
+        return await deps.store.read(id, name, range);
+      } catch {
+        return null;
+      }
+    },
+
+    remove(id) {
+      const job = jobs.get(id);
+      if (job === undefined) return false;
+      if (job.status === "done" || job.status === "failed") {
+        drop(job);
+        return true;
+      }
+      // Queued or running: stop it, forget it, and take the files away. The run
+      // loop unwinds at its next checkpoint and removes the folder again, which
+      // is harmless and covers what a killed process leaves behind.
+      job.cancelled = true;
+      job.cancel.abort();
+      jobs.delete(id);
+      const at = pending.findIndex((work) => work.job === job);
+      if (at >= 0) pending.splice(at, 1);
+      void deps.store.remove(id).catch(() => {});
+      return true;
+    },
+
+    idle() {
+      if (running === null && pending.length === 0) return Promise.resolve();
+      return new Promise<void>((resolve) => waiters.push(resolve));
+    },
+
+    async prune() {
+      const gone: Job[] = [];
+      for (const job of jobs.values()) {
+        if (!finished(job) || !expired(job)) continue;
+        jobs.delete(job.id);
+        gone.push(job);
+      }
+      await Promise.all(gone.map((job) => deps.store.remove(job.id).catch(() => {})));
+    },
+  };
+}
+
+/** The error a step raised, as the code the phone shows. */
+export function describe(error: unknown, step: JobStatus): { code: ErrorCode; message: string } {
+  if (error instanceof SongError) return { code: error.code, message: clip(error.message) };
+  if (error instanceof TimingError) {
+    const refused = error.status === 401 || error.status === 403;
+    return {
+      code: refused ? "elevenlabs_key_refused" : "elevenlabs_failed",
+      message: clip(error.message),
+    };
+  }
+  if (error instanceof PitchError) return { code: "pitch_failed", message: clip(error.message) };
+  const fallback: ErrorCode =
+    step === "pitch" ? "pitch_failed" : step === "timing" ? "elevenlabs_failed" : step === "fetching" ? "youtube_unavailable" : "internal";
+  return { code: fallback, message: clip(error instanceof Error ? error.message : String(error)) };
+}
+
+/** Long enough to recognise a failure in the app, short enough to show. */
+const MESSAGE_LIMIT = 400;
+
+function clip(message: string): string {
+  return message.length > MESSAGE_LIMIT ? `${message.slice(0, MESSAGE_LIMIT)}…` : message;
+}
