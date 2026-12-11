@@ -66,3 +66,40 @@ export async function mixWithSong(song: AudioInput, trackPath: string, outPath: 
   );
 }
 
+/** Mono speech-band mp3: the preview carries its audio inside its own HTML. */
+const PREVIEW_RATE = 24000;
+const PREVIEW_BITRATE = "40k";
+
+/**
+ * Write `seconds` of the song from `start` as a small mono mp3.
+ *
+ * The file is embedded in the preview page, so it has to stay well under a
+ * megabyte for a minute and a half; 40 kbps mono is under half that, and this
+ * page is judged against a sung voice, not for how it sounds.
+ */
+export async function cutExcerpt(
+  song: AudioInput,
+  start: number,
+  seconds: number,
+  outPath: string,
+): Promise<void> {
+  await run(
+    "ffmpeg",
+    [
+      // Seeking after the input decodes from the start and discards: the cut is
+      // sample-accurate, and this preview exists to judge words against sound.
+      "-v", "error", "-y",
+      "-i", fileOf(song),
+      "-vn",
+      "-ss", String(start),
+      "-t", String(seconds),
+      "-ac", "1",
+      "-ar", String(PREVIEW_RATE),
+      "-b:a", PREVIEW_BITRATE,
+      "-f", "mp3",
+      outPath,
+    ],
+    "ffmpeg",
+  );
+}
+

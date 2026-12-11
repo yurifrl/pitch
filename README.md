@@ -199,6 +199,42 @@ picks one note at their median pitch — or two, when both halves last at least
 A syllable with no voiced frame gets no note and is left out of the guide track; the table still
 lists it.
 
+## Seeing the chart
+
+The owner cannot judge a chart from sound alone, so the chart gets drawn on the singing screen
+the app will use:
+
+```sh
+bun scripts/preview.ts \
+  --chart out/song/chart.json \
+  --pitch out/song/pitch.raw.json \
+  --audio song.mp3 \
+  [--start 60] [--seconds 90] \
+  --out out/song/preview.html
+```
+
+One self-contained HTML file — no requests, no server, opens on a phone. It carries 90 seconds of
+the song as a mono 40 kbps mp3 data URL, cut sample-accurately with `ffmpeg`, and plays it while
+the chart moves with it. Without `--start` the excerpt begins at the phrase nearest 30% of the
+song, which is usually the second verse. The file refuses to go over 1.5 MB; a longer `--seconds`
+is answered with that number, not a bigger page.
+
+On the stage: note names in the left gutter, one row per semitone, and each word on the row of its
+first note at the x its time falls on. The measured pitch is the dotted line, the note the chart
+claims is the short bar behind each word, and the moving line is now. A word that had to leave its
+row to clear its neighbour sits one lane above it; a word with no note at all waits in the strip at
+the bottom, because the chart has nothing to place it on. Words the chart marks unsure
+(`confidence` under 0.6) are dimmer and carry a `?`.
+
+The legend the page prints is the test: **words should sit on the dotted line; a word above or below
+it is a wrong note; a word that lights up before or after you hear it is wrong timing.**
+
+`chart/layout.ts` places a phrase — rows, word positions, note bars, the strip — with a text
+measurement the caller supplies, so the build-time preview estimates the width and the page
+measures again with the font it draws. `chart/excerpt.ts` cuts the chart and the pitch frames to
+the window and rebases every time to the excerpt's start; `scripts/preview-page.ts` is the page
+itself, and `scripts/preview-run.ts` is the command's work.
+
 ## The image and the cluster
 
 `.github/workflows/pitch-model.yml` builds and pushes `ghcr.io/yurifrl/pitch-model` on pushes to
@@ -266,11 +302,13 @@ reads cleanly.
 ## Layout
 
 ```
-chart/       pitch math, the SongChart document, the chart builder, guide track, click track
+chart/       pitch math, the SongChart document, the chart builder, guide track, click track,
+             layout.ts (a phrase on the singing screen) and excerpt.ts (a window of a chart)
 timing/      the LyricTimer interface, the ElevenLabs client, syllable rules, prices
 pitch/       the pitch-model client: multipart upload in, PitchFrame[] out
-scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), cli.ts and
-             pitch-run.ts (the two pipelines), audio.ts (the only place ffmpeg runs),
+scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts (preview
+             entry), cli.ts and pitch-run.ts (the two pipelines), preview-run.ts (the preview's
+             work), preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs),
              report.ts, wav.ts
 server/      pitch-model/: FastAPI app, vendored RMVPE, Dockerfile, pytest suite
 deploy/      home-systems/pitch-model.yaml, the ArgoCD Application for the cluster
@@ -292,10 +330,11 @@ bun run typecheck
 They pin the documented request shapes and their error paths (both services), the syllable rules
 (Portuguese hiatus, diphthong, digraphs, hyphen; five English words), syllable times from
 characters and from proportional spreading, the click track (positions, the higher line-start
-click, silence between), positional pairing and the short-line rule, the chart builder and guide
-track, the pitch client (header, multipart field, refusals, frame conversion), and two end-to-end
-`--from` runs that check the printed tables and that the files land inside `--out` and nowhere
-else.
+track, the pitch client (header, multipart field, refusals, frame conversion), the layout of a
+phrase (a word on its note's row, no two words overlapping, the strip for words with no note, the
+font shrinking on a tall phrase, pitch lines breaking at silence), excerpt slicing (rebasing,
+clipping at the window's edges, which frames survive), and two end-to-end `--from` runs that check
+the printed tables and that the files land inside `--out` and nowhere else.
 
 The service has its own suite:
 
