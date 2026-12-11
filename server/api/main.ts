@@ -1,0 +1,125 @@
+#!/usr/bin/env bun
+/**
+ * The song server, wired up: this is the only file that reads the environment.
+ *
+ * A song arrives, yt-dlp fetches it, ElevenLabs times the lyrics with the
+ * caller's own key, the pitch service measures the line, and the chart comes out
+ * beside a small mp4. The files live on the volume the deployment mounts, so a
+ * restart does not lose the song the singer is about to hear.
+ *
+ * Settings, all of them required unless a default is shown:
+ *
+ *   API_SECRET          the shared secret every request must present
+ *   PITCH_SECRET        the pitch service's own secret, sent as X-Pitch-Secret
+ *   PITCH_MODEL_URL     e.g. https://pitch-model.syscd.space
+ *   ELEVENLABS_URL      default https://api.elevenlabs.io/v1/forced-alignment
+ *   PORT                default 8080
+ *   DATA_DIR            default ./data
+ *   MAX_SONG_SECONDS    default 600
+ *   MAX_UPLOAD_MB       default 200
+ *   MAX_QUEUED          default 3   (how many songs may wait behind the running one)
+ *   JOB_TTL_MINUTES     default 1440 (how long a finished song stays on disk)
+ *   VIDEO_MAX_HEIGHT    default 240
+ *   YT_DLP_BIN / FFMPEG_BIN / FFPROBE_BIN   defaults yt-dlp / ffmpeg / ffprobe
+ *   YT_DLP_CLIENTS      default default,android,ios,web_safari
+ */
+
+import { mkdir } from "node:fs/promises";
+import { pitchClient } from "../../pitch/client";
+import { elevenLabsTimer } from "../../timing/elevenlabs";
+import { createApp } from "./app";
+import { diskStore } from "./files";
+import { createJobs, type Limits } from "./jobs";
+import { songFetcher } from "./media";
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+function required(name: string): string {
+  const value = process.env[name]?.trim();
+  if (value === undefined || value === "") throw new ConfigError(`${name} is not set; the service cannot run without it`);
+  return value;
+}
+
+function number(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) throw new ConfigError(`${name} must be a positive number, not ${JSON.stringify(raw)}`);
+  return value;
+}
+
+function log(line: string): void {
+  process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+}
+
+async function main(): Promise<void> {
+  const secret = required("API_SECRET");
+  const pitchSecret = required("PITCH_SECRET");
+  const pitchModelUrl = required("PITCH_MODEL_URL");
+  const dataDir = process.env["DATA_DIR"]?.trim() || "data";
+  const port = number("PORT", 8080);
+  const limits: Limits = {
+    maxSeconds: number("MAX_SONG_SECONDS", 600),
+    maxUploadBytes: number("MAX_UPLOAD_MB", 200) * 1_048_576,
+    maxQueued: number("MAX_QUEUED", 3),
+    ttlMs: number("JOB_TTL_MINUTES", 1440) * 60_000,
+  };
+  const elevenLabsUrl = process.env["ELEVENLABS_URL"]?.trim() || undefined;
+  const clients = (process.env["YT_DLP_CLIENTS"]?.trim() || "default,android,ios,web_safari")
+    .split(",")
+    .map((client) => client.trim())
+    .filter((client) => client !== "");
+
+  await mkdir(dataDir, { recursive: true });
+
+  const store = diskStore(dataDir);
+  const jobs = createJobs({
+    fetchSong: songFetcher({
+      ...(process.env["YT_DLP_BIN"] === undefined ? {} : { ytDlp: process.env["YT_DLP_BIN"] }),
+      ...(process.env["FFMPEG_BIN"] === undefined ? {} : { ffmpeg: process.env["FFMPEG_BIN"] }),
+      ...(process.env["FFPROBE_BIN"] === undefined ? {} : { ffprobe: process.env["FFPROBE_BIN"] }),
+      clients,
+      maxHeight: number("VIDEO_MAX_HEIGHT", 240),
+      log,
+    }),
+    timerFor: (key) => elevenLabsTimer({ apiKey: key, ...(elevenLabsUrl === undefined ? {} : { url: elevenLabsUrl }) }),
+    pitch: pitchClient({ baseUrl: pitchModelUrl, secret: pitchSecret }),
+    store,
+    now: () => Date.now(),
+    log,
+    http: (input, init) => fetch(input, init),
+    limits,
+  });
+
+  const app = createApp({ jobs, store, secret, maxUploadBytes: limits.maxUploadBytes, log });
+
+  // Expired songs are cleared on a timer as well as when they are read, so a
+  // phone that never asks again does not keep a song on disk until a restart.
+  const sweep = setInterval(() => {
+    void jobs.prune().catch((error: unknown) => log(`prune failed: ${String(error)}`));
+  }, 60_000);
+  sweep.unref();
+
+  const server = Bun.serve({
+    port,
+    fetch: app.fetch,
+    // A song is a few hundred megabytes in the worst case; the default ten
+    // second idle timeout would cut a slow upload off mid-body.
+    idleTimeout: 120,
+  });
+  log(`song server listening on ${server.port}, data in ${dataDir}`);
+}
+
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    log(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}

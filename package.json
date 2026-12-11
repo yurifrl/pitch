@@ -6,7 +6,11 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "timing": "bun scripts/timing-test.ts",
-    "pitch": "bun scripts/pitch-test.ts"
+    "pitch": "bun scripts/pitch-test.ts",
+    "server": "bun server/api/main.ts"
+  },
+  "dependencies": {
+    "hono": "^4.13.23"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
