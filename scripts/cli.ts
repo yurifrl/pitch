@@ -1,40 +1,37 @@
 /**
  * The command behind `bun scripts/timing-test.ts`.
  *
- * One song and its lyrics go to one or both timing services, and each answer
+ * One song and its lyrics go to ElevenLabs forced alignment, and the answer
  * lands in `<out>` as four files the owner can inspect and listen to:
  *
- *  - `<service>.raw.json`    what the service answered, exactly as it arrived
- *  - `<service>.timing.json` the syllables this program derived from it
- *  - `<service>.clicks.wav`  a click where every syllable starts
- *  - `<service>.mix.wav`     the song with those clicks under it (needs --audio)
+ *  - `elevenlabs.raw.json`    what the service answered, exactly as it arrived
+ *  - `elevenlabs.timing.json` the syllables this program derived from it
+ *  - `elevenlabs.clicks.wav`  a click where every syllable starts
+ *  - `elevenlabs.mix.wav`     the song with those clicks under it (needs --audio)
  *
- * `--from` skips the services and rebuilds the same files from the `raw.json`
- * files of an earlier run, so the report and the click track can be checked
- * without a key or a bill.
+ * `--from` skips the service and rebuilds the same files from the `raw.json`
+ * of an earlier run, so the report and the click track can be checked without
+ * a key or a bill.
  */
 import { mkdir } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { CLICK_SAMPLE_RATE, clickSamples } from "../chart/clicks";
 import { elevenLabsTimer, elevenLabsTiming, type SavedElevenLabs } from "../timing/elevenlabs";
 import { timeLyrics } from "../timing/lyrics";
-import {
-  DEFAULT_MODEL,
-  openRouterTimer,
-  openRouterTiming,
-  type SavedOpenRouter,
-} from "../timing/openrouter";
 import { flattenPhrases } from "../timing/types";
-import type { AudioInput, LyricTimer, TimedLyrics, TimingResult } from "../timing/types";
-import { audioDuration, ffmpegCutter, mixWithSong } from "./audio";
+import type { AudioInput, TimedLyrics, TimingResult } from "../timing/types";
+import { audioDuration, mixWithSong } from "./audio";
 import { UsageError } from "./errors";
 import { renderReport, type StageTiming } from "./report";
 import { writeWav } from "./wav";
 
 export { UsageError };
 
-/** Which services a run talks to. */
-export type ServiceName = "elevenlabs" | "openrouter";
+/** The one timing service, which names the files a run writes. */
+export const SERVICE = "elevenlabs";
+
+/** Where the key comes from; named in the error, never printed. */
+const KEY_ENV = "ELEVENLABS_API_KEY";
 
 /** `--name value`, `--name=value`, and repeatable flags collected as arrays. */
 export function parseFlags(argv: readonly string[]): {
@@ -68,36 +65,13 @@ export function required(flags: Record<string, string[]>, name: string): string 
   return value;
 }
 
-/** The two services, in the order a run reports them. */
-export const SERVICES: readonly ServiceName[] = ["elevenlabs", "openrouter"];
-
 export interface RunOptions {
-  services: readonly ServiceName[];
   lyricsPath: string;
   audioPath: string | null;
-  /** Folder to read saved answers from; null means call the services. */
+  /** Folder to read the saved answer from; null means call the service. */
   fromDir: string | null;
   outDir: string;
   language: string | undefined;
-  model: string;
-  pieceSeconds: number | undefined;
-  overlapSeconds: number | undefined;
-}
-
-/** One number flag, or undefined to let the module default stand. */
-function numberFlag(flags: Record<string, string[]>, name: string): number | undefined {
-  const raw = first(flags, name);
-  if (raw === undefined || raw === "") return undefined;
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) throw new UsageError(`--${name} must be a positive number, got "${raw}"`);
-  return value;
-}
-
-function servicesFlag(flags: Record<string, string[]>): readonly ServiceName[] {
-  const raw = first(flags, "service") ?? "both";
-  if (raw === "both") return SERVICES;
-  if (SERVICES.includes(raw as ServiceName)) return [raw as ServiceName];
-  throw new UsageError(`--service must be elevenlabs, openrouter or both, got "${raw}"`);
 }
 
 /** Default output folder: `out/<song name>`, never the song's own folder. */
@@ -116,7 +90,7 @@ export function parseRunOptions(argv: readonly string[]): RunOptions {
   const audioPath = first(flags, "audio") ?? null;
   const fromDir = first(flags, "from") ?? null;
   if (audioPath === null && fromDir === null) {
-    throw new UsageError("give --audio <song> to call the services, or --from <folder> to replay saved answers");
+    throw new UsageError("give --audio <song> to call the service, or --from <folder> to replay a saved answer");
   }
   const requested = first(flags, "out");
   const outDir = requested === undefined || requested === "" ? defaultOutDir(audioPath, fromDir) : resolve(requested);
@@ -134,51 +108,39 @@ export function parseRunOptions(argv: readonly string[]): RunOptions {
         ? required(flags, "lyrics")
         : resolve(fromDir, "lyrics.txt");
   return {
-    services: servicesFlag(flags),
     lyricsPath,
     audioPath,
     fromDir,
     outDir,
     language: first(flags, "language") || undefined,
-    model: first(flags, "model") || DEFAULT_MODEL,
-    pieceSeconds: numberFlag(flags, "piece-seconds"),
-    overlapSeconds: numberFlag(flags, "overlap-seconds"),
   };
 }
 
-/** What one service's run produced, before anything is written. */
+/** What the run produced, before anything is written. */
 export interface SurveyResult {
-  service: ServiceName;
   timed: TimedLyrics;
   timings: StageTiming[];
   files: string[];
 }
 
-/** The environment variable each service reads its key from. */
-const KEY_OF: Record<ServiceName, string> = {
-  elevenlabs: "ELEVENLABS_API_KEY",
-  openrouter: "OPENROUTER_API_KEY",
-};
-
 /** A key from the environment, named in the error but never printed. */
-function keyFrom(env: Record<string, string | undefined>, service: ServiceName): string {
-  const value = env[KEY_OF[service]];
+function keyFrom(env: Record<string, string | undefined>): string {
+  const value = env[KEY_ENV];
   if (value === undefined || value === "") {
-    throw new UsageError(`${KEY_OF[service]} is not set; export it to call this service, or use --from`);
+    throw new UsageError(`${KEY_ENV} is not set; export it to call the service, or use --from`);
   }
   return value;
 }
 
-/** What one service answered, how long it took, and how long the song is. */
+/** What the service answered, how long it took, and how long the song is. */
 interface SurveyAnswer {
   result: TimingResult;
   timings: StageTiming[];
   durationSeconds: number;
 }
 
-/** Time the lyrics with one service, live, and how long the service took. */
+/** Time the lyrics live, and how long the service took. */
 async function surveyLive(
-  service: ServiceName,
   options: RunOptions,
   audio: AudioInput,
   durationSeconds: number,
@@ -186,16 +148,7 @@ async function surveyLive(
   env: Record<string, string | undefined>,
   log: (line: string) => void,
 ): Promise<SurveyAnswer> {
-  const timer: LyricTimer =
-    service === "elevenlabs"
-      ? elevenLabsTimer({ apiKey: keyFrom(env, "elevenlabs") })
-      : openRouterTimer({
-          apiKey: keyFrom(env, "openrouter"),
-          model: options.model,
-          pieceSeconds: options.pieceSeconds,
-          overlapSeconds: options.overlapSeconds,
-          cutter: ffmpegCutter,
-        });
+  const timer = elevenLabsTimer({ apiKey: keyFrom(env) });
   const started = performance.now();
   const result = await timer.time({
     audio,
@@ -212,35 +165,27 @@ async function surveyLive(
   };
 }
 
-/** Rebuild one service's answer from the folder an earlier run saved. */
-async function surveySaved(
-  service: ServiceName,
-  options: RunOptions,
-  lyrics: string,
-): Promise<SurveyAnswer> {
-  const path = `${options.fromDir}/${service}.raw.json`;
+/** Rebuild the answer from the folder an earlier run saved. */
+async function surveySaved(options: RunOptions): Promise<SurveyAnswer> {
+  const path = `${options.fromDir}/${SERVICE}.raw.json`;
   const file = Bun.file(path);
   if (!(await file.exists())) throw new UsageError(`no saved answer at ${path}`);
   const saved: unknown = await file.json();
   const object = typeof saved === "object" && saved !== null ? (saved as Record<string, unknown>) : null;
-  if (object === null || object.service !== service) {
-    throw new UsageError(`${path} is not a ${service} answer this program saved`);
+  if (object === null || object.service !== SERVICE) {
+    throw new UsageError(`${path} is not a ${SERVICE} answer this program saved`);
   }
   const durationSeconds = Number(object.durationSeconds);
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     throw new UsageError(`${path} has no durationSeconds, so its click track cannot be laid out`);
   }
   const language = options.language ?? null;
-  const result =
-    service === "elevenlabs"
-      ? elevenLabsTiming(object as unknown as SavedElevenLabs, { language, durationSeconds })
-      : openRouterTiming(object as unknown as SavedOpenRouter, { language, durationSeconds });
+  const result = elevenLabsTiming(object as unknown as SavedElevenLabs, { language, durationSeconds });
   return { result, timings: [], durationSeconds };
 }
 
-/** One service's whole pass: time the lyrics, fold them, write the files. */
+/** The whole pass: time the lyrics, fold them, write the files. */
 async function surveyOne(
-  service: ServiceName,
   options: RunOptions,
   audio: AudioInput | null,
   durationSeconds: number,
@@ -252,36 +197,35 @@ async function surveyOne(
     result,
     timings,
     durationSeconds: songSeconds,
-  } =
-    options.fromDir === null
-      ? await surveyLive(service, options, audio!, durationSeconds, lyrics, env, log)
-      : await surveySaved(service, options, lyrics);
+  } = options.fromDir === null
+    ? await surveyLive(options, audio!, durationSeconds, lyrics, env, log)
+    : await surveySaved(options);
   const timed = timeLyrics(result, lyrics, {
     language: options.language,
     durationSeconds: songSeconds,
   });
 
   const files: string[] = [];
-  const rawPath = `${options.outDir}/${service}.raw.json`;
+  const rawPath = `${options.outDir}/${SERVICE}.raw.json`;
   await writeJson(rawPath, result.raw);
   files.push(rawPath);
 
-  const timingPath = `${options.outDir}/${service}.timing.json`;
+  const timingPath = `${options.outDir}/${SERVICE}.timing.json`;
   await writeJson(timingPath, timed);
   files.push(timingPath);
 
-  const clicksPath = `${options.outDir}/${service}.clicks.wav`;
+  const clicksPath = `${options.outDir}/${SERVICE}.clicks.wav`;
   const samples = clickSamples(flattenPhrases(timed), songSeconds, CLICK_SAMPLE_RATE);
   await writeWav(clicksPath, samples, CLICK_SAMPLE_RATE);
   files.push(clicksPath);
 
   if (audio !== null) {
-    const mixPath = `${options.outDir}/${service}.mix.wav`;
+    const mixPath = `${options.outDir}/${SERVICE}.mix.wav`;
     await mixWithSong(audio, clicksPath, mixPath);
     files.push(mixPath);
   }
 
-  return { service, timed, timings, files };
+  return { timed, timings, files };
 }
 
 async function writeJson(path: string, value: unknown): Promise<void> {
@@ -294,16 +238,14 @@ export interface SurveyOptions {
   log?: (line: string) => void;
 }
 
-/** Run every requested service and return each one's report text and files. */
-export async function runSurvey(survey: SurveyOptions): Promise<{ results: SurveyResult[]; reports: string[] }> {
+/** Time the lyrics and return the report text and the files written. */
+export async function runSurvey(survey: SurveyOptions): Promise<{ result: SurveyResult; report: string }> {
   const { options } = survey;
   const env = survey.env ?? process.env;
   const log = survey.log ?? (() => {});
-  // Every key is checked before the out folder exists or the song is read: a run
+  // The key is checked before the out folder exists or the song is read: a run
   // that cannot finish should not leave half a folder behind.
-  if (options.fromDir === null) {
-    for (const service of options.services) keyFrom(env, service);
-  }
+  if (options.fromDir === null) keyFrom(env);
   const lyrics = await Bun.file(options.lyricsPath).text();
   if (lyrics.trim() === "") throw new UsageError(`${options.lyricsPath} is empty`);
   await mkdir(options.outDir, { recursive: true });
@@ -311,20 +253,13 @@ export async function runSurvey(survey: SurveyOptions): Promise<{ results: Surve
   const audio: AudioInput | null = options.audioPath === null ? null : { path: resolve(options.audioPath) };
   const durationSeconds = audio === null ? 0 : await audioDuration(audio);
 
-  const results: SurveyResult[] = [];
-  const reports: string[] = [];
-  for (const service of options.services) {
-    const result = await surveyOne(service, options, audio, durationSeconds, lyrics, env, log);
-    results.push(result);
-    reports.push(
-      renderReport({
-        title: `${basename(options.audioPath ?? options.fromDir ?? "song")} — ${service}`,
-        timed: result.timed,
-        timings: result.timings,
-      }),
-    );
-  }
-  return { results, reports };
+  const result = await surveyOne(options, audio, durationSeconds, lyrics, env, log);
+  const report = renderReport({
+    title: `${basename(options.audioPath ?? options.fromDir ?? "song")} — ${result.timed.service}`,
+    timed: result.timed,
+    timings: result.timings,
+  });
+  return { result, report };
 }
 
 /** Shared error formatting: every command exits with the code this returns. */

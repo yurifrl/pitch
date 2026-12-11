@@ -1,13 +1,12 @@
 import type { AlignedUnit } from "../chart/types";
+import { TimingError } from "./errors";
 
 /**
- * What the two timing services have in common.
+ * What the timing service hands back.
  *
- * Both answer one question — where in the song does each word start and end —
- * but they answer it differently. ElevenLabs forced alignment is given the
- * lyrics and returns a time per character; OpenRouter speech-to-text is given
- * only audio and returns a time per word. Everything downstream reads
- * `TimingResult` or `TimedLyrics` and never touches a service again.
+ * ElevenLabs forced alignment is given the lyrics and returns a time per
+ * character and per word. Everything downstream reads `TimingResult` or
+ * `TimedLyrics` and never touches the service again.
  *
  * Times are seconds from the start of the song, everywhere.
  */
@@ -56,9 +55,8 @@ export interface TimingResult {
   language: string | null;
   /** Recognised or aligned words, in order. Empty when the service gave none. */
   words: TimedWord[];
-  /** Per-character times, when the service gives them (ElevenLabs only). */
+  /** Per-character times, which are what time a syllable properly. */
   characters?: TimedCharacter[];
-  /** What the service billed for this run, in US dollars; null when it says nothing. */
   costUsd: number | null;
   /** How `costUsd` was arrived at, or why there is none. */
   costNote: string;
@@ -80,7 +78,7 @@ export interface TimerInput {
 }
 
 export interface LyricTimer {
-  /** Short name used for folders and reports, e.g. "openrouter". */
+  /** Short name used for folders and reports, e.g. "elevenlabs". */
   readonly name: string;
   /** Model or endpoint, as the report names it. */
   readonly model: string;
@@ -93,9 +91,10 @@ export interface TimedSyllable {
   start: number;
   end: number;
   /**
-   * How sure the time is, 0..1: 1 for a word matched exactly, 0.7 for a near
-   * match, lower when the service's own confidence is lower, 0 when the word was
-   * never heard and its time was spread between its neighbours.
+   * How sure the time is, 0..1: 1 for a word the service aligned exactly, lower
+   * when the service's own confidence is lower, 0 when the word was never
+   * placed and its time was spread between its neighbours, or when its whole
+   * line was squeezed into less time than its syllables need.
    */
   confidence: number;
 }
@@ -117,7 +116,7 @@ export interface TimedLyrics {
   /** Seconds. */
   duration: number;
   phrases: TimedPhrase[];
-  /** Syllables whose time was interpolated rather than measured. */
+  /** Syllables whose time is not trusted: never placed, or on a squeezed line. */
   lowConfidence: number;
   /** What the run cost, and how that is known. */
   cost: { usd: number | null; note: string };
@@ -132,4 +131,61 @@ export function flattenPhrases(timed: TimedLyrics): AlignedUnit[] {
     }
   }
   return units;
+}
+
+/**
+ * Read a `*.timing.json` back, refusing a file that is not one.
+ *
+ * The document is written by this program, so the check is strict rather than
+ * forgiving: a syllable with no time is a bug in the writer, not a variant to
+ * accommodate, and a chart built from it would be quietly wrong.
+ */
+export function readTimedLyrics(body: string): TimedLyrics {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    throw new TimingError("timing file", "not JSON");
+  }
+  const document = parsed as Partial<TimedLyrics> | null;
+  if (typeof document !== "object" || document === null || !Array.isArray(document.phrases)) {
+    throw new TimingError("timing file", "has no phrases");
+  }
+  const duration = document.duration;
+  if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) {
+    throw new TimingError("timing file", "has no usable duration");
+  }
+  const phrases: TimedPhrase[] = document.phrases.map((phrase, index) => {
+    const syllables = Array.isArray(phrase?.syllables) ? phrase.syllables : null;
+    if (syllables === null || syllables.length === 0) {
+      throw new TimingError("timing file", `phrase ${index} has no syllables`);
+    }
+    return {
+      line: typeof phrase.line === "number" ? phrase.line : index,
+      start: Number(phrase.start),
+      end: Number(phrase.end),
+      syllables: syllables.map((syllable, position) => {
+        const start = Number(syllable?.start);
+        const end = Number(syllable?.end);
+        if (typeof syllable?.text !== "string" || !Number.isFinite(start) || !Number.isFinite(end)) {
+          throw new TimingError("timing file", `phrase ${index}, syllable ${position} has no text or time`);
+        }
+        return {
+          text: syllable.text,
+          start,
+          end,
+          confidence: typeof syllable.confidence === "number" ? syllable.confidence : 0,
+        };
+      }),
+    };
+  });
+  return {
+    service: typeof document.service === "string" ? document.service : "unknown",
+    ...(typeof document.model === "string" ? { model: document.model } : {}),
+    language: typeof document.language === "string" ? document.language : null,
+    duration,
+    phrases,
+    lowConfidence: typeof document.lowConfidence === "number" ? document.lowConfidence : 0,
+    cost: document.cost ?? { usd: null, note: "not recorded in the file" },
+  };
 }

@@ -1,8 +1,8 @@
 /**
  * Syllable boundaries from spelling, and the time of each syllable.
  *
- * Timing services stop at words (OpenRouter) or characters (ElevenLabs); the
- * click track needs syllables, so this module draws the lines itself.
+ * Timing services stop at words; the click track needs syllables, so this
+ * module draws the lines itself.
  *
  * No hyphenation library, on purpose: `hyphenation.pt` and `hyphenation.en-us`
  * place line breaks, so they never break a two-syllable word — "cantar" and

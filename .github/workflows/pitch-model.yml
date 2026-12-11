@@ -1,0 +1,65 @@
+# Builds and pushes the pitch-model image.
+#
+# Only the service triggers it: the timing half of this repository ships no
+# image. The cluster pulls `latest` by digest, so both tags point at the same
+# build and a rollout is a digest bump.
+name: pitch-model
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'server/pitch-model/**'
+
+concurrency:
+  group: pitch-model-image
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/pitch-model
+
+jobs:
+  image:
+    name: Build and push ghcr.io/${{ github.repository_owner }}/pitch-model
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ github.sha }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: server/pitch-model
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false

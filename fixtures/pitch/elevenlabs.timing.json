@@ -1,0 +1,39 @@
+{
+  "service": "elevenlabs",
+  "model": "forced-alignment",
+  "language": "pt",
+  "duration": 2,
+  "phrases": [
+    {
+      "line": 0,
+      "start": 0.2,
+      "end": 0.6,
+      "syllables": [
+        {
+          "text": "la",
+          "start": 0.2,
+          "end": 0.6,
+          "confidence": 1
+        }
+      ]
+    },
+    {
+      "line": 1,
+      "start": 1,
+      "end": 1.4,
+      "syllables": [
+        {
+          "text": "la",
+          "start": 1,
+          "end": 1.4,
+          "confidence": 1
+        }
+      ]
+    }
+  ],
+  "lowConfidence": 0,
+  "cost": {
+    "usd": 0.0001,
+    "note": "fixture"
+  }
+}

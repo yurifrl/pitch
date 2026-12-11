@@ -6,7 +6,7 @@
  * which field the service wanted.
  */
 export class TimingError extends Error {
-  /** The service or tool that failed, e.g. "openrouter" or "ffmpeg". */
+  /** The service or tool that failed, e.g. "elevenlabs" or "ffmpeg". */
   readonly source: string;
   /** Whatever the far side said, printed verbatim when there is any. */
   readonly detail: string | null;

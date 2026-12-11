@@ -13,10 +13,10 @@ const ROOT = resolve(import.meta.dir, "..");
  */
 async function treeOf(root: string): Promise<string[]> {
   const found: string[] = [];
-  const skip = new Set(["node_modules", ".git", "out"]);
+  const skip: Record<string, true> = { "node_modules": true, ".git": true, "out": true };
   async function walk(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (skip.has(entry.name)) continue;
+      if (skip[entry.name] === true) continue;
       const path = join(directory, entry.name);
       found.push(relative(root, path) + (entry.isDirectory() ? "/" : ""));
       if (entry.isDirectory()) await walk(path);
@@ -27,37 +27,26 @@ async function treeOf(root: string): Promise<string[]> {
 }
 
 describe("a --from run", () => {
-  test("prints both tables and writes the six files inside --out, nowhere else", async () => {
+  test("prints the table and writes the three files inside --out, nowhere else", async () => {
     const outDir = resolve(ROOT, "out", `cli-test-${process.pid}`);
     const before = await treeOf(ROOT);
     try {
       const options = parseRunOptions(["--from", "fixtures/song", "--out", outDir]);
-      const { results, reports } = await runSurvey({ options, env: {} });
-
-      expect(results.map((result) => result.service)).toEqual(["elevenlabs", "openrouter"]);
+      const { result, report } = await runSurvey({ options, env: {} });
 
       // The printed table: one row per syllable, with the time and the confidence.
-      expect(reports[0]).toContain("song — elevenlabs — 36 syllables, 4 lines, pt, 0.55 min");
-      expect(reports[0]).toContain("cost: $0.0018");
-      expect(reports[0]).toContain("cê           1.50     2.00  1.00");
-      expect(reports[1]).toContain("song — openrouter — 36 syllables");
-      // The word the transcription missed has no measured time, so it is flagged.
-      expect(reports[1]).toContain("2 syllables below 0.5");
-      expect(reports[1]).toContain("sa           3.00     3.75  0.00  ?");
-      expect(reports[1]).toContain("cost: $0.0002 — summed from usage.cost");
+      expect(report).toContain("song — elevenlabs — 36 syllables, 4 lines, pt, 0.55 min");
+      expect(report).toContain("cost: $0.0018");
+      expect(report).toContain("cê           1.50     2.00  1.00");
 
-      const written = results.flatMap((result) => result.files);
-      expect(written).toHaveLength(6);
-      for (const path of written) {
+      expect(result.files).toHaveLength(3);
+      for (const path of result.files) {
         expect(path.startsWith(`${outDir}/`)).toBe(true);
       }
-      expect(written.map((path) => path.slice(outDir.length + 1)).sort()).toEqual([
+      expect(result.files.map((path) => path.slice(outDir.length + 1)).sort()).toEqual([
         "elevenlabs.clicks.wav",
         "elevenlabs.raw.json",
         "elevenlabs.timing.json",
-        "openrouter.clicks.wav",
-        "openrouter.raw.json",
-        "openrouter.timing.json",
       ]);
       // Nothing outside --out changed, created or deleted.
       expect(await treeOf(ROOT)).toEqual(before);
@@ -72,7 +61,8 @@ describe("a --from run", () => {
       const options = parseRunOptions(["--from", "fixtures/song", "--out", outDir]);
       const first = await runSurvey({ options, env: {} });
       const second = await runSurvey({ options, env: {} });
-      expect(second.reports).toEqual(first.reports);
+      expect(second.report).toEqual(first.report);
+      expect(second.result.timed).toEqual(first.result.timed);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
@@ -94,6 +84,10 @@ describe("parseRunOptions", () => {
     const options = parseRunOptions(["--from", "fixtures/song"]);
     expect(options.lyricsPath).toBe(resolve("fixtures/song/lyrics.txt"));
     expect(options.outDir).toBe(resolve("out/song"));
+  });
+
+  test("carries no service choice: ElevenLabs is the one timer", () => {
+    expect("services" in parseRunOptions(["--from", "fixtures/song"])).toBe(false);
   });
 
   test("requires a key name but never reads one here", () => {

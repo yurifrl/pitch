@@ -5,7 +5,8 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "timing": "bun scripts/timing-test.ts"
+    "timing": "bun scripts/timing-test.ts",
+    "pitch": "bun scripts/pitch-test.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

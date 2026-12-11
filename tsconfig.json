@@ -14,5 +14,5 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["chart", "providers", "scripts", "test", "index.ts"]
+  "include": ["chart", "pitch", "providers", "scripts", "test", "index.ts"]
 }
