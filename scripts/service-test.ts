@@ -110,7 +110,9 @@ async function main(argv: readonly string[]): Promise<number> {
       outPath: out,
       rates,
     });
-    process.stdout.write(`${result.report}\n\nchart: ${result.chartPath}\n`);
+    process.stdout.write(
+      `${result.report}\n\nchart: ${result.chartPath}\nguide: ${result.guidePath}\n`,
+    );
     return 0;
   }
 
@@ -140,7 +142,9 @@ async function main(argv: readonly string[]): Promise<number> {
   });
 
   process.stdout.write(`${result.report}\n\n`);
-  process.stdout.write(`job ${result.jobId}; files: ${result.resultsDir}; chart: ${result.chartPath}\n`);
+  process.stdout.write(
+    `job ${result.jobId}; files: ${result.resultsDir}\nguide: ${result.guidePath}\n`,
+  );
   if (result.unrecognized.length > 0) {
     process.stdout.write(
       `not parsed (kept for inspection): ${result.unrecognized.join(", ")}\n` +

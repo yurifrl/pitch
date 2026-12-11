@@ -2,8 +2,9 @@
 
 Answers one question, cheaply: **can Music.ai chart a song well enough to build the
 karaoke-with-pitch app on?** It sends one song to Music.ai, then prints every syllable
-with the time it starts and ends and the note it is sung on. You listen to the song and
-check twenty of those rows against your ear.
+with the time it starts and ends and the note it is sung on, and writes `guide.wav` — the
+same chart played as plain sine tones, one per note, at that note's pitch and length. Play
+it against the song (or the vocal stem the run saved) and the chart stops being a table.
 
 Step 0 of `.agents/plans/2026-12-10_pitch-karaoke-app.md`. No app, no server, no screens.
 
@@ -70,6 +71,25 @@ not recognised, the run says so and keeps it: the output formats are unpublished
 parsers in `providers/normalize.ts` accept several plausible shapes and there is no way to
 know in advance which one the service will send.
 
+## Listening to the chart
+
+Both modes write `guide.wav` into the out folder (beside `chart.json`): mono, 16-bit,
+44.1 kHz, as long as the song, one sine tone per chart note from that note's start to its
+end, with a 10 ms fade in and out so nothing clicks. Peak is about -9 dBFS, low enough to
+sit under a voice.
+
+```sh
+# both at once: the guide under the vocal stem the online run saved (they start
+# within a few ms; for sample-accurate sync use an editor)
+ffplay -autoexit -nodisp guide.wav vocals.mp3
+
+# or drop both into any editor / DAW and listen line by line
+```
+
+Played under a sung line, the tones land where the chart says the notes are; a syllable whose
+tone is early, late, or the wrong pitch is exactly what the spot check should count.
+`--from` writes the same guide, so a run can be re-listened to without paying again.
+
 ## What the documentation confirms
 
 | Fact | Source |
@@ -82,6 +102,10 @@ know in advance which one the service will send.
 | Poll `GET /job/:id/status` → `{id, status}`; `GET /job/:id` returns the job with `result`, described as URLs to output files | same |
 | `401` = missing or invalid key, `400` = invalid parameters | same |
 | `GET /workflow` lists workflows, paginated (`?page=0&size=20`) | same |
+| Jobs run asynchronously — "a job is created to handle that work asynchronously… The job will be processed asynchronously. You can check its status using the `GET /job/:id` endpoint", so a client can disconnect and resume by id | <https://music.ai/docs/api/reference/> |
+| The job object carries `app`, `batchName`, `workflowParams`, `metadata`, `createdAt`, `startedAt`, `completedAt` — enough to measure server-side time, not just wall clock | same |
+| Accepted audio containers: "Include all audio formats, such as `WAV, MP3, OGG, FLAC`, etc."; no size or duration limit stated | <https://music.ai/docs/api/file-formats/> |
+| A Node SDK exists: `npm i @music.ai/sdk` (v1.0.26) with `uploadFile`, `addJob`, `waitForJobCompletion`; its README names the workflow slugs `music-ai/generate-chords`, `music-ai/isolate-drums`, `music-ai/music` | <https://unpkg.com/@music.ai/sdk@1.0.26/README.md> |
 | Vocal Pitch Tracker: input `inputUrl`, output `notes` — "Vocal pitch detected from audio with start/end timestamps", MIDI 0–127, names C-1…G9 | <https://music.ai/modules/classification/vocal-pitch-tracker/> |
 | Lyrics and Speech Alignment: inputs `audioInputFileUrl` + `subtitleInputFileUrl`, output `alignmentV2` (a URL), "word-by-word and line-by-line aligned data in JSON format"; settings `language`, `alignment`, `diarization` | <https://music.ai/modules/utilities/lyrics-and-speech-alignment/> |
 | Subtitle input format: JSON array of `{start, end, text}` | <https://music.ai/docs/api/file-formats/> |
@@ -89,9 +113,10 @@ know in advance which one the service will send.
 
 ## What it does not confirm
 
-- **No SDK, no OpenAPI file, no published workflow slugs.** Docs describe modules
-  declaratively but the API runs workflows; the module → slug mapping exists only in the
-  dashboard. This is why step 2 above is manual.
+- **No published workflow slugs, no OpenAPI file.** A Node SDK exists (row above) but the
+  module → slug mapping is not on the site: `GET /workflow` is the only list, and the SDK
+  README names only three slugs, none for stems, alignment or pitch. This is why step 2 above
+  is manual.
 - **No output schemas.** Every module's output is declared `Type string`, i.e. a URL, and the
   file behind it is never specified. The field names inside `alignmentV2` and `notes` are
   unknown until you download one.
@@ -99,11 +124,12 @@ know in advance which one the service will send.
   defaults to auto-detection; no supported-language list is published anywhere on the site.
 - **No cost, no duration, no rate limit, no documented job timeout.** The client polls every
   5 s and gives up after 15 min (its own choice, not a documented limit).
-- **Whether the pitch tracker is a curve or a note list.** The page says notes with start/end
-  timestamps and mentions no frame rate. `Vocal Pitch Map` is per-MIDI-key aggregate profile
-  (<https://music.ai/modules/classification/vocal-pitch-map/>), not a curve either. So the
-  first real run answers this: `providers/normalize.ts` reads both `{time, frequency}` frames
-  and `{start, end, note}` rows, and the saved files show which one arrived.
+- **The pitch tracker returns notes, not a curve** — "Vocal pitch detected from audio with
+  start/end timestamps" is the whole output description, and `Vocal Pitch Map` is a
+  per-MIDI-key aggregate profile (<https://music.ai/modules/classification/vocal-pitch-map/>),
+  not a curve either. No published module returns frame-by-frame pitch. Whether `notes` also
+  carries raw frames is unstated; `providers/normalize.ts` reads both `{time, frequency}`
+  frames and `{start, end, note}` rows, so a real run settles it either way.
 
 ## Where the plan disagrees with the documentation
 
@@ -131,9 +157,9 @@ know in advance which one the service will send.
 ## Layout
 
 ```
-chart/       SongChart v1, pitch math, chart builder — pure, tested
+chart/       SongChart v1, pitch math, chart builder, guide track — pure, tested
 providers/   Music.ai client and output normalisers
-scripts/     service-test.ts (entry), cli.ts (pipeline), report.ts, cost.ts
+scripts/     service-test.ts (entry), cli.ts (pipeline), report.ts, cost.ts, wav.ts
 fixtures/    committed sample outputs so tests and --from run without a key
 test/
 ```
@@ -147,8 +173,9 @@ a hand-written melody. It proves the plumbing, not the service.
 bun test
 ```
 
-36 tests, no network and no key. They pin the documented request shapes (header, upload flow,
-job body, status polling), the normalisers (nested JSON, CSV, note rows, frame tracks, the
-`start`-field ambiguity between alignment and frames), the chart builder (held note, two notes
-in one syllable, octave correction, unvoiced syllable, phrase breaks), the cost estimate, and
-an end-to-end run against a stub client through `--from`.
+42 tests, no network and no key. They pin the documented request shapes (header, upload flow,
+job body, status polling, the job id left on disk when a wait dies), the normalisers (nested
+JSON, CSV, note rows, frame tracks, the `start`-field ambiguity between alignment and frames),
+the chart builder (held note, two notes in one syllable, octave correction, unvoiced syllable,
+phrase breaks), the guide track (silence outside notes, tone pitch, fades, WAV header), the
+cost estimate, and an end-to-end run against a stub client through `--from`.

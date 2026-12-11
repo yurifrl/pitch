@@ -5,8 +5,13 @@ import { join } from "node:path";
 import { estimateCost, PUBLISHED_RATES } from "../scripts/cost";
 import { first, parseFlags, parseParams, renderFolder, runSurvey } from "../scripts/cli";
 import { UsageError } from "../scripts/errors";
-import type { CreateJobInput, Job, PollLimits } from "../providers/musicai";
-import type { MusicAiApi } from "../providers/musicai";
+import {
+  JobTimeoutError,
+  type CreateJobInput,
+  type Job,
+  type MusicAiApi,
+  type PollLimits,
+} from "../providers/musicai";
 
 const FIXTURE = join(import.meta.dir, "../fixtures/song");
 
@@ -197,5 +202,28 @@ describe("runSurvey", () => {
     });
 
     await expect(run).rejects.toThrow(/returned no result files/);
+  });
+
+  test("leaves the job id on disk when the wait never finishes", async () => {
+    class StuckClient extends StubClient {
+      override async waitForJob(id: string): Promise<Job> {
+        throw new JobTimeoutError(id, "STARTED", 0);
+      }
+    }
+
+    const resultsDir = join(await mkdtemp(join(tmpdir(), "pitch-stuck-")), "results");
+    const run = runSurvey({
+      client: new StuckClient(),
+      workflow: "chart",
+      params: { inputUrl: "@audio" },
+      audioPath: join(FIXTURE, "lyrics.txt"),
+      lyricsPath: join(FIXTURE, "lyrics.txt"),
+      resultsDir,
+      rates: PUBLISHED_RATES,
+    });
+
+    await expect(run).rejects.toThrow(JobTimeoutError);
+    // The documented model is create-then-poll, so the id must outlive the run.
+    expect(await Bun.file(join(resultsDir, "job.json")).json()).toEqual({ id: "job-1" });
   });
 });

@@ -17,12 +17,14 @@
 
 import { readdir } from "node:fs/promises";
 import { buildSongChart } from "../chart/build";
+import { GUIDE_SAMPLE_RATE, guideSamples } from "../chart/guide";
 import type { AlignedUnit, ChartProviderInfo, ChartSource, PitchFrame, SongChart } from "../chart/types";
 import { JobFailedError, MusicAiError, type MusicAiApi } from "../providers/musicai";
 import { UnrecognizedOutputError, parseAlignmentOutput, parsePitchOutput } from "../providers/normalize";
 import { estimateCost, type Rate } from "./cost";
 import { UsageError } from "./errors";
 import { renderReport, type StageTiming } from "./report";
+import { writeWav } from "./wav";
 
 export { UsageError };
 
@@ -144,7 +146,7 @@ export function pickOutputs(files: readonly ResultFile[], lyricLines: readonly s
   const unrecognized: string[] = [];
   for (const file of files) {
     // Our own bookkeeping, never provider output.
-    if (file.name === "job.json" || file.name === "chart.json") continue;
+    if (file.name === "job.json" || file.name === "chart.json" || file.name === "guide.wav") continue;
     if (!looksStructured(file.bytes, file.name)) continue;
     const text = new TextDecoder().decode(file.bytes);
     const parsedAlignment: AlignedUnit[] | null = tryParse(() =>
@@ -163,6 +165,18 @@ async function stage<T>(timings: StageTiming[], label: string, work: () => Promi
   const value = await work();
   timings.push({ label, ms: performance.now() - started });
   return value;
+}
+
+/** chart.json and the guide track beside it, in the folder the caller chose. */
+async function writeChartFiles(
+  chart: SongChart,
+  chartPath: string,
+): Promise<{ chartPath: string; guidePath: string }> {
+  const slash = chartPath.lastIndexOf("/");
+  const guidePath = `${slash < 0 ? "." : chartPath.slice(0, slash)}/guide.wav`;
+  await Bun.write(chartPath, JSON.stringify(chart, null, 2));
+  await writeWav(guidePath, guideSamples(chart), GUIDE_SAMPLE_RATE);
+  return { chartPath, guidePath };
 }
 
 /** null when the file is simply not this format; every other failure propagates. */
@@ -222,6 +236,8 @@ export interface SurveyResult {
   resultsDir: string;
   /** Where chart.json was written. */
   chartPath: string;
+  /** Where guide.wav (one sine tone per chart note) was written. */
+  guidePath: string;
   unrecognized: string[];
 }
 
@@ -264,6 +280,9 @@ export async function runSurvey(options: SurveyOptions): Promise<SurveyResult> {
   const jobId = await stage(timings, "job", () =>
     options.client.createJob({ name: title, workflow: options.workflow, params }),
   );
+  // On disk before the first poll: jobs run asynchronously on the service, so a
+  // run killed mid-wait still leaves the id `GET /job/:id` resumes from.
+  await Bun.write(`${options.resultsDir}/job.json`, JSON.stringify({ id: jobId }, null, 2));
   const job = await stage(timings, "wait", () => options.client.waitForJob(jobId));
   await Bun.write(`${options.resultsDir}/job.json`, JSON.stringify(job.raw, null, 2));
 
@@ -305,8 +324,7 @@ export async function runSurvey(options: SurveyOptions): Promise<SurveyResult> {
   });
   const cost = estimateCost(source.duration, options.rates);
   const report = renderReport({ chart, timings, costUsd: cost.usd, costNote: cost.note });
-  const chartPath = `${options.resultsDir}/chart.json`;
-  await Bun.write(chartPath, JSON.stringify(chart, null, 2));
+  const written = await writeChartFiles(chart, `${options.resultsDir}/chart.json`);
 
   return {
     chart,
@@ -314,7 +332,7 @@ export async function runSurvey(options: SurveyOptions): Promise<SurveyResult> {
     timings,
     jobId,
     resultsDir: options.resultsDir,
-    chartPath,
+    ...written,
     unrecognized: picked.unrecognized,
   };
 }
@@ -368,15 +386,14 @@ export async function renderFolder(options: RenderOptions): Promise<SurveyResult
   });
   const cost = estimateCost(source.duration, options.rates);
   const report = renderReport({ chart, timings, costUsd: cost.usd, costNote: cost.note });
-  const outPath = options.outPath ?? `${options.dir}/chart.json`;
-  await Bun.write(outPath, JSON.stringify(chart, null, 2));
+  const written = await writeChartFiles(chart, options.outPath ?? `${options.dir}/chart.json`);
   return {
     chart,
     report,
     timings,
     jobId: "offline",
     resultsDir: options.dir,
-    chartPath: outPath,
+    ...written,
     unrecognized: picked.unrecognized,
   };
 }
