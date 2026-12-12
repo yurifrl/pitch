@@ -72,24 +72,33 @@ describe("youtubeWatchUrl", () => {
   });
 });
 
+/** The two caps every real download carries; the tests state them explicitly. */
+const CAPS = { maxSeconds: 600, maxBytes: 200 * 1_048_576 } as const;
+
 describe("buildYtDlpArgs", () => {
   test("asks for one song, in mp4, written under the job's folder", () => {
-    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/data/job-1" });
+    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/data/job-1", ...CAPS });
     expect(args).toContain("--no-playlist");
     expect(args[args.indexOf("-o") + 1]).toBe(join("/data/job-1", "source.%(ext)s"));
     expect(args[args.indexOf("--merge-output-format") + 1]).toBe("mp4");
     expect(args.at(-1)).toBe("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
   });
 
+  test("refuses a longer or bigger song before a byte is downloaded", () => {
+    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", maxSeconds: 300, maxBytes: 1024 });
+    expect(args[args.indexOf("--match-filter") + 1]).toBe("duration<=300");
+    expect(args[args.indexOf("--max-filesize") + 1]).toBe("1024");
+  });
+
   test("names the player client as one argument, and only when asked", () => {
-    const plain = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d" });
+    const plain = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", ...CAPS });
     expect(plain).not.toContain("--extractor-args");
-    const asked = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", client: "ios" });
+    const asked = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", client: "ios", ...CAPS });
     expect(asked[asked.indexOf("--extractor-args") + 1]).toBe("player_client=ios");
   });
 
   test("keeps a hostile link as one argument, never as a command", () => {
-    const args = buildYtDlpArgs({ url: HOSTILE, dir: "/data/job-1" });
+    const args = buildYtDlpArgs({ url: HOSTILE, dir: "/data/job-1", ...CAPS });
     expect(args.at(-1)).toBe(HOSTILE);
     expect(args.filter((arg) => arg === HOSTILE)).toHaveLength(1);
     expect(args.some((arg) => arg.includes("whoami") && arg !== HOSTILE)).toBe(false);
@@ -143,6 +152,11 @@ describe("ytDlpError", () => {
     expect(ytDlpError("ERROR: Video unavailable").code).toBe("youtube_unavailable");
     expect(ytDlpError("ERROR: Private video").code).toBe("youtube_unavailable");
     expect(ytDlpError("something else entirely").code).toBe("youtube_unavailable");
+  });
+
+  test("tells a song the downloader filtered out from a broken link", () => {
+    expect(ytDlpError("ERROR: The uploaded video does not pass filter (duration<=600)").code).toBe("too_long");
+    expect(ytDlpError("WARNING: File is larger than max-filesize (300.00MiB > 200.00MiB)").code).toBe("too_long");
   });
 
   test("carries a message the phone can show", () => {

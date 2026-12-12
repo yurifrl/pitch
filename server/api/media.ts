@@ -68,6 +68,10 @@ export interface YtDlpInput {
   readonly dir: string;
   /** The `player_client` to ask as, when one is named. */
   readonly client?: string;
+  /** The longest song accepted: a longer one is refused before it is fetched. */
+  readonly maxSeconds: number;
+  /** The largest song accepted, in bytes, refused the same way. */
+  readonly maxBytes: number;
 }
 
 /** The download command. Pure, so a test can read it without a network. */
@@ -81,6 +85,13 @@ export function buildYtDlpArgs(input: YtDlpInput): string[] {
     "30",
     "--retries",
     "3",
+    // Both caps are the downloader's own: a song the service would refuse is
+    // never paid for by the byte or by the minute. The probe below is the
+    // backstop for what yt-dlp cannot know before it starts.
+    "--match-filter",
+    `duration<=${input.maxSeconds}`,
+    "--max-filesize",
+    String(input.maxBytes),
     "--merge-output-format",
     "mp4",
     "-f",
@@ -196,6 +207,11 @@ export function ytDlpError(stderr: string): SongError {
   if (/confirm you'?re not a bot|sign in to confirm|HTTP Error 403|The current session has been rate-limited/i.test(stderr)) {
     return new SongError("youtube_blocked", "YouTube refused the download from this address");
   }
+  // The two caps are refused before anything is downloaded: the filter names a
+  // song that does not pass it, the size cap names the bytes it would have cost.
+  if (/does not pass filter|larger than max-filesize|exceeds max-filesize/i.test(stderr)) {
+    return new SongError("too_long", "the song is longer or bigger than this service accepts");
+  }
   if (/Video unavailable|This video is unavailable|Private video|members-only|has been removed|does not exist/i.test(stderr)) {
     return new SongError("youtube_unavailable", "YouTube has no such video");
   }
@@ -203,6 +219,10 @@ export function ytDlpError(stderr: string): SongError {
 }
 
 export interface MediaOptions {
+  /** The longest song accepted; the downloader refuses a longer one outright. */
+  readonly maxSeconds: number;
+  /** The largest song accepted, in bytes; the same cap the upload endpoint holds. */
+  readonly maxBytes: number;
   /** Overrides for the binaries; the image installs them on the path. */
   readonly ytDlp?: string;
   readonly ffmpeg?: string;
@@ -239,24 +259,26 @@ async function run(
   return { code, stdout, stderr };
 }
 
+/** What a tool said, both streams: a filtered-out song is named on stdout. */
 function clipped(run: Run): string {
-  const text = run.stderr.trim();
+  const text = `${run.stdout.trim()}\n${run.stderr.trim()}`.trim();
   return text.length > STDERR_LIMIT ? text.slice(-STDERR_LIMIT) : text;
 }
 
-export function songFetcher(options: MediaOptions = {}): SongFetcher {
+export function songFetcher(options: MediaOptions): SongFetcher {
   const ytDlp = options.ytDlp ?? "yt-dlp";
   const ffmpeg = options.ffmpeg ?? "ffmpeg";
   const ffprobe = options.ffprobe ?? "ffprobe";
   const clients = options.clients ?? ["default", "android", "ios", "web_safari"];
   const maxHeight = options.maxHeight ?? 240;
+  const { maxSeconds, maxBytes } = options;
   const log = options.log ?? (() => {});
 
   /** Download the song, trying one player client after another. */
   async function download(url: string, dir: string, signal: AbortSignal): Promise<string> {
     let complaint = "";
     for (const client of clients) {
-      const attempt = await run(ytDlp, buildYtDlpArgs({ url, dir, client }), DOWNLOAD_TIMEOUT_MS, signal);
+      const attempt = await run(ytDlp, buildYtDlpArgs({ url, dir, client, maxSeconds, maxBytes }), DOWNLOAD_TIMEOUT_MS, signal);
       if (attempt.code === 0) {
         const written = await readdir(dir);
         const found = written.find((name) => name.startsWith(`${SOURCE_STEM}.`) && !name.endsWith(".json") && !name.endsWith(".part"));

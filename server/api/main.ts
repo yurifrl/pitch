@@ -80,6 +80,8 @@ async function main(): Promise<void> {
   const store = diskStore(dataDir);
   const jobs = createJobs({
     fetchSong: songFetcher({
+      maxSeconds: limits.maxSeconds,
+      maxBytes: limits.maxUploadBytes,
       ...(process.env["YT_DLP_BIN"] === undefined ? {} : { ytDlp: process.env["YT_DLP_BIN"] }),
       ...(process.env["FFMPEG_BIN"] === undefined ? {} : { ffmpeg: process.env["FFMPEG_BIN"] }),
       ...(process.env["FFPROBE_BIN"] === undefined ? {} : { ffprobe: process.env["FFPROBE_BIN"] }),
