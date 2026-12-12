@@ -135,7 +135,12 @@ spec:
                   value: default,android,ios,web_safari
               volumes:
                 - name: data
-                  emptyDir: {}
+                  # A cap, not a reservation: the pod is evicted when it is hit,
+                  # which is the loud failure instead of filling the node. Room
+                  # for the four queued uploads at MAX_UPLOAD_MB, one job's
+                  # intermediates and a day of finished songs (~40 MB each).
+                  emptyDir:
+                    sizeLimit: 5Gi
               volumeMounts:
                 - name: data
                   mountPath: /data

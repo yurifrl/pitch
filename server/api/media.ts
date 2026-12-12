@@ -13,7 +13,7 @@
  * that knows what a video file is.
  */
 
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { STORE_FILES, SongError, type FetchSongInput, type FetchedSong, type SongFetcher } from "./jobs";
 
@@ -344,6 +344,11 @@ export function songFetcher(options: MediaOptions): SongFetcher {
       log(`ffmpeg: the audio failed: ${clipped(cut).split("\n").slice(-1)[0] ?? ""}`);
       throw new SongError("unsupported_media", "the audio could not be encoded");
     }
+
+    // Both cuts were made from it and nothing below reads it: a song is hundreds
+    // of megabytes the volume would otherwise hold until the ttl swept it.
+    await rm(source, { force: true });
+    await rm(join(dir, `${SOURCE_STEM}.info.json`), { force: true });
 
     return { audioPath, title, duration };
   };

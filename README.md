@@ -343,11 +343,10 @@ pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest`, the SHA and `v<version>` re
 
 `deploy/home-systems/pitch-api.yaml` is the ArgoCD Application: one Deployment, one Service, one
 VirtualService, one ExternalSecret (`pitch-api` in the `kubernetes` vault, holding `API_SECRET` and
-`PITCH_SECRET`), a 5Gi `longhorn-ha` claim for `/data`, and `1 replica` — `strategy: Recreate`,
-because two pods cannot share a `ReadWriteOnce` volume and a queue of one is not worth sharding.
-The chart supports both an `emptyDir` and a PVC (`volumes`/`volumeMounts` are free-form), and
-neither keeps a song across a rollout: boot deletes every job folder, because the queue's map is the
-only record of which folders are real. `PITCH_MODEL_URL` points at the in-cluster
+`PITCH_SECRET`), a 5Gi-capped `emptyDir` for `/data` — the cap evicts the pod rather than filling the
+node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. Nothing
+survives a restart: boot deletes every job folder, because the queue's map is the only record of
+which folders are real. `PITCH_MODEL_URL` points at the in-cluster
 Service, and the public host goes through the `tailscale` gateway like the model's, so a `.live`
 host would be the only thing exposed to the open internet — and it would be reachable by anyone with
 the shared secret, spending their own ElevenLabs key.
