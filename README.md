@@ -327,8 +327,8 @@ and a running song older than all three put together is failed as `internal` wit
 a call that never answers cannot wedge the queue. Finished songs are dropped after
 `JOB_TTL_MINUTES` (1440), on a sweep and on the read that finds them stale.
 
-What it does not do: it never downloads the whole video for a song it cannot serve (the format is
-capped at 480p and the served mp4 is scaled to `VIDEO_MAX_HEIGHT`, 240), and it never trusts what
+What it does not do: it never downloads a picture bigger than it serves (`VIDEO_MAX_HEIGHT`, 240,
+caps the yt-dlp format and the mp4 alike), and it never trusts what
 was pasted — a link is matched against YouTube's host list and rebuilt from the 11-character id, and
 yt-dlp runs with an argument list, never a shell, so neither a hostile link nor a hostile title can
 add a flag.

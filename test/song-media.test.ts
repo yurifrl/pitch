@@ -72,8 +72,8 @@ describe("youtubeWatchUrl", () => {
   });
 });
 
-/** The two caps every real download carries; the tests state them explicitly. */
-const CAPS = { maxSeconds: 600, maxBytes: 200 * 1_048_576 } as const;
+/** The caps every real download carries; the tests state them explicitly. */
+const CAPS = { maxSeconds: 600, maxBytes: 200 * 1_048_576, maxHeight: 240 } as const;
 
 describe("buildYtDlpArgs", () => {
   test("asks for one song, in mp4, written under the job's folder", () => {
@@ -85,9 +85,16 @@ describe("buildYtDlpArgs", () => {
   });
 
   test("refuses a longer or bigger song before a byte is downloaded", () => {
-    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", maxSeconds: 300, maxBytes: 1024 });
+    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", maxSeconds: 300, maxBytes: 1024, maxHeight: 240 });
     expect(args[args.indexOf("--match-filter") + 1]).toBe("duration<=300");
     expect(args[args.indexOf("--max-filesize") + 1]).toBe("1024");
+  });
+
+  test("asks for the height the chart configures, in every branch of the format", () => {
+    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", ...CAPS, maxHeight: 720 });
+    const format = args[args.indexOf("-f") + 1] ?? "";
+    expect(format.match(/height<=720/g)).toHaveLength(3);
+    expect(format).not.toContain("480");
   });
 
   test("names the player client as one argument, and only when asked", () => {

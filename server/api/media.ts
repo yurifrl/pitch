@@ -55,8 +55,18 @@ export function youtubeWatchUrl(raw: string): string | null {
   return `https://www.youtube.com/watch?v=${id}`;
 }
 
-/** What yt-dlp is asked for: a small mp4 that keeps a picture and a soundtrack. */
-const YT_DLP_FORMAT = "bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b";
+/**
+ * What yt-dlp is asked for: a small mp4 that keeps a picture and a soundtrack.
+ *
+ * The height is `VIDEO_MAX_HEIGHT`, the same cap the served mp4 is scaled to, so
+ * a picture is never fetched larger than the phone plays. The bare `/b` at the
+ * end is the escape hatch for a video with no stream under the cap; the probe and
+ * the byte cap still hold that one back.
+ */
+export function ytDlpFormat(maxHeight: number): string {
+  const under = `height<=${maxHeight}`;
+  return `bv*[${under}][ext=mp4]+ba[ext=m4a]/bv*[${under}]+ba/b[${under}]/b`;
+}
 
 /** Where the download lands, and where ffmpeg reads the title back from. */
 const SOURCE_STEM = "source";
@@ -72,6 +82,8 @@ export interface YtDlpInput {
   readonly maxSeconds: number;
   /** The largest song accepted, in bytes, refused the same way. */
   readonly maxBytes: number;
+  /** The tallest picture to fetch: the cap the served mp4 is scaled to. */
+  readonly maxHeight: number;
 }
 
 /** The download command. Pure, so a test can read it without a network. */
@@ -95,7 +107,7 @@ export function buildYtDlpArgs(input: YtDlpInput): string[] {
     "--merge-output-format",
     "mp4",
     "-f",
-    YT_DLP_FORMAT,
+    ytDlpFormat(input.maxHeight),
     "-o",
     join(input.dir, `${SOURCE_STEM}.%(ext)s`),
     "--write-info-json",
@@ -278,7 +290,12 @@ export function songFetcher(options: MediaOptions): SongFetcher {
   async function download(url: string, dir: string, signal: AbortSignal): Promise<string> {
     let complaint = "";
     for (const client of clients) {
-      const attempt = await run(ytDlp, buildYtDlpArgs({ url, dir, client, maxSeconds, maxBytes }), DOWNLOAD_TIMEOUT_MS, signal);
+      const attempt = await run(
+        ytDlp,
+        buildYtDlpArgs({ url, dir, client, maxSeconds, maxBytes, maxHeight }),
+        DOWNLOAD_TIMEOUT_MS,
+        signal,
+      );
       if (attempt.code === 0) {
         const written = await readdir(dir);
         const found = written.find((name) => name.startsWith(`${SOURCE_STEM}.`) && !name.endsWith(".json") && !name.endsWith(".part"));
