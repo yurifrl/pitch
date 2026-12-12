@@ -21,7 +21,12 @@ import { flattenPhrases, type FetchLike, type LyricTimer } from "../../timing/ty
 
 export type JobStatus = "queued" | "fetching" | "timing" | "pitch" | "building" | "done" | "failed";
 
-/** The codes the phone shows. The set is closed: anything else is `internal`. */
+/**
+ * The codes the phone shows. The set is closed: a job's failure carries one of
+ * the first eight, and the app answers the requests it refuses with `bad_request`,
+ * `unauthorized`, `not_found` or `busy` — the same shape, so one decoder on the
+ * phone reads every refusal this service can make.
+ */
 export type ErrorCode =
   | "youtube_blocked"
   | "youtube_unavailable"
@@ -30,7 +35,11 @@ export type ErrorCode =
   | "elevenlabs_key_refused"
   | "elevenlabs_failed"
   | "pitch_failed"
-  | "internal";
+  | "internal"
+  | "bad_request"
+  | "unauthorized"
+  | "not_found"
+  | "busy";
 
 /** A failure the pipeline already classified, raised by any port. */
 export class SongError extends Error {

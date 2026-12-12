@@ -312,11 +312,17 @@ the chart. Anything that stops it becomes one of a closed set of codes the phone
 `pitch_failed`, `internal`. A failure deletes the files at once and keeps only the record, so a
 phone can show why the song did not arrive.
 
+The requests the app refuses answer in the same shape, out of the same closed set: `bad_request`
+(`400` when the body is not JSON or a field is missing, `413` for lyrics past the limit or a file past
+`MAX_UPLOAD_MB`, `415` for a part that is not audio), `unauthorized` (`401`, no or wrong
+`X-Pitch-Secret`), `not_found` (`404` — no such song, chart, video or route) and `busy` (`429` — the
+queue is full, or an upload is already being read).
+
 One song at a time, on purpose: the service is a queue of one, with `MAX_QUEUED` (3) waiting behind
-it and a `429 busy` beyond that, because yt-dlp and a pitch pass are what the pod's CPU is for. An
-upload is held to the same rule one step earlier: only one is read at a time, because the body and
-the copy of the file are both in memory while it is, and the server turns away a body above
-`MAX_UPLOAD_MB` (200) plus the form's own overhead before the app sees it.
+it, because yt-dlp and a pitch pass are what the pod's CPU is for. An upload is held to the same rule
+one step earlier: only one is read at a time, because the body and the copy of the file are both in
+memory while it is, and the server turns away a body above `MAX_UPLOAD_MB` (200) plus the form's own
+overhead before the app sees it.
 
 `MAX_SONG_SECONDS` (600) and `MAX_UPLOAD_MB` are handed to yt-dlp as its own filters
 (`--match-filter duration<=…` and `--max-filesize`), so a song the service would refuse is never

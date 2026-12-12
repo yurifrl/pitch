@@ -32,9 +32,9 @@ const LYRICS_LIMIT = 20_000;
 /** A request the app can fix, answered in the same shape as a job failure. */
 export class RequestError extends Error {
   readonly status: 400 | 413 | 415 | 429;
-  readonly code: ErrorCode | "bad_request" | "busy";
+  readonly code: ErrorCode;
 
-  constructor(status: 400 | 413 | 415 | 429, code: ErrorCode | "bad_request" | "busy", message: string) {
+  constructor(status: 400 | 413 | 415 | 429, code: ErrorCode, message: string) {
     super(message);
     this.name = "RequestError";
     this.status = status;
