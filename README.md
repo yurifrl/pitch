@@ -344,8 +344,8 @@ modules) on `oven/bun` with ffmpeg, and installs yt-dlp as its **universal zipap
 version, checked against the release's `SHA2-256SUMS` on the file it downloads — it is pure Python,
 so one download serves both architectures. The container runs as uid 1000, so `runAsNonRoot` can be
 verified. `.github/workflows/pitch-api.yml` runs `bun test` and the typecheck first and only then
-pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest`, the SHA and `v<version>` read from
-`package.json`.
+pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest` and the commit SHA: the service carries no
+version of its own, so the commit is the version.
 
 `deploy/home-systems/pitch-api.yaml` is the ArgoCD Application: one Deployment, one Service, one
 VirtualService, one ExternalSecret (`pitch-api` in the `kubernetes` vault, holding `API_SECRET` and
