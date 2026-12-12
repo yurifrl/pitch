@@ -141,6 +141,7 @@ export function elevenLabsTimer(options: { apiKey: string; url?: string }): Lyri
         method: "POST",
         headers: { "xi-api-key": options.apiKey },
         body: form,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
       const body = await response.text();
       if (!response.ok) {

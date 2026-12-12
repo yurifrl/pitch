@@ -38,6 +38,9 @@ export const LIMITS: Limits = {
   maxUploadBytes: 200 * 1024 * 1024,
   maxQueued: 3,
   ttlMs: 24 * 60 * 60 * 1000,
+  fetchBudgetMs: 15 * 60_000,
+  timingBudgetMs: 3 * 60_000,
+  pitchBudgetMs: 10 * 60_000,
 };
 
 /**

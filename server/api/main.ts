@@ -19,6 +19,9 @@
  *   MAX_UPLOAD_MB       default 200
  *   MAX_QUEUED          default 3   (how many songs may wait behind the running one)
  *   JOB_TTL_MINUTES     default 1440 (how long a finished song stays on disk)
+ *   FETCH_BUDGET_MINUTES  default 15 (download plus the cuts made from it)
+ *   TIMING_BUDGET_MINUTES default 3  (one forced-alignment call)
+ *   PITCH_BUDGET_MINUTES  default 10 (one pitch call)
  *   VIDEO_MAX_HEIGHT    default 240
  *   YT_DLP_BIN / FFMPEG_BIN / FFPROBE_BIN   defaults yt-dlp / ffmpeg / ffprobe
  *   YT_DLP_CLIENTS      default default,android,ios,web_safari
@@ -84,6 +87,9 @@ async function main(): Promise<void> {
     maxUploadBytes: number("MAX_UPLOAD_MB", 200) * 1_048_576,
     maxQueued: number("MAX_QUEUED", 3),
     ttlMs: number("JOB_TTL_MINUTES", 1440) * 60_000,
+    fetchBudgetMs: number("FETCH_BUDGET_MINUTES", 15) * 60_000,
+    timingBudgetMs: number("TIMING_BUDGET_MINUTES", 3) * 60_000,
+    pitchBudgetMs: number("PITCH_BUDGET_MINUTES", 10) * 60_000,
   };
   const elevenLabsUrl = process.env["ELEVENLABS_URL"]?.trim() || undefined;
   const clients = (process.env["YT_DLP_CLIENTS"]?.trim() || "default,android,ios,web_safari")

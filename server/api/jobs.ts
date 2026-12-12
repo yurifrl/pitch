@@ -112,6 +112,12 @@ export interface Limits {
   readonly maxQueued: number;
   /** How long a finished job's files live, in milliseconds. */
   readonly ttlMs: number;
+  /** What one fetch may take: the download and the cuts ffmpeg makes from it. */
+  readonly fetchBudgetMs: number;
+  /** What ElevenLabs may take on one song, before the call is aborted. */
+  readonly timingBudgetMs: number;
+  /** What the pitch service may take, the same way. */
+  readonly pitchBudgetMs: number;
 }
 
 export interface JobDeps {
@@ -235,6 +241,26 @@ export function createJobs(deps: JobDeps): Jobs {
     for (const wake of waiters.splice(0)) wake();
   }
 
+  /**
+   * A job older than every step's budget put together is wedged: a call that
+   * never answers, or a tool that never exits. It is failed here so the slot is
+   * free for the songs behind it, and its signal is aborted so the call it was
+   * waiting on goes away too.
+   */
+  function abandon(work: Work): void {
+    const { job } = work;
+    if (job.status === "done" || job.status === "failed") return;
+    job.status = "failed";
+    job.error = { code: "internal", message: "the job took longer than its budgets allow" };
+    job.cancelled = true;
+    job.cancel.abort();
+    deps.log(`job ${job.id}: failed with internal (wedged)`);
+    void deps.store.remove(job.id).catch(() => {});
+    if (running !== work) return;
+    running = null;
+    pump();
+  }
+
   function pump(): void {
     if (running !== null) return;
     const work = pending.shift();
@@ -243,7 +269,17 @@ export function createJobs(deps: JobDeps): Jobs {
       return;
     }
     running = work;
+    // Every step's budget, plus the download they all wait on: past that the
+    // job cannot finish, whether the call is hung or a tool never exited.
+    const watchdog = setTimeout(
+      () => abandon(work),
+      deps.limits.fetchBudgetMs + deps.limits.timingBudgetMs + deps.limits.pitchBudgetMs,
+    );
+    watchdog.unref();
     void run(work).finally(() => {
+      clearTimeout(watchdog);
+      // The watchdog may already have freed the slot for the next song.
+      if (running !== work) return;
       running = null;
       pump();
     });
@@ -259,6 +295,11 @@ export function createJobs(deps: JobDeps): Jobs {
 
     function checkCancelled(): void {
       if (job.cancelled) throw new Cancelled();
+    }
+
+    /** The step's own ceiling, or the whole job's when the owner cancels. */
+    function budget(ms: number): AbortSignal {
+      return AbortSignal.any([job.cancel.signal, AbortSignal.timeout(ms)]);
     }
 
     try {
@@ -289,6 +330,7 @@ export function createJobs(deps: JobDeps): Jobs {
         durationSeconds: fetched.duration,
         fetch: deps.http,
         log: deps.log,
+        signal: budget(deps.limits.timingBudgetMs),
       });
       checkCancelled();
       const timed = timeLyrics(result, song.lyrics, {
@@ -302,7 +344,7 @@ export function createJobs(deps: JobDeps): Jobs {
 
       step("pitch");
       deps.log(`job ${job.id}: measuring the pitch line of ${syllables.length} syllables`);
-      const answer = await deps.pitch.pitch({ path: fetched.audioPath });
+      const answer = await deps.pitch.pitch({ path: fetched.audioPath }, budget(deps.limits.pitchBudgetMs));
       checkCancelled();
 
       step("building");
@@ -327,6 +369,8 @@ export function createJobs(deps: JobDeps): Jobs {
         await deps.store.remove(job.id).catch(() => {});
         return;
       }
+      // The watchdog may already have said why; its word stands.
+      if (job.error !== null) return;
       const { code, message } = describe(error, job.reached);
       job.status = "failed";
       job.error = { code, message };

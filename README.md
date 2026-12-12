@@ -313,11 +313,19 @@ the chart. Anything that stops it becomes one of a closed set of codes the phone
 phone can show why the song did not arrive.
 
 One song at a time, on purpose: the service is a queue of one, with `MAX_QUEUED` (3) waiting behind
-it and a `429 busy` beyond that, because yt-dlp and a pitch pass are what the pod's CPU is for.
-`MAX_SONG_SECONDS` (600) is checked against the probed length, before a second of alignment is
-spent; `MAX_UPLOAD_MB` (200) is checked against the declared `Content-Length` before the body is
-read and against the part after. Finished songs are dropped after `JOB_TTL_MINUTES` (1440), on a
-sweep and on the read that finds them stale.
+it and a `429 busy` beyond that, because yt-dlp and a pitch pass are what the pod's CPU is for. An
+upload is held to the same rule one step earlier: only one is read at a time, because the body and
+the copy of the file are both in memory while it is, and the server turns away a body above
+`MAX_UPLOAD_MB` (200) plus the form's own overhead before the app sees it.
+
+`MAX_SONG_SECONDS` (600) and `MAX_UPLOAD_MB` are handed to yt-dlp as its own filters
+(`--match-filter duration<=…` and `--max-filesize`), so a song the service would refuse is never
+downloaded; the probe repeats the length check when it lands, as the backstop. Every outbound call
+carries a ceiling of its own — `FETCH_BUDGET_MINUTES` (15) for the download and the cuts made from
+it, `TIMING_BUDGET_MINUTES` (3) for the aligner, `PITCH_BUDGET_MINUTES` (10) for the pitch service —
+and a running song older than all three put together is failed as `internal` with the slot freed, so
+a call that never answers cannot wedge the queue. Finished songs are dropped after
+`JOB_TTL_MINUTES` (1440), on a sweep and on the read that finds them stale.
 
 What it does not do: it never downloads the whole video for a song it cannot serve (the format is
 capped at 480p and the served mp4 is scaled to `VIDEO_MAX_HEIGHT`, 240), and it never trusts what

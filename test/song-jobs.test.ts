@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { QueueFullError } from "../server/api/jobs";
 import { TimingError } from "../timing/errors";
-import type { TimingResult } from "../timing/types";
-import { KEY, LIMITS, SONG_URL, chartOf, harness, timerThat } from "./song-fakes";
+import type { LyricTimer, TimerInput, TimingResult } from "../timing/types";
+import type { PitchAnswer } from "../pitch/client";
+import { KEY, LIMITS, SONG_URL, chartOf, harness, laTiming, timerThat } from "./song-fakes";
 
 describe("a full run against fakes", () => {
   test("builds the fixture's chart, note for note", async () => {
@@ -106,5 +107,82 @@ describe("the queue", () => {
     await jobs.prune();
     expect(jobs.get("j5")).toBeNull();
     expect(store.files.size).toBe(0);
+  });
+});
+
+describe("a call that never comes back", () => {
+  /** A timer that only settles when the signal the pipeline gave it aborts. */
+  function timerOnAbort(seen: { signal?: AbortSignal }): LyricTimer {
+    const { promise, reject } = Promise.withResolvers<TimingResult>();
+    return {
+      name: "elevenlabs",
+      model: "forced-alignment",
+      time: (input: TimerInput) => {
+        seen.signal = input.signal;
+        input.signal?.addEventListener("abort", () => reject(new Error("out of time")));
+        return promise;
+      },
+    };
+  }
+
+  test("the timing call carries its budget, and the job fails when it runs out", async () => {
+    const seen: { signal?: AbortSignal } = {};
+    const { jobs } = await harness({
+      limits: { ...LIMITS, timingBudgetMs: 5 },
+      timerFor: () => timerOnAbort(seen),
+    });
+    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    await jobs.idle();
+
+    expect(seen.signal?.aborted).toBe(true);
+    expect(jobs.get("j1")?.status).toBe("failed");
+    expect(jobs.get("j1")?.error?.code).toBe("elevenlabs_failed");
+  });
+
+  test("the pitch call carries its budget too, so DELETE-less hangs die there", async () => {
+    const seen: { signal?: AbortSignal } = {};
+    const { jobs } = await harness({
+      limits: { ...LIMITS, pitchBudgetMs: 5 },
+      pitch: {
+        health: () => Promise.reject(new Error("a run never asks for health")),
+        pitch: (_audio, signal) => {
+          const { promise, reject } = Promise.withResolvers<PitchAnswer>();
+          seen.signal = signal;
+          signal?.addEventListener("abort", () => reject(new Error("out of time")));
+          return promise;
+        },
+      },
+    });
+    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    await jobs.idle();
+
+    expect(seen.signal?.aborted).toBe(true);
+    expect(jobs.get("j1")?.error?.code).toBe("pitch_failed");
+  });
+
+  test("a wedged job is failed once its budgets are gone, and the slot is freed", async () => {
+    let asked = 0;
+    const { jobs } = await harness({
+      limits: { ...LIMITS, fetchBudgetMs: 5, timingBudgetMs: 5, pitchBudgetMs: 5 },
+      // The first song's timer never answers and ignores its signal; the second
+      // one is a normal run, which is what proves the slot came free.
+      timerFor: () => ({
+        name: "elevenlabs",
+        model: "forced-alignment",
+        time: (): Promise<TimingResult> => {
+          asked += 1;
+          return asked === 1 ? Promise.withResolvers<TimingResult>().promise : Promise.resolve(laTiming());
+        },
+      }),
+    });
+    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    jobs.create("j2", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    await jobs.idle();
+
+    const wedged = jobs.get("j1");
+    expect(wedged?.status).toBe("failed");
+    expect(wedged?.error?.code).toBe("internal");
+    expect(wedged?.error?.message).toContain("budgets");
+    expect(jobs.get("j2")?.status).toBe("done");
   });
 });

@@ -75,6 +75,8 @@ export interface TimerInput {
   fetch: FetchLike;
   /** One line per long step, printed by the command. */
   log?: (line: string) => void;
+  /** Aborts the request: the job was dropped, or the step's budget ran out. */
+  signal?: AbortSignal;
 }
 
 export interface LyricTimer {

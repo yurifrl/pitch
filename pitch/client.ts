@@ -55,8 +55,8 @@ export class PitchError extends Error {
 export interface PitchClient {
   /** What the service loaded, and on which device; throws when it is not ready. */
   health(): Promise<PitchHealth>;
-  /** The song's pitch line. */
-  pitch(audio: AudioInput): Promise<PitchAnswer>;
+  /** The song's pitch line. `signal` aborts the request when the job is dropped. */
+  pitch(audio: AudioInput, signal?: AbortSignal): Promise<PitchAnswer>;
 }
 
 export interface PitchClientOptions {
@@ -83,13 +83,14 @@ export function pitchClient(options: PitchClientOptions): PitchClient {
       return readHealth(body);
     },
 
-    async pitch(audio: AudioInput) {
+    async pitch(audio: AudioInput, signal?: AbortSignal) {
       const form = new FormData();
       form.append(AUDIO_FIELD, new Blob([await readAudio(audio)]), audioName(audio));
       const response = await send(`${base}/pitch`, {
         method: "POST",
         headers: { [SECRET_HEADER]: options.secret },
         body: form,
+        ...(signal === undefined ? {} : { signal }),
       });
       const body = await response.text();
       if (!response.ok) {
