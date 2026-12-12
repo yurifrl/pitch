@@ -165,7 +165,7 @@ describe("a live run", () => {
     const lyricsPath = resolve(liveDir, "words.txt");
     try {
       await mkdir(liveDir, { recursive: true });
-      // One second of silence: the run only needs a length it can probe.
+      // One second of silence; the length is stated below, so no ffprobe.
       await writeWav(audioPath, new Int16Array(8000), 8000);
       await Bun.write(lyricsPath, "la la\n");
 
@@ -196,7 +196,12 @@ describe("a live run", () => {
         "--lyrics", lyricsPath,
         "--out", liveDir,
       ]);
-      const live = await runSurvey({ options, env: { ELEVENLABS_API_KEY: "test" }, timer });
+      const live = await runSurvey({
+        options,
+        env: { ELEVENLABS_API_KEY: "test" },
+        timer,
+        durationSeconds: 1,
+      });
       expect(live.result.files.map((file) => basename(file))).toContain("lyrics.txt");
 
       // No --lyrics this time: the replay finds the file the live run wrote.

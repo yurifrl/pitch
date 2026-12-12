@@ -216,6 +216,11 @@ export interface SurveyOptions {
   log?: (line: string) => void;
   /** Answer without the service; a real run passes nothing. */
   timer?: LyricTimer;
+  /**
+   * The song's length, when it is already known. A real run leaves it out and
+   * probes the file; a test states it so the run needs no ffprobe.
+   */
+  durationSeconds?: number;
 }
 
 /** Time the lyrics and return the report text and the files written. */
@@ -229,9 +234,9 @@ export async function runSurvey(survey: SurveyOptions): Promise<{ result: Survey
   const lyrics = await Bun.file(options.lyricsPath).text();
   if (lyrics.trim() === "") throw new UsageError(`${options.lyricsPath} is empty`);
   const audio: AudioInput | null = options.audioPath === null ? null : { path: resolve(options.audioPath) };
-  const durationSeconds = audio === null ? 0 : await audioDuration(audio);
+  const probed = survey.durationSeconds ?? (audio === null ? 0 : await audioDuration(audio));
 
-  const result = await surveyOne(options, audio, durationSeconds, lyrics, env, log, survey.timer);
+  const result = await surveyOne(options, audio, probed, lyrics, env, log, survey.timer);
   const report = renderReport({
     title: `${basename(options.audioPath ?? options.fromDir ?? "song")} — ${result.timed.service}`,
     timed: result.timed,

@@ -2,8 +2,8 @@
 #
 # The suite runs from the repository root, because the server is one module tree
 # with the chart, the timing and the pitch client — a change to any of them can
-# break the service, and the tests never touch the network or the shell, so the
-# whole suite is what gates the image.
+# break the service. It never touches the network; the one test that shells out
+# to ffmpeg gets it installed below. The whole suite is what gates the image.
 name: pitch-api
 
 on:
@@ -51,6 +51,12 @@ jobs:
 
       - name: Typecheck
         run: bun run typecheck
+
+      # One test mixes the click track into the song for real; the runner image
+      # usually has ffmpeg, and installing it says so out loud instead of
+      # depending on that.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Run the suite
         run: bun test
