@@ -7,7 +7,7 @@
  * built, so a hostile id cannot read somebody else's song.
  */
 
-import { mkdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { STORE_FILES, type ByteRange, type FileStore, type ResultName, type StoreFile } from "./jobs";
 
@@ -51,6 +51,15 @@ export function diskStore(root: string): FileStore {
 
     async remove(id) {
       await rm(dir(id), { recursive: true, force: true });
+    },
+
+    // Only id-shaped folders: whatever else lives in the mounted volume is not
+    // this service's to delete.
+    async clear() {
+      const entries = await readdir(base, { withFileTypes: true });
+      const folders = entries.filter((entry) => entry.isDirectory() && ID.test(entry.name));
+      await Promise.all(folders.map((entry) => rm(join(base, entry.name), { recursive: true, force: true })));
+      return folders.length;
     },
   };
 }

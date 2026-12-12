@@ -4,8 +4,9 @@
  *
  * A song arrives, yt-dlp fetches it, ElevenLabs times the lyrics with the
  * caller's own key, the pitch service measures the line, and the chart comes out
- * beside a small mp4. The files live on the volume the deployment mounts, so a
- * restart does not lose the song the singer is about to hear.
+ * beside a small mp4. The files live on the volume the deployment mounts, and a
+ * restart drops them all: the queue's map is the truth, so boot sweeps the
+ * volume instead of adopting songs no process remembers.
  *
  * Settings, all of them required unless a default is shown:
  *
@@ -100,6 +101,11 @@ async function main(): Promise<void> {
   await mkdir(dataDir, { recursive: true });
 
   const store = diskStore(dataDir);
+  // The map in memory is the truth: whatever a previous process left on the
+  // volume is unreachable, so boot deletes it instead of leaving it there for
+  // good — nothing will ever serve or expire it otherwise.
+  const swept = await store.clear();
+  if (swept > 0) log(`boot: dropped the ${swept} folders a previous process left`);
   const jobs = createJobs({
     fetchSong: songFetcher({
       maxSeconds: limits.maxSeconds,
@@ -123,7 +129,7 @@ async function main(): Promise<void> {
   const app = createApp({ jobs, store, secret, maxUploadBytes: limits.maxUploadBytes, log });
 
   // Expired songs are cleared on a timer as well as when they are read, so a
-  // phone that never asks again does not keep a song on disk until a restart.
+  // phone that never asks again does not keep a song past its ttl.
   const sweep = setInterval(() => {
     void jobs.prune().catch((error: unknown) => log(`prune failed: ${String(error)}`));
   }, 60_000);

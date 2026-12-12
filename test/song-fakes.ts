@@ -108,6 +108,11 @@ export function memoryStore(): MemoryStore {
         if (name.startsWith(`${id}/`)) files.delete(name);
       }
     },
+    async clear() {
+      const folders = new Set([...files.keys()].map((name) => name.slice(0, name.indexOf("/"))));
+      files.clear();
+      return folders.size;
+    },
   };
 }
 

@@ -81,6 +81,12 @@ export interface FileStore {
   stat(id: string, name: ResultName): Promise<{ size: number } | null>;
   read(id: string, name: ResultName, range?: ByteRange): Promise<Uint8Array>;
   remove(id: string): Promise<void>;
+  /**
+   * Delete every job folder. Called once at boot: the map in memory is the
+   * truth, so a restart drops every song and the disk starts empty.
+   * Returns how many folders went.
+   */
+  clear(): Promise<number>;
 }
 
 /** What the song fetcher needs and returns. It owns whatever `dir` holds. */
