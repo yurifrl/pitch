@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
 import { SECRET_HEADER } from "../pitch/client";
 import { KEY_HEADER, createApp, parseRange } from "../server/api/app";
-import { STORE_FILES, type JobDeps } from "../server/api/jobs";
-import { KEY, SONG_URL, chartOf, harness, type Harness } from "./song-fakes";
+import { STORE_FILES, type FileStore, type JobDeps } from "../server/api/jobs";
+import { KEY, LIMITS, SONG_URL, chartOf, harness, type Harness } from "./song-fakes";
 
 const SECRET = "service-secret";
 
@@ -214,6 +214,90 @@ describe("a request the app can refuse", () => {
     });
     expect(response.status).toBe(413);
     expect(under.fake.store.files.size).toBe(0);
+  });
+
+  test("refuses a streamed upload that grows past the limit while it is read", async () => {
+    // No content-length, so the declared-size check cannot fire: the file's own
+    // size is what turns it away, once it has been read.
+    const under = await appUnderTest({ limits: { ...LIMITS, maxUploadBytes: 1024 } });
+    const boundary = "boundary-for-an-oversized-song";
+    const encoder = new TextEncoder();
+    const head = encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="lyrics"\r\n\r\nla\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="song.mp3"\r\n` +
+        "Content-Type: audio/mpeg\r\n\r\n",
+    );
+    const tail = encoder.encode(`\r\n--${boundary}--\r\n`);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(head);
+        controller.enqueue(new Uint8Array(4096));
+        controller.enqueue(tail);
+        controller.close();
+      },
+    });
+
+    const response = await under.app.request("/songs", {
+      method: "POST",
+      headers: {
+        [SECRET_HEADER]: SECRET,
+        [KEY_HEADER]: KEY,
+        "content-type": `multipart/form-data; boundary=${boundary}`,
+      },
+      body,
+    });
+    expect(response.status).toBe(413);
+    expect(errorCode(await response.json())).toBe("bad_request");
+    expect(under.fake.store.files.size).toBe(0);
+  });
+
+  test("takes one upload at a time, and answers busy to the next", async () => {
+    const fake = await harness();
+    let entered: () => void = () => {};
+    const reached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The gate sits where an upload spends its time, writing the file, so the
+    // second request really arrives while the first is still in flight.
+    const store: FileStore = {
+      ...fake.store,
+      put: async (id, name, bytes) => {
+        entered();
+        await held;
+        await fake.store.put(id, name, bytes);
+      },
+    };
+    const app = createApp({
+      jobs: fake.jobs,
+      store,
+      secret: SECRET,
+      maxUploadBytes: fake.deps.limits.maxUploadBytes,
+      log: fake.deps.log,
+    });
+    const post = async (): Promise<Response> => {
+      const form = new FormData();
+      form.set("lyrics", "la");
+      form.set("file", new File([new Uint8Array(8)], "song.mp3", { type: "audio/mpeg" }));
+      return await app.request("/songs", {
+        method: "POST",
+        headers: { [SECRET_HEADER]: SECRET, [KEY_HEADER]: KEY },
+        body: form,
+      });
+    };
+
+    const first = post();
+    await reached;
+    const second = await post();
+    expect(second.status).toBe(429);
+    expect(errorCode(await second.json())).toBe("busy");
+
+    release();
+    expect((await first).status).toBe(202);
+    await fake.jobs.idle();
   });
 
   test("refuses a create with no key, and a body that is not JSON", async () => {

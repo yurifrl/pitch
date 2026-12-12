@@ -18,6 +18,12 @@ import { youtubeWatchUrl } from "./media";
 /** The caller's ElevenLabs key, on the one request that needs it. */
 export const KEY_HEADER = "X-ElevenLabs-Key";
 
+/**
+ * Room over the upload cap for the form's own overhead: the server refuses a
+ * body above limit + this, and the app refuses a file above limit.
+ */
+export const UPLOAD_SLACK_BYTES = 1_048_576;
+
 /** The longest ElevenLabs key that could be real. */
 const KEY_LIMIT = 512;
 /** Lyrics longer than this are not a song's lyrics. */
@@ -25,10 +31,10 @@ const LYRICS_LIMIT = 20_000;
 
 /** A request the app can fix, answered in the same shape as a job failure. */
 export class RequestError extends Error {
-  readonly status: 400 | 413 | 415;
-  readonly code: ErrorCode | "bad_request";
+  readonly status: 400 | 413 | 415 | 429;
+  readonly code: ErrorCode | "bad_request" | "busy";
 
-  constructor(status: 400 | 413 | 415, code: ErrorCode | "bad_request", message: string) {
+  constructor(status: 400 | 413 | 415 | 429, code: ErrorCode | "bad_request" | "busy", message: string) {
     super(message);
     this.name = "RequestError";
     this.status = status;
@@ -137,22 +143,30 @@ export function createApp(deps: AppDeps): Hono {
     await next();
   });
 
-  app.post("/songs", async (c) => {
-    const key = c.req.header(KEY_HEADER)?.trim();
-    if (key === undefined || key === "") {
-      return c.json({ error: { code: "elevenlabs_key_refused", message: `send the caller's key in ${KEY_HEADER}` } }, 400);
-    }
-    if (key.length > KEY_LIMIT) {
-      return c.json({ error: { code: "elevenlabs_key_refused", message: "that key is too long to be one" } }, 400);
-    }
+  /**
+   * One upload in flight at a time: the body and a copy of the file are both in
+   * memory while it is read, so two at once holds two of everything.
+   */
+  let uploading = false;
 
-    const contentType = c.req.header("content-type") ?? "";
-    let song: NewSong;
-    let upload: File | undefined;
-    if (contentType.toLowerCase().startsWith("multipart/form-data")) {
+  const uploadLimit = `the upload is larger than ${Math.round(deps.maxUploadBytes / UPLOAD_SLACK_BYTES)} MB`;
+
+  async function jsonBody(c: Context): Promise<unknown> {
+    try {
+      return await c.req.json();
+    } catch {
+      throw new RequestError(400, "bad_request", "the request body is not JSON");
+    }
+  }
+
+  /** Read the upload into the job's folder, and describe the song it carries. */
+  async function receiveUpload(c: Context, id: string): Promise<NewSong> {
+    if (uploading) throw new RequestError(429, "busy", "another upload is still arriving");
+    uploading = true;
+    try {
       const declared = Number(c.req.header("content-length") ?? "0");
-      if (Number.isFinite(declared) && declared > deps.maxUploadBytes + 1_048_576) {
-        throw new RequestError(413, "bad_request", `the upload is larger than ${Math.round(deps.maxUploadBytes / 1_048_576)} MB`);
+      if (Number.isFinite(declared) && declared > deps.maxUploadBytes + UPLOAD_SLACK_BYTES) {
+        throw new RequestError(413, "bad_request", uploadLimit);
       }
       let form: FormData;
       try {
@@ -163,10 +177,10 @@ export function createApp(deps: AppDeps): Hono {
       const file = form.get("file");
       if (!(file instanceof File)) throw new RequestError(400, "bad_request", "send the song as the `file` part");
       if (file.size === 0) throw new RequestError(400, "unsupported_media", "the upload is empty");
-      if (file.size > deps.maxUploadBytes) {
-        throw new RequestError(413, "bad_request", `the upload is larger than ${Math.round(deps.maxUploadBytes / 1_048_576)} MB`);
-      }
-      upload = file;
+      if (file.size > deps.maxUploadBytes) throw new RequestError(413, "bad_request", uploadLimit);
+
+      // Written before the job is queued, so a full queue leaves no folder behind.
+      await deps.store.put(id, "upload", file);
       const pasted = textField(form, "youtubeUrl");
       const watch = pasted === undefined ? null : youtubeWatchUrl(pasted);
       if (pasted !== undefined && watch === null) {
@@ -177,25 +191,33 @@ export function createApp(deps: AppDeps): Hono {
         language: textField(form, "language"),
         title: textField(form, "title") ?? file.name.replace(/\.[^.]+$/, ""),
       });
-      song = { ...common, ...(watch === null ? {} : { youtubeUrl: watch }) };
-    } else {
-      let body: unknown;
-      try {
-        body = await c.req.json();
-      } catch {
-        throw new RequestError(400, "bad_request", "the request body is not JSON");
-      }
-      song = songFrom(body);
+      return { ...common, ...(watch === null ? {} : { youtubeUrl: watch }) };
+    } catch (error) {
+      await deps.store.remove(id).catch(() => {});
+      throw error;
+    } finally {
+      uploading = false;
+    }
+  }
+
+  app.post("/songs", async (c) => {
+    const key = c.req.header(KEY_HEADER)?.trim();
+    if (key === undefined || key === "") {
+      return c.json({ error: { code: "elevenlabs_key_refused", message: `send the caller's key in ${KEY_HEADER}` } }, 400);
+    }
+    if (key.length > KEY_LIMIT) {
+      return c.json({ error: { code: "elevenlabs_key_refused", message: "that key is too long to be one" } }, 400);
     }
 
-    // The id is minted here so an upload can be written into the folder the job
-    // will work in: the fetcher only ever finds its own files.
+    // The id is minted here so an upload is written into the folder the job will
+    // work in: the fetcher only ever finds its own files.
     const id = crypto.randomUUID();
-    if (upload !== undefined) await deps.store.put(id, "upload", upload);
+    const multipart = (c.req.header("content-type") ?? "").toLowerCase().startsWith("multipart/form-data");
+    const song = multipart ? await receiveUpload(c, id) : songFrom(await jsonBody(c));
     try {
       deps.jobs.create(id, song, key);
     } catch (error) {
-      if (upload !== undefined) await deps.store.remove(id).catch(() => {});
+      await deps.store.remove(id).catch(() => {});
       throw error;
     }
     deps.log(`job ${id}: queued`);

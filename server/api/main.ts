@@ -27,7 +27,7 @@
 import { mkdir } from "node:fs/promises";
 import { pitchClient } from "../../pitch/client";
 import { elevenLabsTimer } from "../../timing/elevenlabs";
-import { createApp } from "./app";
+import { UPLOAD_SLACK_BYTES, createApp } from "./app";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
 import { songFetcher } from "./media";
@@ -55,6 +55,22 @@ function number(name: string, fallback: number): number {
 
 function log(line: string): void {
   process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+}
+
+/**
+ * Whether the server turned a body away for its size.
+ *
+ * Bun raises `BodyTooLargeError` from `maxRequestBodySize`; the code and the
+ * message are checked as well, because the name is not written down anywhere.
+ */
+function oversizedBody(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { name, code, message } = error as { name?: unknown; code?: unknown; message?: unknown };
+  return (
+    name === "BodyTooLargeError" ||
+    code === "ERR_BODY_TOO_LARGE" ||
+    (typeof message === "string" && /body.{0,20}(larger|too large)/i.test(message))
+  );
 }
 
 async function main(): Promise<void> {
@@ -110,6 +126,24 @@ async function main(): Promise<void> {
   const server = Bun.serve({
     port,
     fetch: app.fetch,
+    // The server turns away a body larger than the upload plus the form's own
+    // overhead before the app ever sees it, and answers in the same JSON shape
+    // as every other refusal rather than with Bun's error page.
+    maxRequestBodySize: limits.maxUploadBytes + UPLOAD_SLACK_BYTES,
+    error(error) {
+      if (oversizedBody(error)) {
+        log("refused a body larger than the upload limit");
+        return Response.json(
+          { error: { code: "bad_request", message: "the upload is larger than this service accepts" } },
+          { status: 413 },
+        );
+      }
+      log(`unhandled: ${error instanceof Error ? error.message : String(error)}`);
+      return Response.json(
+        { error: { code: "internal", message: "the service could not handle that request" } },
+        { status: 500 },
+      );
+    },
     // A song is a few hundred megabytes in the worst case; the default ten
     // second idle timeout would cut a slow upload off mid-body.
     idleTimeout: 120,
