@@ -84,8 +84,8 @@ spec:
                 type: Recreate
               image:
                 repository: ghcr.io/yurifrl/pitch-api
-                tag: latest
-                pullPolicy: Always
+                tag: 75e97202308640b61b603d96df5197caa30d3d5e
+                pullPolicy: IfNotPresent
               containerPort: 8080
               # The container runs as the image's `bun` user (uid 1000); fsGroup
               # makes the emptyDir writable by it.
