@@ -125,8 +125,17 @@ spec:
                   value: "3"
                 - name: JOB_TTL_MINUTES
                   value: "1440"
+                # The ceilings every outbound call carries, and the sum of them
+                # plus the fetch budget is what fails a wedged job.
+                - name: FETCH_BUDGET_MINUTES
+                  value: "15"
+                - name: TIMING_BUDGET_MINUTES
+                  value: "3"
+                - name: PITCH_BUDGET_MINUTES
+                  value: "10"
                 # 240p: the phone draws a small video with the words over it, and
                 # the chart's timing comes from the audio, not from the picture.
+                # It caps the yt-dlp download and the served mp4 together.
                 - name: VIDEO_MAX_HEIGHT
                   value: "240"
                 # The extractor clients yt-dlp tries in turn: YouTube's default
