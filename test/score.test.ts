@@ -1,0 +1,219 @@
+import { describe, expect, test } from "bun:test";
+import { SingingScorer, centsFromTarget, colourFor, type ScorerOptions } from "../audio/score";
+import { PitchDetector } from "../audio/detector";
+import { PitchSmoother } from "../audio/smoother";
+import { frames, tone, VOICE_HARMONICS } from "../audio/synth";
+import { midiToHz } from "../chart/pitch";
+import type { ChartPhrase, ChartSyllable } from "../chart/types";
+
+const HOP = 0.01;
+
+/** A syllable holding one note per entry of `midis`, splitting its time evenly. */
+function syllable(text: string, start: number, end: number, midis: number[], kind: ChartSyllable["kind"] = "sung"): ChartSyllable {
+  const step = (end - start) / midis.length;
+  return {
+    text,
+    start,
+    end,
+    notes: midis.map((midi, i) => ({ midi, start: start + i * step, end: start + (i + 1) * step })),
+    confidence: 1,
+    wordStart: true,
+    kind,
+    edited: false,
+  };
+}
+
+/** Two phrases of three half-second syllables each, a second apart. */
+const PHRASES: ChartPhrase[] = [
+  { start: 0, end: 1.5, line: 0, syllables: [syllable("la", 0, 0.5, [60]), syllable("la", 0.5, 1, [62]), syllable("la", 1, 1.5, [64])] },
+  { start: 2.5, end: 4, line: 1, syllables: [syllable("do", 2.5, 3, [67]), syllable("re", 3, 3.5, [65]), syllable("mi", 3.5, 4, [64])] },
+];
+
+/** The chart's target at `t`, or null between notes. */
+function targetAt(phrases: ChartPhrase[], t: number): number | null {
+  for (const phrase of phrases)
+    for (const s of phrase.syllables) for (const note of s.notes) if (t >= note.start && t < note.end) return note.midi;
+  return null;
+}
+
+/** Feed a reading every 10 ms from 0 to `until`; `sing(t)` gives the singer's MIDI or null. */
+function perform(
+  sing: (t: number) => number | null,
+  options: ScorerOptions = {},
+  phrases = PHRASES,
+  until = 4.2,
+): SingingScorer {
+  const scorer = new SingingScorer({ phrases }, options);
+  for (let i = 0; i * HOP <= until; i++) {
+    const t = i * HOP;
+    const midi = sing(t);
+    scorer.feed(t, midi === null ? null : { midi });
+  }
+  return scorer;
+}
+
+const onPitch = (offset = 0, phrases = PHRASES) => (t: number) => {
+  const target = targetAt(phrases, t);
+  return target === null ? null : target + offset;
+};
+
+describe("colours", () => {
+  test("fold to the nearest octave, then split at 33 and 100 cents", () => {
+    expect(centsFromTarget(48.2, 60)).toBeCloseTo(20);
+    expect(centsFromTarget(71.7, 60)).toBeCloseTo(-30);
+    expect(colourFor(32.9)).toBe("green");
+    expect(colourFor(-33)).toBe("amber");
+    expect(colourFor(99.9)).toBe("amber");
+    expect(colourFor(100)).toBe("red");
+  });
+});
+
+describe("SingingScorer", () => {
+  test("on-pitch singing scores 100 with every syllable green and nothing missed", () => {
+    const result = perform(onPitch()).final();
+    expect(result.score).toBeCloseTo(100, 6);
+    expect(result.missed).toEqual([]);
+    expect(result.phrases.map((p) => p.greenShare)).toEqual([1, 1]);
+  });
+
+  test("singing an octave low, or two high, scores the same", () => {
+    const right = perform(onPitch()).final().score;
+    expect(perform(onPitch(-12)).final().score).toBeCloseTo(right, 9);
+    expect(perform(onPitch(24)).final().score).toBeCloseTo(right, 9);
+  });
+
+  test("a constant 50-cent offset is all amber and scores 50", () => {
+    const scorer = perform(onPitch(0.5));
+    const result = scorer.final();
+    expect(result.score).toBeCloseTo(50, 6);
+    for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(scorer.syllableState(p, s).colour).toBe("amber");
+    expect(result.missed.map((p) => p.index)).toEqual([0, 1]);
+  });
+
+  test("silence scores 0, every syllable red, every phrase missed", () => {
+    const scorer = perform(() => null);
+    const result = scorer.final();
+    expect(result.score).toBe(0);
+    expect(scorer.syllableState(0, 0).colour).toBe("red");
+    expect(result.missed.length).toBe(2);
+  });
+
+  test("the first 120 ms of each note are not judged", () => {
+    const wrongFor = (seconds: number) => (t: number) => {
+      const target = targetAt(PHRASES, t);
+      if (target === null) return null;
+      const note = PHRASES.flatMap((p) => p.syllables).find((s) => t >= s.start && t < s.end)!;
+      return t - note.start < seconds ? target + 3 : target;
+    };
+    // Wrong only inside the grace: perfect.
+    expect(perform(wrongFor(0.11)).final().score).toBeCloseTo(100, 6);
+    // Wrong for 220 ms: 100 of the 380 judged ms are red.
+    const scorer = perform(wrongFor(0.22));
+    const state = scorer.syllableState(0, 0);
+    expect(state.red).toBeCloseTo(0.1, 2);
+    expect(state.green).toBeCloseTo(0.28, 2);
+    expect(state.colour).toBe("green");
+    // Readings 10 ms apart: each syllable is right to within one reading.
+    for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(Math.abs(scorer.syllableState(p, s).red - 0.1)).toBeLessThan(0.011);
+    expect(Math.abs(scorer.final().score - (100 * 0.28) / 0.38)).toBeLessThan(1.5);
+  });
+
+  test("a spoken syllable is never scored", () => {
+    const phrases: ChartPhrase[] = [
+      { start: 0, end: 1.5, line: 0, syllables: [syllable("la", 0, 0.5, [60]), syllable("hey", 0.5, 1, [62], "spoken"), syllable("la", 1, 1.5, [64])] },
+    ];
+    const sing = (t: number) => (t >= 0.5 && t < 1 ? null : onPitch(0, phrases)(t));
+    const scorer = perform(sing, {}, phrases, 1.6);
+    expect(scorer.syllableState(0, 1).scored).toBe(false);
+    expect(scorer.syllableState(0, 1).score).toBeNull();
+    expect(scorer.final().score).toBeCloseTo(100, 6);
+    // Singing it badly changes nothing either.
+    const badly = perform((t) => (t >= 0.5 && t < 1 ? 50 : onPitch(0, phrases)(t)), {}, phrases, 1.6);
+    expect(badly.final().score).toBeCloseTo(100, 6);
+  });
+
+  test("the headphone delay is taken off before judging", () => {
+    // The app hears the singer 200 ms after they sing.
+    const late = (t: number) => onPitch()(t - 0.2);
+    const unaligned = perform(late).final().score;
+    expect(unaligned).toBeLessThan(95);
+    expect(perform(late, { latencyMs: 200 }).final().score).toBeCloseTo(100, 6);
+    // The wrong delay is no better than none.
+    expect(perform(late, { latencyMs: -200 }).final().score).toBeLessThan(unaligned);
+  });
+
+  test("a syllable with under 50 ms of singing is red, even when that singing was green", () => {
+    const sing = (t: number) => (t >= 0.2 && t < 0.24 ? 60 : t >= 0.5 ? onPitch()(t) : null);
+    const scorer = perform(sing);
+    const state = scorer.syllableState(0, 0);
+    expect(state.voiced).toBeLessThan(0.05);
+    expect(state.colour).toBe("red");
+    expect(state.score).toBe(0);
+    expect(scorer.final().score).toBeCloseTo((100 * 5) / 6, 6);
+  });
+
+  test("a syllable's colour is the colour of most of its voiced time", () => {
+    // 0.5..1 s targets 62: amber for 0.12..0.4 of it (280 ms), red after (100 ms).
+    const sing = (t: number) => (t >= 0.5 && t < 1 ? (t < 0.9 ? 62.6 : 64) : onPitch()(t));
+    const state = perform(sing).syllableState(0, 1);
+    expect(state.colour).toBe("amber");
+    expect(state.score).toBeCloseTo((0.5 * 0.28) / 0.38, 2);
+  });
+
+  test("a syllable over two notes is judged against each", () => {
+    const phrases: ChartPhrase[] = [{ start: 0, end: 1, line: 0, syllables: [syllable("o", 0, 1, [60, 64])] }];
+    expect(perform(onPitch(0, phrases), {}, phrases, 1.1).final().score).toBeCloseTo(100, 6);
+    expect(perform(() => 60, {}, phrases, 1.1).final().score).toBeCloseTo(50, 0);
+  });
+
+  test("reports live: colours and phrase results fill in as the song plays", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    expect(scorer.syllableState(0, 0)).toMatchObject({ done: false, colour: null });
+    let judgement = null;
+    for (let t = 0; t < 0.3; t += HOP) judgement = scorer.feed(t, { midi: 60.1 });
+    expect(judgement).toMatchObject({ phrase: 0, syllable: 0, target: 60, colour: "green", judged: true });
+    expect(scorer.syllableState(0, 0)).toMatchObject({ done: false, colour: "green" });
+    for (let t = 0.3; t < 1.6; t += HOP) scorer.feed(t, null);
+    expect(scorer.syllableState(0, 0).done).toBe(true);
+    expect(scorer.phraseResult(0)).toMatchObject({ done: true, missed: true, scored: true });
+    expect(scorer.phraseResult(1)).toMatchObject({ done: false, missed: false });
+    expect(scorer.final().missed.map((p) => p.index)).toEqual([0, 1]);
+  });
+});
+
+describe("microphone to score", () => {
+  /** Render the chart's notes as a voice-like tone, shifted by `offset` semitones. */
+  function render(sampleRate: number, offset: number): Float32Array {
+    const out = new Float32Array(Math.round(4.2 * sampleRate));
+    for (const s of PHRASES.flatMap((p) => p.syllables))
+      for (const note of s.notes) {
+        const part = tone(midiToHz(note.midi + offset), { sampleRate, seconds: note.end - note.start, harmonics: VOICE_HARMONICS, vibratoHz: 5.5, vibratoCents: 20 });
+        out.set(part, Math.round(note.start * sampleRate));
+      }
+    return out;
+  }
+
+  function scoreAudio(offset: number): number {
+    const sampleRate = 48000;
+    const size = 2048;
+    const hop = 480;
+    const detector = new PitchDetector();
+    const smoother = new PitchSmoother();
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    const signal = render(sampleRate, offset);
+    let start = 0;
+    for (const frame of frames(signal, size, hop)) {
+      // A frame's reading describes its middle.
+      scorer.feed((start + size / 2) / sampleRate, smoother.push(detector.detect(frame, sampleRate)));
+      start += hop;
+    }
+    return scorer.final().score;
+  }
+
+  test("a sung rendering of the chart scores above 90, and the same an octave lower", () => {
+    const right = scoreAudio(0);
+    console.log(`microphone to score: ${right.toFixed(2)} on pitch, ${scoreAudio(-12).toFixed(2)} an octave low`);
+    expect(right).toBeGreaterThan(90);
+    expect(Math.abs(scoreAudio(-12) - right)).toBeLessThan(1);
+  });
+});
