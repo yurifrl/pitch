@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { midiToHz } from "../chart/pitch";
 import { PitchDetector, type PitchReading } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
-import { frames, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "../audio/synth";
+import { frames, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
 
 const SIZE = 2048;
 const RATES = [44100, 48000] as const;

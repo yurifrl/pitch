@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { SingingScorer, centsFromTarget, colourFor, type ScorerOptions } from "../audio/score";
 import { PitchDetector } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
-import { frames, tone, VOICE_HARMONICS } from "../audio/synth";
+import { frames, tone, VOICE_HARMONICS } from "./synth";
 import { midiToHz } from "../chart/pitch";
 import type { ChartPhrase, ChartSyllable } from "../chart/types";
 

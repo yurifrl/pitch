@@ -1,5 +1,6 @@
 /**
  * Test signals: PCM for the detector and scorer tests. Pure; no I/O.
+ * Test-only: lives under test/ so nothing in the app ships it.
  * Every generator is deterministic, so a failing test fails the same way twice.
  */
 
