@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { midiToHz } from "../chart/pitch";
-import { frameSizeFor, PitchDetector, type PitchReading } from "../audio/detector";
+import { DEFAULT_MIN_RMS, frameSizeFor, PitchDetector, type PitchReading } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
 import { MicFrames } from "../audio/capture";
 import { frames, mix, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
@@ -106,6 +106,35 @@ describe("PitchDetector", () => {
       }
       expect(voiced(readAll(silence(sampleRate, 0.3).map(() => 0.3), sampleRate))).toEqual([]);
     }
+  });
+
+  test("calibrates the silence gate above the song's bleed, and still reads a louder voice", () => {
+    for (const sampleRate of [16000, 48000]) {
+      const size = frameSizeFor(sampleRate);
+      // The song leaking from the headphones into the microphone: a melody, quiet.
+      const song = (seconds: number, start: number) => {
+        const notes = [330, 392, 294, 349].map((hz) => tone(hz, { sampleRate, seconds: seconds / 4, amplitude: 0.015, harmonics: VOICE_HARMONICS }));
+        const out = new Float32Array(notes.reduce((n, part) => n + part.length, 0));
+        notes.forEach((part, i) => out.set(part, i * part.length));
+        return out.subarray(Math.round(start * sampleRate));
+      };
+      const detector = new PitchDetector();
+      // Uncalibrated, the default gate lets the bleed through as singing.
+      expect(voiced(readAll(song(2, 0), sampleRate, detector)).length).toBeGreaterThan(50);
+      const gate = detector.calibrateNoiseFloor(frames(song(2, 0), size, size));
+      expect(gate).toBeGreaterThan(0.005);
+      expect(gate).toBeLessThan(0.03);
+      // Later in the song, at the same level: rejected.
+      expect(voiced(readAll(song(2, 0.3), sampleRate, detector))).toEqual([]);
+      // The singer over it, 16 dB louder: read.
+      const singing = mix(tone(220, { sampleRate, seconds: 1, amplitude: 0.1, harmonics: VOICE_HARMONICS }), song(1, 0));
+      const readings = readAll(singing, sampleRate, detector);
+      expect(readings.length).toBeGreaterThan(40);
+      for (const reading of readings) expect(Math.abs(centsFrom(reading!, 220))).toBeLessThan(10);
+    }
+    // Calibrated in silence, the gate stays at its default.
+    expect(new PitchDetector().calibrateNoiseFloor([silence(16000, 0.045)])).toBe(DEFAULT_MIN_RMS);
+    expect(new PitchDetector({ minRms: 0.01 }).calibrateNoiseFloor([])).toBe(0.01);
   });
 
   test("sizes frames at about 45 ms, never under two periods of the lowest pitch", () => {

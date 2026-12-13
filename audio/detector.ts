@@ -22,6 +22,12 @@ import { centsOff, hzToMidi } from "../chart/pitch";
 export const FRAME_SECONDS = 0.045;
 /** Lowest pitch reported unless the options say otherwise. */
 export const DEFAULT_MIN_HZ = 70;
+/** Default silence gate, RMS: about -50 dBFS. Never calibrated below this. */
+export const DEFAULT_MIN_RMS = 0.003;
+/** Calibration: the gate sits this many times above the measured bleed (6 dB). */
+export const NOISE_MARGIN = 2;
+/** Calibration measures the bleed at this quantile of frame levels, so one click does not raise the gate. */
+const NOISE_QUANTILE = 0.95;
 
 /**
  * Samples per analysis frame at `sampleRate`: about 45 ms, and never fewer
@@ -55,7 +61,10 @@ export interface DetectorOptions {
   clarityThreshold?: number;
   /** Key-maximum rule: the first peak at least `k` x the highest wins. Default 0.9. */
   k?: number;
-  /** Below this RMS level a frame is silence. Default 0.003 (about -50 dBFS). */
+  /**
+   * Silence gate: below this RMS level a frame is silence. Default
+   * `DEFAULT_MIN_RMS`; `calibrateNoiseFloor` sets it from the song's bleed.
+   */
   minRms?: number;
 }
 
@@ -64,7 +73,8 @@ export class PitchDetector {
   readonly maxHz: number;
   readonly clarityThreshold: number;
   readonly k: number;
-  readonly minRms: number;
+  /** The silence gate, RMS. Settable; see `calibrateNoiseFloor`. */
+  minRms: number;
 
   private frameSize = 0;
   private fftSize = 0;
@@ -84,7 +94,29 @@ export class PitchDetector {
     this.maxHz = options.maxHz ?? 1100;
     this.clarityThreshold = options.clarityThreshold ?? 0.8;
     this.k = options.k ?? 0.9;
-    this.minRms = options.minRms ?? 0.003;
+    this.minRms = options.minRms ?? DEFAULT_MIN_RMS;
+  }
+
+  /**
+   * Set the silence gate from frames of the microphone taken while the song
+   * plays in the headphones and the singer is silent (the headphone check):
+   * `margin` times the bleed level, measured as the 95th percentile of the
+   * frames' RMS (mean removed, as `detect` measures it), and never under
+   * `DEFAULT_MIN_RMS`. Returns the new gate. With no frames the gate is left
+   * as it is.
+   */
+  calibrateNoiseFloor(frames: Iterable<Float32Array>, margin = NOISE_MARGIN): number {
+    const levels: number[] = [];
+    for (const frame of frames) {
+      if (frame.length === 0) continue;
+      this.allocateFrame(frame.length);
+      levels.push(Math.sqrt(this.removeDc(frame) / frame.length));
+    }
+    if (levels.length === 0) return this.minRms;
+    levels.sort((a, b) => a - b);
+    const bleed = levels[Math.min(levels.length - 1, Math.floor(NOISE_QUANTILE * levels.length))]!;
+    this.minRms = Math.max(DEFAULT_MIN_RMS, margin * bleed);
+    return this.minRms;
   }
 
   /**
@@ -180,12 +212,7 @@ export class PitchDetector {
    * frame: that keeps a 45 ms frame at 48 kHz in a 4096-point FFT.
    */
   private allocate(size: number, maxLag: number): void {
-    if (size !== this.frameSize) {
-      this.frameSize = size;
-      this.x = new Float64Array(size);
-      this.nsdf = new Float64Array(size + 2);
-      this.peaks = new Int32Array(size);
-    }
+    this.allocateFrame(size);
     let fftSize = 1;
     while (fftSize < size + maxLag + 2) fftSize <<= 1;
     if (fftSize === this.fftSize) return;
@@ -205,6 +232,15 @@ export class PitchDetector {
       for (let b = 0; b < bits; b++) reversed |= ((i >>> b) & 1) << (bits - 1 - b);
       this.bitReverse[i] = reversed;
     }
+  }
+
+  /** Size the per-frame buffers for frames of `size` samples. */
+  private allocateFrame(size: number): void {
+    if (size === this.frameSize) return;
+    this.frameSize = size;
+    this.x = new Float64Array(size);
+    this.nsdf = new Float64Array(size + 2);
+    this.peaks = new Int32Array(size);
   }
 
   /**
