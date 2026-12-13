@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { midiToHz } from "../chart/pitch";
 import { PitchDetector, type PitchReading } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
-import { frames, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
+import { MicFrames } from "../audio/capture";
+import { frames, mix, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
 
 const SIZE = 2048;
 const RATES = [44100, 48000] as const;
@@ -95,6 +96,18 @@ describe("PitchDetector", () => {
     for (const reading of readAll(signal, sampleRate)) expect(Math.abs(centsFrom(reading!, 262))).toBeLessThan(10);
   });
 
+  test("reads through a DC offset, and a DC offset alone is silence", () => {
+    for (const sampleRate of RATES) {
+      const readings = readAll(sine(220, sampleRate, 0.3, 0.2).map((sample) => sample + 0.05), sampleRate);
+      expect(readings.length).toBeGreaterThan(5);
+      for (const reading of readings) {
+        expect(reading).not.toBeNull();
+        expect(Math.abs(centsFrom(reading!, 220))).toBeLessThan(5);
+      }
+      expect(voiced(readAll(silence(sampleRate, 0.3).map(() => 0.3), sampleRate))).toEqual([]);
+    }
+  });
+
   test("processes 1000 frames of 2048 samples in under 1.5 s", () => {
     const sampleRate = 48000;
     const signal = tone(220, { sampleRate, seconds: 2, harmonics: VOICE_HARMONICS, vibratoHz: 5, vibratoCents: 20 });
@@ -159,5 +172,54 @@ describe("PitchSmoother", () => {
     for (let i = 0; i < 4; i++) expect(smoother.push(null)).toBeNull();
     expect(smoother.push(reading(72))).toBeNull(); // a fresh onset, not an octave jump
     expect(smoother.push(reading(72))!.midi).toBe(72);
+  });
+});
+
+describe("MicFrames", () => {
+  /** Write `signal` in `chunk`-sample pieces; detect on the latest frame every 10 ms. */
+  function stream(signal: Float32Array, sampleRate: number, mic: MicFrames, chunk = 128): Array<number | null> {
+    const detector = new PitchDetector();
+    const hop = Math.round(sampleRate / 100);
+    const out: Array<number | null> = [];
+    let next = mic.frameSize;
+    for (let at = 0; at < signal.length; at += chunk) {
+      mic.write(signal.subarray(at, Math.min(signal.length, at + chunk)));
+      if (at + chunk >= next) {
+        const frame = mic.frame();
+        out.push(frame && (detector.detect(frame, sampleRate)?.hz ?? null));
+        next += hop;
+      }
+    }
+    return out;
+  }
+
+  test("filters a slow rumble out of the stream, so the voice under it is read", () => {
+    const sampleRate = 48000;
+    const voice = () => tone(220, { sampleRate, seconds: 0.5, amplitude: 0.2, harmonics: VOICE_HARMONICS });
+    for (const [hz, amplitude] of [
+      [20, 0.2],
+      [30, 0.2],
+      [40, 0.1],
+    ] as const) {
+      const signal = mix(voice(), sine(hz, sampleRate, 0.5, amplitude));
+      // Unfiltered, the rumble hides the voice in some frames at least.
+      expect(readAll(signal, sampleRate).some((r) => r === null || Math.abs(centsFrom(r, 220)) > 5)).toBe(true);
+      const readings = stream(signal, sampleRate, new MicFrames(sampleRate, { frameSize: SIZE }));
+      expect(readings.length).toBeGreaterThan(20);
+      for (const hzRead of readings.slice(5)) expect(Math.abs(1200 * Math.log2(hzRead! / 220))).toBeLessThan(5);
+      // The rumble alone is not a voice.
+      expect(stream(sine(hz, sampleRate, 0.5, 0.3), sampleRate, new MicFrames(sampleRate, { frameSize: SIZE })).filter((r) => r !== null)).toEqual([]);
+    }
+  });
+
+  test("gives the same frame whatever the chunking", () => {
+    const sampleRate = 16000;
+    const signal = mix(tone(180, { sampleRate, seconds: 0.4, harmonics: VOICE_HARMONICS }), whiteNoise(sampleRate, 0.4, 0.05));
+    const whole = new MicFrames(sampleRate, { frameSize: 700 });
+    whole.write(signal);
+    const chunked = new MicFrames(sampleRate, { frameSize: 700 });
+    expect(chunked.frame()).toBeNull();
+    for (let at = 0, size = 1; at < signal.length; at += size, size = (size * 7) % 997 || 1) chunked.write(signal.subarray(at, at + size));
+    expect([...chunked.frame()!]).toEqual([...whole.frame()!]);
   });
 });

@@ -56,6 +56,8 @@ export class PitchDetector {
   private cos = new Float64Array(0);
   private sin = new Float64Array(0);
   private bitReverse = new Uint32Array(0);
+  /** The frame less its mean. */
+  private x = new Float64Array(0);
   private nsdf = new Float64Array(0);
   private peaks = new Int32Array(0);
   private readonly result: PitchReading = { hz: 0, midi: 0, cents: 0, clarity: 0 };
@@ -80,14 +82,14 @@ export class PitchDetector {
     const size = frame.length;
     if (size !== this.frameSize) this.allocate(size);
 
-    let energy = 0;
-    for (let i = 0; i < size; i++) energy += frame[i]! * frame[i]!;
+    const energy = this.removeDc(frame);
     if (energy === 0 || Math.sqrt(energy / size) < this.minRms) return null;
 
     const maxLag = Math.min(size - 2, Math.ceil(sampleRate / this.minHz) + 1);
     if (maxLag < 4) return null;
 
-    this.autocorrelate(frame);
+    const x = this.x;
+    this.autocorrelate();
     const nsdf = this.nsdf;
     const re = this.re;
 
@@ -95,7 +97,7 @@ export class PitchDetector {
     // overlap, kept as a running total.
     let m = 2 * energy;
     for (let t = 0; t <= maxLag + 1; t++) {
-      if (t > 0) m -= frame[t - 1]! * frame[t - 1]! + frame[size - t]! * frame[size - t]!;
+      if (t > 0) m -= x[t - 1]! * x[t - 1]! + x[size - t]! * x[size - t]!;
       nsdf[t] = m > 0 ? (2 * re[t]!) / m : 0;
     }
 
@@ -160,6 +162,7 @@ export class PitchDetector {
     this.fftSize = fftSize;
     this.re = new Float64Array(fftSize);
     this.im = new Float64Array(fftSize);
+    this.x = new Float64Array(size);
     this.nsdf = new Float64Array(size + 2);
     this.peaks = new Int32Array(size);
     this.cos = new Float64Array(fftSize / 2);
@@ -178,14 +181,36 @@ export class PitchDetector {
   }
 
   /**
-   * Linear autocorrelation of `frame` into `re[0..size)`: zero-pad to twice
+   * Copy `frame` into `x` less its mean, and return the energy of the result.
+   * A DC offset (cheap microphones, some Bluetooth headsets) would otherwise
+   * lift the whole NSDF and hide its peaks; subtracting a constant leaves the
+   * periodicity untouched. Rumble below the lowest sung pitch is a stream
+   * property and is filtered on the stream, before framing: see `MicFrames`.
+   */
+  private removeDc(frame: Float32Array): number {
+    const x = this.x;
+    const n = frame.length;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += frame[i]!;
+    const mean = sum / n;
+    let energy = 0;
+    for (let i = 0; i < n; i++) {
+      const v = frame[i]! - mean;
+      x[i] = v;
+      energy += v * v;
+    }
+    return energy;
+  }
+
+  /**
+   * Linear autocorrelation of `x` into `re[0..size)`: zero-pad to twice
    * the length, FFT, take the power spectrum, FFT again. The power spectrum
    * is real and even, so the second forward FFT equals the inverse up to 1/N.
    */
-  private autocorrelate(frame: Float32Array): void {
-    const { re, im, fftSize } = this;
-    for (let i = 0; i < frame.length; i++) re[i] = frame[i]!;
-    re.fill(0, frame.length);
+  private autocorrelate(): void {
+    const { re, im, fftSize, x, frameSize } = this;
+    re.set(x);
+    re.fill(0, frameSize);
     im.fill(0);
     this.fft();
     for (let i = 0; i < fftSize; i++) {
@@ -194,7 +219,7 @@ export class PitchDetector {
     }
     this.fft();
     const scale = 1 / fftSize;
-    for (let i = 0; i < frame.length; i++) re[i] = re[i]! * scale;
+    for (let i = 0; i < frameSize; i++) re[i] = re[i]! * scale;
   }
 
   /** In-place iterative radix-2 FFT of `re` + i `im`. */
