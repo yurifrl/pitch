@@ -83,6 +83,16 @@ describe("layoutPhrase", () => {
     }
   });
 
+  test("two tucks in a row never land a word on one two places back", () => {
+    // Each word is rows away from the one before, so each may tuck; the first
+    // and the third share a row, and the narrow word between them is no room.
+    const syllables = [word("vi", 0, 72), word("a", 0.5, 48), word("as", 1, 72)];
+    const screen = only(layoutPhrase({ start: 0, end: 1.4, line: 0, syllables }, measure));
+    const [first, , third] = screen.syllables;
+
+    expect(third!.box.x).toBeGreaterThanOrEqual(first!.box.x + first!.box.width + 8 - 1e-6);
+  });
+
   test("the words share the width without leaving the stage", () => {
     const screen = only(layoutPhrase(line([60, 62, 64, 65]), measure));
     const { stage } = screen;
