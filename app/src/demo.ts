@@ -1,0 +1,111 @@
+/**
+ * The web preview's stand-in for a phone with songs on it and a server behind
+ * it. Only the web build uses it, and only when the page is opened with
+ * `?demo`: the screenshots compared against the mocks are taken that way, since
+ * the web has neither the phone's file system nor its secure storage.
+ *
+ * The fake server answers the real contract: `/health`, `POST /songs`, a job
+ * that moves one step every few seconds, and its two files. A link to the
+ * video id `bloqueado00` fails at the download as `youtube_blocked`, so the
+ * failure card can be looked at too.
+ */
+
+import type { FetchLike } from "./api/client";
+import type { SongChart } from "./shared/chart";
+import { SECRET_HEADER, type JobStatus, type JobView } from "./shared/contract";
+import type { SongFs } from "./storage/fs";
+import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
+import { SETTING_KEYS, type SecretStore } from "./settings/settings";
+
+export function isDemo(): boolean {
+  return typeof window !== "undefined" && typeof window.location !== "undefined" && /[?&]demo\b/.test(window.location.search);
+}
+
+const DEMO_SECRET = "demo-server-password";
+const STEP_MS = 4000;
+const STEPS: JobStatus[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
+
+function chartOf(title: string, duration: number): SongChart {
+  return {
+    version: 1,
+    source: { id: title, title, duration },
+    language: "pt",
+    provider: { name: "elevenlabs", builtAt: "2026-12-12T10:00:00.000Z" },
+    phrases: [],
+  };
+}
+
+const READY: { id: string; meta: Omit<SongMeta, "version" | "language" | "octaveShift">; mb: number }[] = [
+  { id: "sereno", meta: { title: "Sereno de abril", duration: 201, unsure: 4, addedAt: "2026-12-12T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 19 },
+  { id: "vem", meta: { title: "Vem que a luz", duration: 228, unsure: 0, addedAt: "2026-12-01T09:00:00Z", bestScore: 86, lastSungAt: "2026-12-12T21:00:00Z" }, mb: 22 },
+  { id: "cidade", meta: { title: "Cidade de vidro", duration: 252, unsure: 0, addedAt: "2026-11-20T09:00:00Z", bestScore: 72, lastSungAt: "2026-12-10T21:00:00Z" }, mb: 24 },
+  { id: "noite", meta: { title: "Noite comprida", duration: 185, unsure: 0, addedAt: "2026-11-02T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 17 },
+];
+
+/** Puts four sung songs and one being made on the preview's phone. */
+export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> {
+  for (const song of READY) {
+    const meta: SongMeta = { version: 1, language: "pt", octaveShift: 0, ...song.meta };
+    await fs.write(song.id, SONG_FILES.video, "x".repeat(song.mb * 1_000_000));
+    await fs.write(song.id, SONG_FILES.meta, JSON.stringify(meta));
+    await fs.write(song.id, SONG_FILES.chart, JSON.stringify(chartOf(meta.title, meta.duration)));
+  }
+  const pending: PendingJob = { id: "domingo", title: "Domingo lento", startedAt: new Date().toISOString() };
+  await fs.write(pending.id, SONG_FILES.job, JSON.stringify(pending));
+  await secrets.setSecret(SETTING_KEYS.secret, DEMO_SECRET);
+  await secrets.setSecret(SETTING_KEYS.elevenLabsKey, "sk_demo0000000000000000003f9c");
+}
+
+/** A song server in the page: each job walks the steps, `domingo` starting two steps in. */
+export function demoFetch(): FetchLike {
+  const started = new Map<string, { at: number; title: string; offset: number; blocked: boolean }>([
+    ["domingo", { at: Date.now(), title: "Domingo lento", offset: 2, blocked: false }],
+  ]);
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  return async (input, init) => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const url = new URL(input);
+    if (url.pathname === "/health") return json(200, { status: "ok" });
+    const headers = new Headers(init?.headers);
+    if (headers.get(SECRET_HEADER) !== DEMO_SECRET) return json(401, { error: { code: "unauthorized", message: "wrong secret" } });
+    if (init?.method === "POST" && url.pathname === "/songs") {
+      const id = `demo-${started.size}`;
+      const body = typeof init.body === "string" ? (JSON.parse(init.body) as { title?: string; youtubeUrl?: string }) : {};
+      const blocked = body.youtubeUrl?.includes("bloqueado00") ?? false;
+      started.set(id, { at: Date.now(), title: body.title ?? "Música do YouTube", offset: 0, blocked });
+      return json(202, { id });
+    }
+    const match = /^\/songs\/([^/]+)(\/video|\/chart)?$/.exec(url.pathname);
+    const job = match === null ? undefined : started.get(match[1] ?? "");
+    if (match === null || job === undefined) return json(404, { error: { code: "not_found", message: "no such song" } });
+    const id = match[1] ?? "";
+    if (init?.method === "DELETE") {
+      started.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    if (match[2] === "/video") return new Response("video", { status: 200 });
+    if (match[2] === "/chart") return new Response(JSON.stringify(chartOf(job.title, 200)), { status: 200 });
+    const at = Math.min(STEPS.length - 1, job.offset + Math.floor((Date.now() - job.at) / STEP_MS));
+    if (job.blocked && at >= 1) {
+      const failed: JobView = {
+        id,
+        status: "failed",
+        progress: 0.2,
+        title: job.title,
+        duration: null,
+        error: { code: "youtube_blocked", message: "YouTube refused the download from this address" },
+      };
+      return json(200, failed);
+    }
+    const status = STEPS[at] ?? "done";
+    const view: JobView = {
+      id,
+      status,
+      progress: at / (STEPS.length - 1),
+      title: job.title,
+      duration: 200,
+      ...(status === "done" ? { files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` } } : {}),
+    };
+    return json(200, view);
+  };
+}
