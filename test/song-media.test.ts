@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SongError } from "../server/api/jobs";
 import {
   AUDIO_FILE,
   buildAudioArgs,
@@ -8,7 +11,9 @@ import {
   buildVideoArgs,
   buildYtDlpArgs,
   JS_RUNTIME,
+  songFetcher,
   playerClientArg,
+  tail,
   youtubeWatchUrl,
   ytDlpError,
 } from "../server/api/media";
@@ -192,9 +197,71 @@ describe("ytDlpError", () => {
     expect(ytDlpError("WARNING: File is larger than max-filesize (300.00MiB > 200.00MiB)").code).toBe("too_long");
   });
 
+  test("calls a command line yt-dlp refused an internal fault, not a missing video", () => {
+    const refused = [
+      "Usage: yt-dlp [OPTIONS] URL [URL...]",
+      "",
+      'yt-dlp: error: wrong --extractor-args formatting; it should be IE_KEY:ARGS, not "player_client=web_safari"',
+    ].join("\n");
+    expect(ytDlpError(refused).code).toBe("internal");
+    expect(ytDlpError("yt-dlp: error: no such option: --bogus").code).toBe("internal");
+  });
+
+  test("calls a missing JavaScript runtime an internal fault", () => {
+    const stderr = [
+      "WARNING: [youtube] No supported JavaScript runtime could be found. Only deno is enabled by default",
+      "ERROR: [youtube] dQw4w9WgXcQ: Requested format is not available",
+    ].join("\n");
+    expect(ytDlpError(stderr).code).toBe("internal");
+  });
+
+  test("still names a refusal or a missing video when a runtime warning rides along", () => {
+    const warning = "WARNING: [youtube] No supported JavaScript runtime could be found.";
+    expect(ytDlpError(`${warning}\nERROR: Sign in to confirm you're not a bot`).code).toBe("youtube_blocked");
+    expect(ytDlpError(`${warning}\nERROR: Video unavailable`).code).toBe("youtube_unavailable");
+  });
+
   test("carries a message the phone can show", () => {
     expect(ytDlpError("ERROR: Sign in to confirm you're not a bot").message).toContain("refused");
     expect(ytDlpError("ERROR: Video unavailable").message).toContain("no such video");
   });
 });
 
+describe("tail", () => {
+  test("keeps the last lines of a complaint on one log line", () => {
+    expect(tail("a\n\n  b  \nc\nd\ne\nf\ng")).toBe("c | d | e | f | g");
+    expect(tail("one\ntwo\nthree", 1)).toBe("three");
+    expect(tail("")).toBe("");
+  });
+});
+
+describe("songFetcher's downloader", () => {
+  test("logs every failed client's own complaint and gives up with the mapped code", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pitch-ytdlp-"));
+    try {
+      // A stand-in yt-dlp that refuses its command line the way the real one did.
+      const fake = join(root, "yt-dlp");
+      await writeFile(
+        fake,
+        '#!/bin/sh\necho "Usage: yt-dlp [OPTIONS] URL [URL...]" >&2\necho "yt-dlp: error: wrong --extractor-args formatting" >&2\nexit 2\n',
+      );
+      await chmod(fake, 0o755);
+      const lines: string[] = [];
+      const fetchSong = songFetcher({ ...CAPS, ytDlp: fake, clients: ["default", "ios"], log: (line) => lines.push(line) });
+      const failure = await fetchSong({
+        dir: join(root, "job"),
+        youtubeUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        signal: new AbortController().signal,
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(SongError);
+      expect((failure as SongError).code).toBe("internal");
+      expect(lines).toEqual([
+        "yt-dlp: client default failed with 2: Usage: yt-dlp [OPTIONS] URL [URL...] | yt-dlp: error: wrong --extractor-args formatting",
+        "yt-dlp: client ios failed with 2: Usage: yt-dlp [OPTIONS] URL [URL...] | yt-dlp: error: wrong --extractor-args formatting",
+        "yt-dlp: giving up as internal: yt-dlp: error: wrong --extractor-args formatting",
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

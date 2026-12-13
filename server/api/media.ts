@@ -242,6 +242,11 @@ const STDERR_LIMIT = 4000;
  * the same as a link that points at nothing.
  */
 export function ytDlpError(stderr: string): SongError {
+  // yt-dlp refused the command line itself (exit 2): the service built a bad
+  // argument, which no other link or client would fix.
+  if (/^yt-dlp: error:|^Usage: yt-dlp/m.test(stderr)) {
+    return new SongError("internal", "the downloader was called wrongly");
+  }
   if (/confirm you'?re not a bot|sign in to confirm|HTTP Error 403|The current session has been rate-limited/i.test(stderr)) {
     return new SongError("youtube_blocked", "YouTube refused the download from this address");
   }
@@ -253,7 +258,25 @@ export function ytDlpError(stderr: string): SongError {
   if (/Video unavailable|This video is unavailable|Private video|members-only|has been removed|does not exist/i.test(stderr)) {
     return new SongError("youtube_unavailable", "YouTube has no such video");
   }
+  // Without a JS runtime YouTube's challenges go unsolved and formats go
+  // missing: the image is broken, not the link.
+  if (/No supported JavaScript runtime could be found/i.test(stderr)) {
+    return new SongError("internal", "the downloader has no JavaScript runtime");
+  }
   return new SongError("youtube_unavailable", "the download failed");
+}
+
+/** How many of a failed attempt's last lines go into its log line. */
+const TAIL_LINES = 5;
+
+/** The last lines of a tool's complaint, on one line, for the log. */
+export function tail(text: string, lines = TAIL_LINES): string {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .slice(-lines)
+    .join(" | ");
 }
 
 export interface MediaOptions {
@@ -330,11 +353,11 @@ export function songFetcher(options: MediaOptions): SongFetcher {
         continue;
       }
       complaint = clipped(attempt);
-      log(`yt-dlp: client ${client} failed with ${attempt.code}`);
+      log(`yt-dlp: client ${client} failed with ${attempt.code}: ${tail(complaint)}`);
       if (signal.aborted) throw new SongError("internal", "cancelled");
     }
     const failure = ytDlpError(complaint);
-    log(`yt-dlp: giving up: ${complaint.split("\n").slice(-1)[0] ?? ""}`);
+    log(`yt-dlp: giving up as ${failure.code}: ${tail(complaint, 1)}`);
     throw failure;
   }
 
