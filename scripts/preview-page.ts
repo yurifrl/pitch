@@ -112,6 +112,7 @@ export function renderPreview(page: PreviewPage): string {
 *{box-sizing:border-box}
 html,body{margin:0;background:#050607}
 .phone{position:relative;width:390px;height:844px;overflow:hidden;background:var(--bg);color:var(--ink);font-family:var(--ui);-webkit-font-smoothing:antialiased}
+.phone::before{content:"";position:absolute;inset:0;background:radial-gradient(90% 40% at 30% 42%,rgba(92,200,255,.06),transparent 70%)}
 .status{position:absolute;inset:0 0 auto 0;height:50px;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:0 30px 0 38px;font:600 16px/1 var(--ui);color:#fff}
 .island{position:absolute;left:50%;top:11px;width:122px;height:36px;margin-left:-61px;border-radius:20px;background:#000;z-index:21}
 .status .icons{display:flex;gap:6px;align-items:center}
@@ -121,7 +122,6 @@ html,body{margin:0;background:#050607}
 .pill small{font:600 9.5px var(--ui);letter-spacing:.12em;color:var(--ink3);text-transform:uppercase}
 .pill.ic{width:40px;height:40px;padding:0;border-radius:20px}
 .pill.on{border-color:rgba(92,200,255,.5);background:rgba(92,200,255,.12)}
-.pill.on svg{stroke:var(--voice)}
 .play{width:58px;height:58px;border-radius:29px;background:var(--cur);display:grid;place-items:center;box-shadow:0 6px 24px rgba(0,0,0,.5);flex:none}
 .chip{font:600 12px/1 var(--mono);padding:5px 7px;border-radius:7px;white-space:nowrap}
 .chip.ok{color:var(--ok);background:rgba(61,220,151,.13)} .chip.near{color:var(--near);background:rgba(255,194,71,.14)} .chip.off{color:var(--off);background:rgba(255,93,93,.13)}
@@ -132,10 +132,10 @@ html,body{margin:0;background:#050607}
 .pip{position:absolute;right:16px;top:58px;width:136px;height:77px;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.14);box-shadow:0 10px 30px rgba(0,0,0,.55)}
 .pip .bar{position:absolute;left:8px;right:8px;bottom:7px;height:2.5px;border-radius:2px;background:rgba(255,255,255,.25)}
 .pip .bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--cur);border-radius:2px}
-.pip .t1{position:absolute;left:10px;right:10px;top:9px;font:600 15px/1.2 var(--ui);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pip .t{position:absolute;left:10px;bottom:14px;font:600 10px var(--mono);color:rgba(255,255,255,.82);letter-spacing:.02em}
+.pip .t1{position:absolute;left:8px;right:8px;top:8px;font:600 12px/1.2 var(--ui);color:rgba(255,255,255,.92);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 6px rgba(0,0,0,.6)}
+.pip .t{position:absolute;left:8px;bottom:13px;font:600 9.5px var(--mono);color:rgba(255,255,255,.85)}
 .readout{position:absolute;left:18px;right:18px;top:146px;height:50px;display:flex;align-items:center;gap:10px}
-.readout .note{font:700 38px/1 var(--ui);letter-spacing:-.01em;min-width:58px}
+.readout .note{font:700 38px/1 var(--ui);letter-spacing:-.01em;min-width:52px}
 .readout .note sub{font-size:19px;vertical-align:baseline;color:var(--ink2);margin-left:1px}
 .readout .hint{font:500 12.5px/1.25 var(--ui);color:var(--ink2)}
 .readout .hint b{color:var(--ink);font-weight:600}
@@ -149,6 +149,10 @@ html,body{margin:0;background:#050607}
 .lyr .l1{font:600 19px/1.2 var(--ui);white-space:nowrap}
 .lyr .l1>span{margin:0 1px}
 .lyr .l2{font:500 14px/1.2 var(--ui);color:var(--ink3);margin-top:6px}
+/* The mock colours sung words by how they were sung; the page has no singer, so
+   a sung word is plain ink, a guessed one amber, and what is to come the mock's
+   quieter ink. */
+.lyr .up{color:var(--ink2)} .lyr .done{color:var(--ink)} .lyr .near{color:var(--near)}
 .curw{color:var(--bg);background:var(--cur);border-radius:6px;padding:0 5px;box-shadow:0 0 14px rgba(92,200,255,.45)}
 .mel{position:relative;display:inline-block}
 .mel svg{position:absolute;left:0;right:0;bottom:-6px;width:100%;height:7px;overflow:visible}
@@ -171,6 +175,11 @@ html,body{margin:0;background:#050607}
 #stage .sy[data-st="done"] .curve{stroke:var(--done)}
 #stage .sy[data-st="guess"] .curve{stroke:var(--near)}
 #stage .sy[data-st="now"] .curve{stroke:var(--cur);stroke-opacity:.9}
+/* The word under the clock: the mock's thick stretch line, filled in voice blue
+   as far as the clock has gone, whatever colour the word itself wears. */
+#stage .sy[data-on="1"] .curve{stroke-width:3.5}
+#stage .sy .sung{stroke:var(--voice);stroke-width:3.5;stroke-linecap:round;display:none}
+#stage .sy[data-on="1"] .sung{display:inline}
 #stage .sy .dot{fill:var(--up)}
 #stage .sy[data-st="done"] .dot{fill:var(--done)}
 #stage .sy[data-st="guess"] .dot{fill:var(--near)}
@@ -191,7 +200,7 @@ html,body{margin:0;background:#050607}
   <div class="island"></div>
 
   <div class="head"><div class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="3.09" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5 8 12l7 7"/></svg></div><div class="ttl"><b id="line"></b><span id="clock"></span></div></div>
-  <div class="pip"><svg width="136" height="77" viewBox="0 0 390 220" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0"><defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A1E24"/><stop offset="1" stop-color="#0B0D10"/></linearGradient></defs><rect width="390" height="220" fill="url(#pg)"/></svg><div class="t1" id="cardtitle"></div><div class="t" id="cardtime">0:00 / 0:00</div><div class="bar"><i id="pipbar"></i></div></div>
+  <div class="pip"><svg width="136" height="77" viewBox="0 0 390 220" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0"><defs><radialGradient id="pg1" cx="70%" cy="34%" r="60%"><stop offset="0" stop-color="#F59253"/><stop offset=".35" stop-color="#A8462C" stop-opacity=".6"/><stop offset="1" stop-color="#120F0E" stop-opacity="0"/></radialGradient><radialGradient id="pg2" cx="12%" cy="80%" r="60%"><stop offset="0" stop-color="#1E7F8E" stop-opacity=".9"/><stop offset="1" stop-color="#0B1A20" stop-opacity="0"/></radialGradient></defs><rect width="390" height="220" fill="#141012"/><rect width="390" height="220" fill="url(#pg2)"/><rect width="390" height="220" fill="url(#pg1)"/><path d="M0 176 C 80 162 150 184 230 170 S 340 162 390 172 L390 220 L0 220 Z" fill="#090809" opacity=".8"/></svg><div class="t1" id="cardtitle"></div><div class="t" id="cardtime">0:00 / 0:00</div><div class="bar"><i id="pipbar"></i></div></div>
 
   <div class="readout"><span class="note" id="note">—</span><span class="chip near" id="incerto" hidden>incerto</span>
     <span class="hint" id="alvo"></span>
@@ -210,8 +219,8 @@ html,body{margin:0;background:#050607}
     <div class="pill ic" id="prev" role="button" aria-label="frase anterior"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="2.70" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5a8 8 0 1 1 .2 5.5"/><path d="M3.5 4.5v5h5"/></svg></div>
     <div class="pill" id="speed" role="button" aria-label="velocidade">1×<small>vel</small></div>
     <div class="play" id="play" role="button" aria-label="tocar"><svg id="playon" width="18" height="20" viewBox="0 0 18 20"><path d="M2 1.5 16.5 10 2 18.5Z" fill="#0B0D10"/></svg><svg id="playoff" width="20" height="22" viewBox="0 0 20 22" style="display:none"><rect x="2" y="1" width="5.5" height="20" rx="2" fill="#0B0D10"/><rect x="12.5" y="1" width="5.5" height="20" rx="2" fill="#0B0D10"/></svg></div>
-    <div class="pill ic" id="trail" role="button" aria-label="linha da voz"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg></div>
-    <div class="pill ic" id="tone" role="button" aria-label="tom"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4Z"/><path d="M16.5 9a4.5 4.5 0 0 1 0 6"/></svg></div>
+    <div class="pill ic" id="trail" role="button" aria-label="esconder a linha da voz"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="2.54" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 5.2A9.8 9.8 0 0 1 12 5c5 0 9 5 9 7 0 .8-.7 2.2-2 3.6M6.4 6.6C4.3 8 3 10.3 3 12c0 2 4 7 9 7 1.6 0 3.1-.5 4.4-1.2"/><path d="M9.9 10a3 3 0 0 0 4.1 4.1"/></svg></div>
+    <div class="pill ic" id="tone" role="button" aria-label="tom"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 6v4h3l4 3V3L5 6H2Z" fill="#EFE8DA"/><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5" stroke="#EFE8DA" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg></div>
     <div class="pill" id="next" role="button" aria-label="próxima frase"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#EFE8DA" stroke-width="3.09" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 7-7 7M13 5l7 7-7 7"/></svg><small>frase</small></div>
   </div>
 
@@ -360,7 +369,7 @@ function build(pi, si) {
 
   const defs = mk('defs', {});
   defs.innerHTML =
-    '<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+    '<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
     + '<filter id="soft" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="7"/></filter>'
     + '<linearGradient id="trailg" x1="0" x2="1"><stop offset="0" stop-color="#5CC8FF" stop-opacity="0"/><stop offset=".4" stop-color="#5CC8FF" stop-opacity=".6"/><stop offset="1" stop-color="#9BE0FF"/></linearGradient>'
     + '<clipPath id="frame"><rect x="0" y="0" width="' + W + '" height="' + H + '"/></clipPath>'
@@ -454,8 +463,12 @@ function build(pi, si) {
   for (const line of screen.trail) {
     if (line.length < 2) continue;
     const d = smooth(line);
-    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .35, filter: 'url(#glow)', 'clip-path': 'url(#frame)' }, L.trail);
-    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': .8, filter: 'url(#glow)', 'clip-path': 'url(#before)' }, L.past);
+    // Ahead of the clock: a faint guide. Behind it: the mock's voice line, a wide
+    // soft halo under a 2.6px glowing stroke.
+    mk('path', { d: d, fill: 'none', stroke: '#5CC8FF', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-opacity': .22 }, L.trail);
+    const past = mk('g', { 'clip-path': 'url(#before)' }, L.past);
+    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 7, 'stroke-opacity': .3, filter: 'url(#soft)' }, past);
+    mk('path', { d: d, fill: 'none', stroke: 'url(#trailg)', 'stroke-width': 2.6, 'stroke-linecap': 'round', filter: 'url(#glow)' }, past);
   }
 
   // The measured pitch flattened and sorted by x, so the readout can ask what the
@@ -464,7 +477,10 @@ function build(pi, si) {
   for (const line of screen.trail) for (const point of line) specks.push(point);
   specks.sort((a, b) => a[0] - b[0]);
   live.nowLine = mk('line', { x1: 0, x2: 0, y1: 0, y2: H, stroke: 'rgba(247,241,228,.5)', 'stroke-width': 1.2, 'stroke-dasharray': '2 4' }, L.mark);
+  live.halo = mk('circle', { cx: 0, cy: 0, r: 12, fill: '#5CC8FF', 'fill-opacity': .3, filter: 'url(#soft)' }, L.mark);
   live.dot = mk('circle', { cx: 0, cy: 0, r: 6, fill: '#fff', stroke: '#5CC8FF', 'stroke-width': 2.5 }, L.mark);
+  // The mock's soft blue pill behind the word being sung.
+  live.glow = mk('rect', { x: 0, y: 0, width: 0, height: 0, rx: 22, fill: '#5CC8FF', 'fill-opacity': .12, filter: 'url(#soft)', display: 'none' }, L.back);
   live.nowTip = mk('path', { d: 'M-5,0 L5,0 L0,6 Z', fill: '#F7F1E4' }, L.top);
   live.pointer = mk('path', { d: 'M' + (S.gutter + 1) + ',0 l6,5 l-6,5 Z', fill: '#5CC8FF' }, L.gut);
 
@@ -575,12 +591,19 @@ function draw(t) {
     // a guessed word under the playhead is still the word being sung.
     if (liveNow !== null && t >= sy.start && t < sy.end) active = i;
   });
+  nodes.forEach((node, i) => {
+    const on = i === active;
+    if (node.on !== on) {
+      node.g.setAttribute('data-on', on ? '1' : '0');
+      node.on = on;
+    }
+  });
 
   for (const word of words) {
     let st = 'up';
     const syllables = screen.syllables.slice(word.from, word.to + 1);
     if (syllables.some((sy) => t >= sy.start && t < sy.end)) st = 'curw';
-    else if (syllables.every((sy) => t >= sy.end)) st = syllables.some((sy) => sy.unsure) ? 'near' : 'ok';
+    else if (syllables.every((sy) => t >= sy.end)) st = syllables.some((sy) => sy.unsure) ? 'near' : 'done';
     if (word.span.className !== st) word.span.className = st;
   }
 
@@ -621,22 +644,48 @@ function draw(t) {
   // playhead moves instead of lying over the stage in one piece.
   beforeRect.setAttribute('width', Math.max(0, Math.round(x)));
   live.dot.setAttribute('display', dotY === null ? 'none' : '');
+  live.halo.setAttribute('display', dotY === null ? 'none' : '');
   if (dotY !== null) {
     live.dot.setAttribute('cx', dotX);
     live.dot.setAttribute('cy', dotY);
+    live.halo.setAttribute('cx', dotX);
+    live.halo.setAttribute('cy', dotY);
+  }
+  // The word being sung: the mock's soft blue pill behind it, and its stretch
+  // line filled as far as the clock.
+  if (sung !== null && !sung.onStrip) {
+    const node = nodes[active];
+    const right = node.lx1 === null ? sung.x + sung.textWidth : node.lx1;
+    const h = Math.min(44, S.fontSize * 2);
+    live.glow.setAttribute('display', '');
+    live.glow.setAttribute('x', sung.x - 10);
+    live.glow.setAttribute('y', node.row - h / 2);
+    live.glow.setAttribute('width', right - sung.x + 20);
+    live.glow.setAttribute('height', h);
+    live.glow.setAttribute('rx', h / 2);
+    if (node.sung) node.sung.setAttribute('x2', Math.min(Math.max(x, node.lx0), node.lx1));
+  } else {
+    live.glow.setAttribute('display', 'none');
   }
 
   // The readout says what the chart knows and nothing more: the note of the
   // syllable under the playhead, or the next one coming when the clock sits in a
-  // gap, so the big note never disagrees with what is on the stage. "alvo" is
-  // only a label in the mock: the target row is marked in the gutter, not here.
+  // gap, so the big note never disagrees with what is on the stage. "alvo" names
+  // the row the phrase aims at, the one lit in the gutter.
   let sounding = active;
   if (sounding < 0) {
     sounding = screen.syllables.findIndex((sy) => sy.start > t);
   }
-  const current = sounding >= 0 ? screen.syllables[sounding].midi : null;
-  $('note').innerHTML = current === null ? '—' : sub(nn(current));
-  $('alvo').textContent = 'alvo';
+  // Inside a melisma the note is the one sounding now, not the syllable's first.
+  let current = sounding >= 0 ? screen.syllables[sounding].midi : null;
+  if (sounding === active && sounding >= 0) {
+    const note = screen.syllables[sounding].notes.find((n) => t >= n[2] && t < n[3]);
+    if (note) current = note[0];
+  }
+  const big = current === null ? '—' : sub(nn(current));
+  if ($('note').innerHTML !== big) $('note').innerHTML = big;
+  const aim = screen.target === null ? 'alvo' : 'alvo <b>' + nn(screen.target) + '</b>';
+  if ($('alvo').innerHTML !== aim) $('alvo').innerHTML = aim;
   const guessing = active >= 0 && screen.syllables[active].unsure;
   $('incerto').hidden = !guessing;
 
@@ -656,7 +705,7 @@ function draw(t) {
 let trailOn = true;
 $('trail').addEventListener('click', () => {
   trailOn = !trailOn;
-  $('trail').classList.toggle('on', trailOn);
+  $('trail').classList.toggle('on', !trailOn);
   if (L) L.trail.setAttribute('display', trailOn ? '' : 'none');
 });
 
