@@ -1,0 +1,225 @@
+/**
+ * The song server, as the phone calls it.
+ *
+ * Pure: it takes `fetch` and the server's address and secret, so the whole
+ * client runs in a test against a fake. Nothing here logs, and no error it
+ * raises carries a header: a message is built from the status and the server's
+ * own `error.code`, never from what was sent.
+ */
+
+import {
+  KEY_HEADER,
+  SECRET_HEADER,
+  isErrorCode,
+  type ErrorCode,
+  type JobView,
+  JOB_STATUSES,
+} from "../shared/contract";
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** Why a call failed: one of the server's own codes, or what went wrong before it could answer. */
+export type ApiFailure = ErrorCode | "network" | "bad_answer";
+
+export class ApiError extends Error {
+  readonly code: ApiFailure;
+  /** The HTTP status, or null when no answer arrived. */
+  readonly status: number | null;
+
+  constructor(code: ApiFailure, status: number | null, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/** Where the server is and the secret that opens it. */
+export interface ServerConfig {
+  readonly baseUrl: string;
+  readonly secret: string;
+}
+
+/** A file part as React Native's FormData takes it. */
+export interface NativeFilePart {
+  readonly uri: string;
+  readonly name: string;
+  readonly type: string;
+}
+
+/** A song picked from the device, ready to upload. */
+export interface UploadFile {
+  readonly name: string;
+  /** Bytes, when the picker knows. */
+  readonly size: number | null;
+  /** A Blob on the web, a `{ uri, name, type }` part on the phone. */
+  readonly part: Blob | NativeFilePart;
+}
+
+export type SongSource = { readonly kind: "youtube"; readonly url: string } | { readonly kind: "file"; readonly file: UploadFile };
+
+export interface NewSongRequest {
+  readonly source: SongSource;
+  readonly lyrics: string;
+  readonly language: "pt" | "en";
+  readonly title?: string;
+}
+
+/** A file the server serves, and what to send to fetch it. */
+export interface Download {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface PitchApi {
+  /** `GET /health`, the one call without the secret. Resolves when the server is up. */
+  health(): Promise<void>;
+  /**
+   * A tiny authenticated request: a job that cannot exist. `not_found` proves
+   * the secret was accepted; `unauthorized` that it was not.
+   */
+  checkSecret(): Promise<void>;
+  /** `POST /songs`; resolves to the job id. The key travels here and nowhere else. */
+  createSong(request: NewSongRequest, elevenLabsKey: string): Promise<string>;
+  job(id: string): Promise<JobView>;
+  /** Cancels a running job or deletes a finished one; an unknown id is not an error. */
+  cancel(id: string): Promise<void>;
+  /** A path the server gave (`files.video`), as something a downloader can fetch. */
+  download(path: string): Download;
+}
+
+/** The address as typed, cleaned to `scheme://host[:port][/path]` without a trailing slash, or null. */
+export function normalizeServerUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^\s/]+/i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.search !== "" || parsed.hash !== "") return null;
+  } catch {
+    return null;
+  }
+  return trimmed;
+}
+
+/** An id no job will ever have: the probe `checkSecret` asks for. */
+export const PROBE_ID = "00000000-0000-0000-0000-000000000000";
+
+async function failureOf(response: Response): Promise<ApiError> {
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    // Not JSON: a proxy page, or something that is not the song server.
+  }
+  const error = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  const message = typeof error === "object" && error !== null ? (error as { message?: unknown }).message : undefined;
+  if (isErrorCode(code)) {
+    return new ApiError(code, response.status, typeof message === "string" ? message : code);
+  }
+  return new ApiError("bad_answer", response.status, `the server answered ${response.status} without a code`);
+}
+
+function isJobView(value: unknown): value is JobView {
+  if (typeof value !== "object" || value === null) return false;
+  const job = value as Record<string, unknown>;
+  return (
+    typeof job["id"] === "string" &&
+    typeof job["status"] === "string" &&
+    (JOB_STATUSES as readonly string[]).includes(job["status"]) &&
+    typeof job["progress"] === "number"
+  );
+}
+
+export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi {
+  const base = normalizeServerUrl(config.baseUrl);
+  const auth = { [SECRET_HEADER]: config.secret };
+
+  async function call(path: string, init: RequestInit = {}): Promise<Response> {
+    if (base === null) throw new ApiError("network", null, "the server address is not a web address");
+    let response: Response;
+    try {
+      response = await fetch(`${base}${path}`, init);
+    } catch (error) {
+      // The cause is the platform's, and never holds a header; still, only its kind is kept.
+      const kind = error instanceof Error ? error.name : "error";
+      throw new ApiError("network", null, `the server could not be reached (${kind})`);
+    }
+    if (!response.ok) throw await failureOf(response);
+    return response;
+  }
+
+  async function json(response: Response): Promise<unknown> {
+    try {
+      return await response.json();
+    } catch {
+      throw new ApiError("bad_answer", response.status, "the server's answer is not JSON");
+    }
+  }
+
+  return {
+    async health() {
+      const body = await json(await call("/health"));
+      if (typeof body !== "object" || body === null || (body as { status?: unknown }).status !== "ok") {
+        throw new ApiError("bad_answer", 200, "the health answer is not the song server's");
+      }
+    },
+
+    async checkSecret() {
+      try {
+        await call(`/songs/${PROBE_ID}`, { headers: auth });
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "not_found") return;
+        throw error;
+      }
+      throw new ApiError("bad_answer", 200, "the server knows a job it cannot have");
+    },
+
+    async createSong(request, elevenLabsKey) {
+      const headers: Record<string, string> = { ...auth, [KEY_HEADER]: elevenLabsKey };
+      const fields: Record<string, string> = {
+        lyrics: request.lyrics,
+        language: request.language,
+        ...(request.title !== undefined && request.title.trim() !== "" ? { title: request.title.trim() } : {}),
+      };
+      let body: BodyInit;
+      if (request.source.kind === "youtube") {
+        headers["content-type"] = "application/json";
+        body = JSON.stringify({ youtubeUrl: request.source.url, ...fields });
+      } else {
+        // No content-type: the platform writes the multipart boundary itself.
+        const form = new FormData();
+        const { part, name } = request.source.file;
+        if (part instanceof Blob) form.append("file", part, name);
+        else form.append("file", part as unknown as Blob);
+        for (const [field, value] of Object.entries(fields)) form.append(field, value);
+        body = form;
+      }
+      const answer = await json(await call("/songs", { method: "POST", headers, body }));
+      const id = typeof answer === "object" && answer !== null ? (answer as { id?: unknown }).id : undefined;
+      if (typeof id !== "string" || id === "") throw new ApiError("bad_answer", 202, "the server gave no job id");
+      return id;
+    },
+
+    async job(id) {
+      const answer = await json(await call(`/songs/${encodeURIComponent(id)}`, { headers: auth }));
+      if (!isJobView(answer)) throw new ApiError("bad_answer", 200, "the job's state has an unknown shape");
+      return answer;
+    },
+
+    async cancel(id) {
+      try {
+        await call(`/songs/${encodeURIComponent(id)}`, { method: "DELETE", headers: auth });
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "not_found") return;
+        throw error;
+      }
+    },
+
+    download(path) {
+      if (base === null) throw new ApiError("network", null, "the server address is not a web address");
+      if (!path.startsWith("/")) throw new ApiError("bad_answer", null, "the server gave a file path that is not its own");
+      return { url: `${base}${path}`, headers: { ...auth } };
+    },
+  };
+}
