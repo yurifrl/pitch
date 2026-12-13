@@ -9,14 +9,31 @@
  * key-maximum rule (take the first peak within `k` of the highest) picks the
  * fundamental over its subharmonics and over a strong 2nd harmonic without
  * YIN's extra absolute-threshold tuning. It also needs only about two periods
- * in the window, which keeps 70 Hz readable in a 2048-sample frame.
+ * in the window, which keeps 70 Hz readable in a 45 ms frame.
  *
  * Speed: the autocorrelation inside the NSDF is computed with an FFT
  * (O(N log N)) instead of the direct O(N * lags) sum, into buffers allocated
- * once per frame size and reused, so a call allocates nothing.
+ * once per frame size and sample rate and reused, so a call allocates nothing.
  */
 
 import { centsOff, hzToMidi } from "../chart/pitch";
+
+/** Target length of an analysis frame. */
+export const FRAME_SECONDS = 0.045;
+/** Lowest pitch reported unless the options say otherwise. */
+export const DEFAULT_MIN_HZ = 70;
+
+/**
+ * Samples per analysis frame at `sampleRate`: about 45 ms, and never fewer
+ * than two periods of `minHz` (plus the two samples the peak interpolation
+ * needs). Not rounded to a power of two: the FFT pads on its own. The app
+ * sizes its capture buffer with this (`MicFrames` does by default), so a
+ * Bluetooth headset at 8 or 16 kHz gets a 45 ms window too, not the
+ * 128-256 ms a fixed 2048 samples would be.
+ */
+export function frameSizeFor(sampleRate: number, minHz = DEFAULT_MIN_HZ): number {
+  return Math.max(Math.round(FRAME_SECONDS * sampleRate), Math.ceil((2 * sampleRate) / minHz) + 2);
+}
 
 /** One pitch reading. */
 export interface PitchReading {
@@ -63,7 +80,7 @@ export class PitchDetector {
   private readonly result: PitchReading = { hz: 0, midi: 0, cents: 0, clarity: 0 };
 
   constructor(options: DetectorOptions = {}) {
-    this.minHz = options.minHz ?? 70;
+    this.minHz = options.minHz ?? DEFAULT_MIN_HZ;
     this.maxHz = options.maxHz ?? 1100;
     this.clarityThreshold = options.clarityThreshold ?? 0.8;
     this.k = options.k ?? 0.9;
@@ -80,13 +97,12 @@ export class PitchDetector {
    */
   detect(frame: Float32Array, sampleRate: number): PitchReading | null {
     const size = frame.length;
-    if (size !== this.frameSize) this.allocate(size);
+    const maxLag = Math.min(size - 2, Math.ceil(sampleRate / this.minHz) + 1);
+    if (maxLag < 4) return null;
+    this.allocate(size, maxLag);
 
     const energy = this.removeDc(frame);
     if (energy === 0 || Math.sqrt(energy / size) < this.minRms) return null;
-
-    const maxLag = Math.min(size - 2, Math.ceil(sampleRate / this.minHz) + 1);
-    if (maxLag < 4) return null;
 
     const x = this.x;
     this.autocorrelate();
@@ -154,17 +170,28 @@ export class PitchDetector {
     return result;
   }
 
-  /** Size every buffer for frames of `size` samples. Runs once per size. */
-  private allocate(size: number): void {
+  /**
+   * Size every buffer for frames of `size` samples read up to `maxLag`. Does
+   * nothing while both stay the same, so it runs once per frame size and
+   * sample rate.
+   *
+   * The FFT only has to be long enough that the circular autocorrelation does
+   * not wrap onto the lags read, `size + maxLag + 2`, rather than twice the
+   * frame: that keeps a 45 ms frame at 48 kHz in a 4096-point FFT.
+   */
+  private allocate(size: number, maxLag: number): void {
+    if (size !== this.frameSize) {
+      this.frameSize = size;
+      this.x = new Float64Array(size);
+      this.nsdf = new Float64Array(size + 2);
+      this.peaks = new Int32Array(size);
+    }
     let fftSize = 1;
-    while (fftSize < 2 * size) fftSize <<= 1;
-    this.frameSize = size;
+    while (fftSize < size + maxLag + 2) fftSize <<= 1;
+    if (fftSize === this.fftSize) return;
     this.fftSize = fftSize;
     this.re = new Float64Array(fftSize);
     this.im = new Float64Array(fftSize);
-    this.x = new Float64Array(size);
-    this.nsdf = new Float64Array(size + 2);
-    this.peaks = new Int32Array(size);
     this.cos = new Float64Array(fftSize / 2);
     this.sin = new Float64Array(fftSize / 2);
     for (let i = 0; i < fftSize / 2; i++) {

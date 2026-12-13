@@ -11,9 +11,11 @@
  * one frame to the next would belong to the wrong samples.
  */
 
+import { frameSizeFor } from "./detector";
+
 export interface MicFramesOptions {
-  /** Samples per frame. */
-  frameSize: number;
+  /** Samples per frame. Default `frameSizeFor(sampleRate)`, about 45 ms. */
+  frameSize?: number;
   /** High-pass corner, below the lowest sung pitch. Default 50 Hz. */
   highPassHz?: number;
 }
@@ -36,9 +38,9 @@ export class MicFrames {
   private y1 = 0;
   private y2 = 0;
 
-  constructor(sampleRate: number, options: MicFramesOptions) {
+  constructor(sampleRate: number, options: MicFramesOptions = {}) {
     this.sampleRate = sampleRate;
-    this.frameSize = options.frameSize;
+    this.frameSize = options.frameSize ?? frameSizeFor(sampleRate);
     this.ring = new Float32Array(this.frameSize);
     this.out = new Float32Array(this.frameSize);
     // Audio EQ Cookbook (R. Bristow-Johnson) high-pass, Q = 1/sqrt(2).

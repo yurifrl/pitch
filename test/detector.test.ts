@@ -1,17 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { midiToHz } from "../chart/pitch";
-import { PitchDetector, type PitchReading } from "../audio/detector";
+import { frameSizeFor, PitchDetector, type PitchReading } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
 import { MicFrames } from "../audio/capture";
 import { frames, mix, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
 
-const SIZE = 2048;
-const RATES = [44100, 48000] as const;
+/** Phone rates, and the 8 and 16 kHz of a Bluetooth headset's microphone. */
+const RATES = [8000, 16000, 44100, 48000] as const;
 
 /** Copies of every reading the detector gives over `signal`, 10 ms apart. */
 function readAll(signal: Float32Array, sampleRate: number, detector = new PitchDetector()): Array<PitchReading | null> {
   const hop = Math.round(sampleRate / 100);
-  return [...frames(signal, SIZE, hop)].map((frame) => {
+  return [...frames(signal, frameSizeFor(sampleRate), hop)].map((frame) => {
     const reading = detector.detect(frame, sampleRate);
     return reading && { ...reading };
   });
@@ -108,19 +108,55 @@ describe("PitchDetector", () => {
     }
   });
 
-  test("processes 1000 frames of 2048 samples in under 1.5 s", () => {
+  test("sizes frames at about 45 ms, never under two periods of the lowest pitch", () => {
+    expect(frameSizeFor(48000)).toBe(2160);
+    expect(frameSizeFor(44100)).toBe(1985);
+    expect(frameSizeFor(16000)).toBe(720);
+    expect(frameSizeFor(8000)).toBe(360);
+    expect(frameSizeFor(48000, 40)).toBe(2402); // two periods of 40 Hz beat 45 ms
+  });
+
+  test("reuses one detector across frame sizes and sample rates", () => {
+    const shared = new PitchDetector();
+    // [rate, Hz, frame size]: sizes change, and the same 1500 samples need a
+    // 2048-point FFT at 8 kHz but a 4096-point one at 48 kHz (longer lags).
+    const plan: Array<[number, number, number]> = [
+      [48000, 220, frameSizeFor(48000)],
+      [8000, 147, frameSizeFor(8000)],
+      [44100, 330, frameSizeFor(44100)],
+      [16000, 98, frameSizeFor(16000)],
+      [8000, 262, 1500],
+      [48000, 110, 1500],
+      [48000, 440, 2048],
+    ];
+    const cases = plan.map(([sampleRate, hz, size]) => ({
+      sampleRate,
+      hz,
+      frame: tone(hz, { sampleRate, seconds: 0.2, harmonics: VOICE_HARMONICS }).subarray(0, size),
+    }));
+    for (let round = 0; round < 2; round++)
+      for (const { sampleRate, hz, frame } of cases) {
+        const reading = shared.detect(frame, sampleRate);
+        expect(reading).not.toBeNull();
+        expect(Math.abs(centsFrom(reading!, hz))).toBeLessThan(5);
+        expect(reading).toEqual(new PitchDetector().detect(frame, sampleRate)!);
+      }
+  });
+
+  test("processes 1000 frames of 45 ms at 48 kHz in under 1.5 s", () => {
     const sampleRate = 48000;
+    const size = frameSizeFor(sampleRate);
     const signal = tone(220, { sampleRate, seconds: 2, harmonics: VOICE_HARMONICS, vibratoHz: 5, vibratoCents: 20 });
     const detector = new PitchDetector();
     const hop = 64;
     const views: Float32Array[] = [];
-    for (let i = 0; views.length < 1000; i = (i + hop) % (signal.length - SIZE)) views.push(signal.subarray(i, i + SIZE));
+    for (let i = 0; views.length < 1000; i = (i + hop) % (signal.length - size)) views.push(signal.subarray(i, i + size));
     for (let i = 0; i < 20; i++) detector.detect(views[i]!, sampleRate); // warm-up
     let found = 0;
     const started = performance.now();
     for (const view of views) if (detector.detect(view, sampleRate)) found++;
     const elapsed = performance.now() - started;
-    console.log(`detector: 1000 frames of ${SIZE} samples in ${elapsed.toFixed(1)} ms`);
+    console.log(`detector: 1000 frames of ${size} samples in ${elapsed.toFixed(1)} ms`);
     expect(found).toBe(1000);
     expect(elapsed).toBeLessThan(1500);
   });
@@ -204,11 +240,11 @@ describe("MicFrames", () => {
       const signal = mix(voice(), sine(hz, sampleRate, 0.5, amplitude));
       // Unfiltered, the rumble hides the voice in some frames at least.
       expect(readAll(signal, sampleRate).some((r) => r === null || Math.abs(centsFrom(r, 220)) > 5)).toBe(true);
-      const readings = stream(signal, sampleRate, new MicFrames(sampleRate, { frameSize: SIZE }));
+      const readings = stream(signal, sampleRate, new MicFrames(sampleRate));
       expect(readings.length).toBeGreaterThan(20);
       for (const hzRead of readings.slice(5)) expect(Math.abs(1200 * Math.log2(hzRead! / 220))).toBeLessThan(5);
       // The rumble alone is not a voice.
-      expect(stream(sine(hz, sampleRate, 0.5, 0.3), sampleRate, new MicFrames(sampleRate, { frameSize: SIZE })).filter((r) => r !== null)).toEqual([]);
+      expect(stream(sine(hz, sampleRate, 0.5, 0.3), sampleRate, new MicFrames(sampleRate)).filter((r) => r !== null)).toEqual([]);
     }
   });
 
