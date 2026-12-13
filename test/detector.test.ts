@@ -1,0 +1,163 @@
+import { describe, expect, test } from "bun:test";
+import { midiToHz } from "../chart/pitch";
+import { PitchDetector, type PitchReading } from "../audio/detector";
+import { PitchSmoother } from "../audio/smoother";
+import { frames, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "../audio/synth";
+
+const SIZE = 2048;
+const RATES = [44100, 48000] as const;
+
+/** Copies of every reading the detector gives over `signal`, 10 ms apart. */
+function readAll(signal: Float32Array, sampleRate: number, detector = new PitchDetector()): Array<PitchReading | null> {
+  const hop = Math.round(sampleRate / 100);
+  return [...frames(signal, SIZE, hop)].map((frame) => {
+    const reading = detector.detect(frame, sampleRate);
+    return reading && { ...reading };
+  });
+}
+
+function voiced(readings: Array<PitchReading | null>): PitchReading[] {
+  return readings.filter((r): r is PitchReading => r !== null);
+}
+
+/** Cents between a reading and `hz`. */
+function centsFrom(reading: PitchReading, hz: number): number {
+  return 1200 * Math.log2(reading.hz / hz);
+}
+
+describe("PitchDetector", () => {
+  for (const sampleRate of RATES) {
+    test(`reads 220 Hz as A3 and 440 Hz as A4 within 5 cents at ${sampleRate} Hz`, () => {
+      for (const [hz, midi] of [
+        [220, 57],
+        [440, 69],
+      ] as const) {
+        const readings = readAll(sine(hz, sampleRate, 0.3), sampleRate);
+        expect(readings.length).toBeGreaterThan(5);
+        for (const reading of readings) {
+          expect(reading).not.toBeNull();
+          expect(Math.round(reading!.midi)).toBe(midi);
+          expect(Math.abs(reading!.cents)).toBeLessThan(5);
+          expect(Math.abs(centsFrom(reading!, hz))).toBeLessThan(5);
+        }
+      }
+    });
+
+    test(`detects 80 Hz and 1000 Hz at ${sampleRate} Hz`, () => {
+      for (const hz of [80, 1000]) {
+        const readings = readAll(sine(hz, sampleRate, 0.3), sampleRate);
+        for (const reading of readings) {
+          expect(reading).not.toBeNull();
+          expect(Math.abs(centsFrom(reading!, hz))).toBeLessThan(5);
+        }
+      }
+    });
+
+    test(`reads a tone with a weak fundamental at the fundamental, not an octave up, at ${sampleRate} Hz`, () => {
+      // 2nd harmonic twice the fundamental's amplitude.
+      expect(VOICE_HARMONICS[1]!).toBeGreaterThan(VOICE_HARMONICS[0]!);
+      for (const hz of [110, 196, 330, 523.25]) {
+        const readings = readAll(tone(hz, { sampleRate, seconds: 0.3, harmonics: VOICE_HARMONICS }), sampleRate);
+        for (const reading of readings) {
+          expect(reading).not.toBeNull();
+          expect(Math.abs(centsFrom(reading!, hz))).toBeLessThan(5);
+        }
+      }
+    });
+
+    test(`returns null for silence and for white noise at ${sampleRate} Hz`, () => {
+      expect(voiced(readAll(silence(sampleRate, 0.3), sampleRate))).toEqual([]);
+      for (const seed of [1, 7, 42]) {
+        const readings = readAll(whiteNoise(sampleRate, 1, 0.5, seed), sampleRate);
+        expect(readings.length).toBeGreaterThan(50);
+        expect(voiced(readings)).toEqual([]);
+      }
+    });
+  }
+
+  test("covers 70 to 1100 Hz and nothing outside", () => {
+    const sampleRate = 48000;
+    for (const midi of [50, 55, 60, 65, 70, 75, 80, 84]) {
+      const hz = midiToHz(midi);
+      for (const reading of readAll(sine(hz, sampleRate, 0.1), sampleRate)) {
+        expect(Math.abs(reading!.midi - midi) * 100).toBeLessThan(5);
+      }
+    }
+    for (const hz of [72, 1080]) expect(voiced(readAll(sine(hz, sampleRate, 0.1), sampleRate)).length).toBeGreaterThan(0);
+    expect(voiced(readAll(sine(1400, sampleRate, 0.1), sampleRate))).toEqual([]);
+  });
+
+  test("ignores a quiet hiss under a sung tone", () => {
+    const sampleRate = 44100;
+    const signal = tone(262, { sampleRate, seconds: 0.3, harmonics: VOICE_HARMONICS });
+    const hiss = whiteNoise(sampleRate, 0.3, 0.02);
+    for (let i = 0; i < signal.length; i++) signal[i]! += hiss[i]!;
+    for (const reading of readAll(signal, sampleRate)) expect(Math.abs(centsFrom(reading!, 262))).toBeLessThan(10);
+  });
+
+  test("processes 1000 frames of 2048 samples in under 1.5 s", () => {
+    const sampleRate = 48000;
+    const signal = tone(220, { sampleRate, seconds: 2, harmonics: VOICE_HARMONICS, vibratoHz: 5, vibratoCents: 20 });
+    const detector = new PitchDetector();
+    const hop = 64;
+    const views: Float32Array[] = [];
+    for (let i = 0; views.length < 1000; i = (i + hop) % (signal.length - SIZE)) views.push(signal.subarray(i, i + SIZE));
+    for (let i = 0; i < 20; i++) detector.detect(views[i]!, sampleRate); // warm-up
+    let found = 0;
+    const started = performance.now();
+    for (const view of views) if (detector.detect(view, sampleRate)) found++;
+    const elapsed = performance.now() - started;
+    console.log(`detector: 1000 frames of ${SIZE} samples in ${elapsed.toFixed(1)} ms`);
+    expect(found).toBe(1000);
+    expect(elapsed).toBeLessThan(1500);
+  });
+});
+
+describe("PitchSmoother", () => {
+  test("keeps a 6 Hz +-30 cent vibrato within 35 cents of its centre", () => {
+    for (const sampleRate of RATES) {
+      const centre = 220;
+      const signal = tone(centre, { sampleRate, seconds: 2, harmonics: VOICE_HARMONICS, vibratoHz: 6, vibratoCents: 30 });
+      const smoother = new PitchSmoother();
+      const smoothed = voiced(readAll(signal, sampleRate).map((r) => smoother.push(r)));
+      expect(smoothed.length).toBeGreaterThan(150);
+      for (const reading of smoothed) expect(Math.abs(centsFrom(reading, centre))).toBeLessThan(35);
+    }
+  });
+
+  const reading = (midi: number): PitchReading => ({ hz: midiToHz(midi), midi, cents: 0, clarity: 0.95 });
+
+  test("waits for a new note to hold before reporting it", () => {
+    const smoother = new PitchSmoother();
+    expect(smoother.push(reading(60))).toBeNull(); // onset hold-off
+    expect(smoother.push(reading(60))!.midi).toBe(60);
+    for (let i = 0; i < 3; i++) smoother.push(reading(60));
+    const out = [64, 64, 64, 64, 64].map((m) => smoother.push(reading(m))!.midi);
+    expect(out[0]).toBe(60);
+    expect(out[1]).toBe(60);
+    expect(out.at(-1)).toBe(64);
+  });
+
+  test("drops a single-frame glitch", () => {
+    const smoother = new PitchSmoother();
+    const out = [60, 60, 60, 67, 60, 60].map((m) => smoother.push(reading(m)));
+    expect(out.slice(1).map((r) => r!.midi)).toEqual([60, 60, 60, 60, 60]);
+  });
+
+  test("folds back a brief octave jump, but believes one that holds", () => {
+    const smoother = new PitchSmoother();
+    for (let i = 0; i < 5; i++) smoother.push(reading(57));
+    expect(smoother.push(reading(69.1))!.midi).toBeCloseTo(57, 0);
+    expect(smoother.push(reading(57))!.midi).toBe(57);
+    const held = Array.from({ length: 12 }, () => smoother.push(reading(69))?.midi ?? null);
+    expect(held.at(-1)).toBe(69);
+  });
+
+  test("ends the note after a gap", () => {
+    const smoother = new PitchSmoother();
+    for (let i = 0; i < 5; i++) smoother.push(reading(60));
+    for (let i = 0; i < 4; i++) expect(smoother.push(null)).toBeNull();
+    expect(smoother.push(reading(72))).toBeNull(); // a fresh onset, not an octave jump
+    expect(smoother.push(reading(72))!.midi).toBe(72);
+  });
+});
