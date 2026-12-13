@@ -11,12 +11,11 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { SECRET_HEADER } from "../../pitch/client";
+import { KEY_HEADER, SECRET_HEADER } from "./contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
 
-/** The caller's ElevenLabs key, on the one request that needs it. */
-export const KEY_HEADER = "X-ElevenLabs-Key";
+export { KEY_HEADER };
 
 /**
  * Room over the upload cap for the form's own overhead: the server refuses a

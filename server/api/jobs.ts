@@ -18,28 +18,9 @@ import { PitchError, framesOf, type PitchClient } from "../../pitch/client";
 import { TimingError } from "../../timing/errors";
 import { timeLyrics } from "../../timing/lyrics";
 import { flattenPhrases, type FetchLike, type LyricTimer } from "../../timing/types";
+import type { ErrorCode, JobStatus, JobView } from "./contract";
 
-export type JobStatus = "queued" | "fetching" | "timing" | "pitch" | "building" | "done" | "failed";
-
-/**
- * The codes the phone shows. The set is closed: a job's failure carries one of
- * the first eight, and the app answers the requests it refuses with `bad_request`,
- * `unauthorized`, `not_found` or `busy` — the same shape, so one decoder on the
- * phone reads every refusal this service can make.
- */
-export type ErrorCode =
-  | "youtube_blocked"
-  | "youtube_unavailable"
-  | "too_long"
-  | "unsupported_media"
-  | "elevenlabs_key_refused"
-  | "elevenlabs_failed"
-  | "pitch_failed"
-  | "internal"
-  | "bad_request"
-  | "unauthorized"
-  | "not_found"
-  | "busy";
+export type { ErrorCode, JobStatus, JobView } from "./contract";
 
 /** A failure the pipeline already classified, raised by any port. */
 export class SongError extends Error {
@@ -158,18 +139,6 @@ export interface NewSong {
   readonly language?: string;
   /** The caller's own name for the song; the fetcher's title is the fallback. */
   readonly title?: string;
-}
-
-/** What `GET /songs/:id` answers. */
-export interface JobView {
-  readonly id: string;
-  readonly status: JobStatus;
-  /** 0..1: one step of the five between queued and done; done is 1. */
-  readonly progress: number;
-  readonly title: string | null;
-  readonly duration: number | null;
-  readonly error?: { readonly code: ErrorCode; readonly message: string };
-  readonly files?: { readonly video: string; readonly chart: string };
 }
 
 export interface Jobs {
