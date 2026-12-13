@@ -76,7 +76,10 @@ export interface YtDlpInput {
   readonly url: string;
   /** The job's folder. */
   readonly dir: string;
-  /** The `player_client` to ask as, when one is named. */
+  /**
+   * The `player_client` to ask as, when one is named. `default` is yt-dlp's own
+   * name for its default set, so it is passed through like any other.
+   */
   readonly client?: string;
   /** The longest song accepted: a longer one is refused before it is fetched. */
   readonly maxSeconds: number;
@@ -86,11 +89,34 @@ export interface YtDlpInput {
   readonly maxHeight: number;
 }
 
-/** The download command. Pure, so a test can read it without a network. */
+/**
+ * The JavaScript runtime yt-dlp solves YouTube's challenges with. Since late
+ * 2025 YouTube cannot be fully extracted without one; deno is the runtime
+ * yt-dlp recommends and enables by default, and the image installs it on the
+ * path. It is named anyway, so the command says what it depends on.
+ * https://github.com/yt-dlp/yt-dlp/wiki/EJS
+ */
+export const JS_RUNTIME = "deno";
+
+/**
+ * The value of `--extractor-args` for a player client. yt-dlp wants
+ * `IE_KEY:ARGS`; a bare `player_client=...` is a usage error (exit 2).
+ */
+export function playerClientArg(client: string): string {
+  return `youtube:player_client=${client}`;
+}
+
+/**
+ * The download command. Pure, so a test can read it without a network.
+ *
+ * Warnings are left on: they are where yt-dlp says a challenge could not be
+ * solved or a client was skipped, which is what a failed download needs to say.
+ */
 export function buildYtDlpArgs(input: YtDlpInput): string[] {
   const args = [
     "--no-playlist",
-    "--no-warnings",
+    "--js-runtimes",
+    JS_RUNTIME,
     "--no-progress",
     "--no-continue",
     "--socket-timeout",
@@ -113,7 +139,7 @@ export function buildYtDlpArgs(input: YtDlpInput): string[] {
     "--write-info-json",
     "--no-clean-info-json",
   ];
-  if (input.client !== undefined) args.push("--extractor-args", `player_client=${input.client}`);
+  if (input.client !== undefined) args.push("--extractor-args", playerClientArg(input.client));
   args.push(input.url);
   return args;
 }

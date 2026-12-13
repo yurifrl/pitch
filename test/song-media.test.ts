@@ -7,6 +7,8 @@ import {
   buildStreamsArgs,
   buildVideoArgs,
   buildYtDlpArgs,
+  JS_RUNTIME,
+  playerClientArg,
   youtubeWatchUrl,
   ytDlpError,
 } from "../server/api/media";
@@ -101,7 +103,31 @@ describe("buildYtDlpArgs", () => {
     const plain = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", ...CAPS });
     expect(plain).not.toContain("--extractor-args");
     const asked = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", client: "ios", ...CAPS });
-    expect(asked[asked.indexOf("--extractor-args") + 1]).toBe("player_client=ios");
+    expect(asked[asked.indexOf("--extractor-args") + 1]).toBe("youtube:player_client=ios");
+  });
+
+  test("scopes the player client to the youtube extractor, as IE_KEY:ARGS", () => {
+    // A bare `player_client=...` is a usage error: yt-dlp exits 2 before it
+    // looks at the link, which is how every client failed in production.
+    for (const client of ["default", "android", "ios", "web_safari"]) {
+      const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", client, ...CAPS });
+      const value = args[args.indexOf("--extractor-args") + 1] ?? "";
+      expect(value).toBe(`youtube:player_client=${client}`);
+      expect(value).toMatch(/^[a-z]+:[a-z_]+=[a-z_]+$/);
+    }
+    expect(playerClientArg("tv")).toBe("youtube:player_client=tv");
+  });
+
+  test("names deno as the JavaScript runtime that solves YouTube's challenges", () => {
+    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", ...CAPS });
+    expect(JS_RUNTIME).toBe("deno");
+    expect(args[args.indexOf("--js-runtimes") + 1]).toBe("deno");
+    expect(args.filter((arg) => arg === "--js-runtimes")).toHaveLength(1);
+  });
+
+  test("leaves yt-dlp's warnings on, so a failure says why", () => {
+    const args = buildYtDlpArgs({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dir: "/d", ...CAPS });
+    expect(args).not.toContain("--no-warnings");
   });
 
   test("keeps a hostile link as one argument, never as a command", () => {
@@ -171,3 +197,4 @@ describe("ytDlpError", () => {
     expect(ytDlpError("ERROR: Video unavailable").message).toContain("no such video");
   });
 });
+
