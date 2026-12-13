@@ -15,45 +15,10 @@
 
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { youtubeWatchUrl } from "./contract";
 import { STORE_FILES, SongError, type FetchSongInput, type FetchedSong, type SongFetcher } from "./jobs";
 
-/** The longest watch link accepted; anything longer is not a link. */
-const URL_LIMIT = 2048;
-
-const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
-
-const YOUTUBE_HOSTS = new Set([
-  "youtube.com",
-  "www.youtube.com",
-  "m.youtube.com",
-  "music.youtube.com",
-  "youtu.be",
-  "www.youtu.be",
-]);
-
-/**
- * The canonical watch link for a YouTube URL, or null.
- *
- * Host is matched exactly (so `youtube.com.evil.example` falls out) and the id
- * is matched against YouTube's own alphabet, then the link is rebuilt from that
- * id: the rest of what was pasted — query, fragment, playlist, timestamp — never
- * reaches the downloader.
- */
-export function youtubeWatchUrl(raw: string): string | null {
-  if (raw.length === 0 || raw.length > URL_LIMIT) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-  const host = parsed.hostname.toLowerCase();
-  if (!YOUTUBE_HOSTS.has(host)) return null;
-  const id = host.endsWith("youtu.be") ? (parsed.pathname.split("/")[1] ?? "") : (parsed.searchParams.get("v") ?? "");
-  if (!VIDEO_ID.test(id)) return null;
-  return `https://www.youtube.com/watch?v=${id}`;
-}
+export { youtubeWatchUrl };
 
 /**
  * What yt-dlp is asked for: a small mp4 that keeps a picture and a soundtrack.

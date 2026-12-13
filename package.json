@@ -5,6 +5,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
+    "typecheck:app": "cd app && bun run typecheck",
     "timing": "bun scripts/timing-test.ts",
     "pitch": "bun scripts/pitch-test.ts",
     "server": "bun server/api/main.ts"

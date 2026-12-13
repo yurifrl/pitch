@@ -1,0 +1,102 @@
+/**
+ * What the phone and the song server agree on: the two headers, the job's
+ * shape, its steps, the closed set of error codes, and which links count as a
+ * YouTube song.
+ *
+ * Dependency-free on purpose. The server builds on it, and the app imports it
+ * straight from here, so a code the server adds is a type error in the app
+ * until the app says what it means.
+ */
+
+/** The shared secret that gates every request but `/health`. */
+export const SECRET_HEADER = "X-Pitch-Secret";
+
+/** The caller's ElevenLabs key, on the one request that needs it. */
+export const KEY_HEADER = "X-ElevenLabs-Key";
+
+/** Every state a job passes through, in order, then the one it may end in instead. */
+export const JOB_STATUSES = ["queued", "fetching", "timing", "pitch", "building", "done", "failed"] as const;
+
+export type JobStatus = (typeof JOB_STATUSES)[number];
+
+/**
+ * The codes the phone shows. The set is closed: a job's failure carries one of
+ * the first eight, and the server answers the requests it refuses with
+ * `bad_request`, `unauthorized`, `not_found` or `busy` — the same shape, so one
+ * decoder on the phone reads every refusal this service can make.
+ */
+export const ERROR_CODES = [
+  "youtube_blocked",
+  "youtube_unavailable",
+  "too_long",
+  "unsupported_media",
+  "elevenlabs_key_refused",
+  "elevenlabs_failed",
+  "pitch_failed",
+  "internal",
+  "bad_request",
+  "unauthorized",
+  "not_found",
+  "busy",
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export function isErrorCode(value: unknown): value is ErrorCode {
+  return typeof value === "string" && (ERROR_CODES as readonly string[]).includes(value);
+}
+
+/** What `GET /songs/:id` answers. */
+export interface JobView {
+  readonly id: string;
+  readonly status: JobStatus;
+  /** 0..1: one step of the five between queued and done; done is 1. */
+  readonly progress: number;
+  readonly title: string | null;
+  readonly duration: number | null;
+  readonly error?: { readonly code: ErrorCode; readonly message: string };
+  readonly files?: { readonly video: string; readonly chart: string };
+}
+
+/** The body of every refusal: a request the server turned away, or a route it lacks. */
+export interface ErrorBody {
+  readonly error: { readonly code: ErrorCode; readonly message: string };
+}
+
+/** The longest watch link accepted; anything longer is not a link. */
+const URL_LIMIT = 2048;
+
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+  "www.youtu.be",
+]);
+
+/**
+ * The canonical watch link for a YouTube URL, or null.
+ *
+ * Host is matched exactly (so `youtube.com.evil.example` falls out) and the id
+ * is matched against YouTube's own alphabet, then the link is rebuilt from that
+ * id: the rest of what was pasted — query, fragment, playlist, timestamp — never
+ * reaches the downloader.
+ */
+export function youtubeWatchUrl(raw: string): string | null {
+  if (raw.length === 0 || raw.length > URL_LIMIT) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!YOUTUBE_HOSTS.has(host)) return null;
+  const id = host.endsWith("youtu.be") ? (parsed.pathname.split("/")[1] ?? "") : (parsed.searchParams.get("v") ?? "");
+  if (!VIDEO_ID.test(id)) return null;
+  return `https://www.youtube.com/watch?v=${id}`;
+}
