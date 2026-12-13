@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { foldToOctaveOf } from "../chart/pitch";
+import { centsOff, foldToOctaveOf } from "../chart/pitch";
 
 describe("foldToOctaveOf", () => {
   test("moves by whole octaves to within 6 semitones, keeping a tritone where it is", () => {
@@ -22,5 +22,13 @@ describe("foldToOctaveOf", () => {
     expect(foldToOctaveOf(-Infinity, 60)).toBe(-Infinity);
     expect(foldToOctaveOf(NaN, 60)).toBeNaN();
     expect(foldToOctaveOf(60, Infinity)).toBe(60);
+  });
+});
+
+describe("centsOff", () => {
+  test("gives the distance from the nearest semitone", () => {
+    expect(centsOff(60)).toBe(0);
+    expect(centsOff(60.25)).toBeCloseTo(25, 9);
+    expect(centsOff(59.6)).toBeCloseTo(-40, 9);
   });
 });

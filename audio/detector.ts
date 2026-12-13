@@ -16,7 +16,7 @@
  * once per frame size and reused, so a call allocates nothing.
  */
 
-import { hzToMidi } from "../chart/pitch";
+import { centsOff, hzToMidi } from "../chart/pitch";
 
 /** One pitch reading. */
 export interface PitchReading {
@@ -40,11 +40,6 @@ export interface DetectorOptions {
   k?: number;
   /** Below this RMS level a frame is silence. Default 0.003 (about -50 dBFS). */
   minRms?: number;
-}
-
-/** Distance in cents from the nearest semitone. */
-export function centsOff(midi: number): number {
-  return (midi - Math.round(midi)) * 100;
 }
 
 export class PitchDetector {

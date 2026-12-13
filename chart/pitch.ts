@@ -11,6 +11,11 @@ export function midiToHz(midi: number): number {
   return 440 * 2 ** ((midi - 69) / 12);
 }
 
+/** Distance in cents from the nearest semitone, -50..50. */
+export function centsOff(midi: number): number {
+  return (midi - Math.round(midi)) * 100;
+}
+
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
 
 /** Scientific pitch name: MIDI 60 is "C4". Names the nearest semitone. */

@@ -11,8 +11,8 @@
  *   vibrato and slides, are followed at once.
  */
 
-import { median, midiToHz } from "../chart/pitch";
-import { centsOff, type PitchReading } from "./detector";
+import { centsOff, median, midiToHz } from "../chart/pitch";
+import type { PitchReading } from "./detector";
 
 export interface SmootherOptions {
   /** Readings in the median. Default 5. */
