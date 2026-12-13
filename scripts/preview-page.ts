@@ -252,6 +252,7 @@ let words = [];
 let live = {};
 let beforeRect = null;
 let specks = [];
+let boxes = [];
 let L = null;
 
 function smooth(p) {
@@ -294,6 +295,31 @@ function timeToX(screen, time) {
   return last.x + last.width;
 }
 
+/* The steps of a melisma inside the room past its text, as the mock draws "gar":
+   level on each note's row, then a short curve down or up to the next, a dot at
+   either end of the curve. Each step sits where its note starts, kept inside the
+   room so the line never runs back over the word. */
+function steps(screen, sy, lx0, lx1) {
+  const k = sy.notes.length - 1;
+  const r = Math.min(14, (lx1 - lx0) / (2 * k + 1));
+  const out = [];
+  for (let i = 1; i <= k; i += 1) {
+    const lo = lx0 + r + (i - 1) * 2 * r;
+    const hi = Math.max(lo, lx1 - r - (k - i) * 2 * r);
+    const at = Math.min(Math.max(timeToX(screen, sy.notes[i][2]), lo), hi);
+    out.push([at - r, rowY(sy.notes[i - 1][0]), at + r * 10 / 14, rowY(sy.notes[i][0]), at]);
+  }
+  return out;
+}
+function melisma(screen, sy, lx0, lx1) {
+  const r = Math.min(14, (lx1 - lx0) / (2 * (sy.notes.length - 1) + 1));
+  let d = 'M' + lx0 + ',' + rowY(sy.notes[0][0]);
+  for (const p of steps(screen, sy, lx0, lx1)) {
+    d += ' L' + p[0] + ',' + p[1] + ' C' + p[4] + ',' + p[1] + ' ' + (p[4] - r * 4 / 14) + ',' + p[3] + ' ' + p[2] + ',' + p[3];
+  }
+  return d + ' L' + lx1 + ',' + rowY(sy.notes[sy.notes.length - 1][0]);
+}
+
 /* One word, forced to the width the layout reserved for it: the layout measured
    with an estimate, the page measures with the font it actually draws, so the
    drawn run is stretched or squeezed onto the reserved box instead of spilling
@@ -323,6 +349,7 @@ function build(pi, si) {
   shown = { p: pi, s: si };
   nodes = [];
   words = [];
+  boxes = [];
   const W = S.width, H = S.height;
   stage.setAttribute('width', W);
   stage.setAttribute('height', H);
@@ -382,38 +409,42 @@ function build(pi, si) {
     const base = sy.baseline;
     const centre = strip ? base : rowY(sy.midi);
     // A syllable's text is drawn once, left-aligned on its row. The room the
-    // layout reserved past the text carries the note's own line: the stretch of a
-    // held note, or a step through the later notes of a melisma — never a piece
-    // of the text again, because half a word reads as a typo.
-    text(g, sy.text, sy.x, base, sy.textWidth, null, strip ? S.stripFont : null);
-    const reach = sy.connector > 0 ? sy.x + sy.width : sy.x + sy.textWidth;
-    const fromText = sy.x + sy.textWidth + (sy.notes.length > 1 ? 2 : 5);
-    let lx0 = null, lx1 = null;
-    if (sy.notes.length > 1) {
-      const pts = sy.notes.map((n) => [timeToX(screen, n[2]), rowY(n[0])]);
-      if (reach - fromText > 8) {
-        lx0 = fromText;
-        lx1 = reach - 2;
-        mk('path', {
-          d: 'M' + lx0 + ',' + pts[0][1] + ' ' + pts.map((p) => 'L' + p[0] + ',' + p[1]).join(' ') + ' L' + lx1 + ',' + pts[pts.length - 1][1],
-          class: 'curve',
-        }, g);
-        for (const p of pts) mk('circle', { cx: p[0], cy: p[1], r: 2.6, class: 'dot' }, g);
+    // layout reserved past the text carries the "?" of a guess first, then the
+    // note's own line: the stretch of a held note, or a step through the later
+    // notes of a melisma — never a piece of the text again, because half a word
+    // reads as a typo. The line starts past the text and the mark, so it never
+    // crosses its own word.
+    const word = text(g, sy.text, sy.x, base, sy.textWidth, null, strip ? S.stripFont : null);
+    const parts = [word];
+    if (sy.unsure && sy.marker > 0) {
+      const q = mk('text', { x: sy.x + sy.textWidth + ${MARKER_GAP}, y: base, 'text-anchor': 'start', class: 'q' }, g);
+      q.style.fontSize = (strip ? S.stripFont : S.fontSize) * ${MARKER_FONT} + 'px';
+      q.textContent = '?';
+      parts.push(q);
+    }
+    const reach = sy.x + sy.width;
+    const fromText = sy.x + sy.textWidth + (sy.unsure ? sy.marker : 0) + 4;
+    let lx0 = null, lx1 = null, sung = null;
+    if (sy.notes.length > 1 && reach - fromText > 12) {
+      lx0 = fromText;
+      lx1 = reach - 2;
+      mk('path', { d: melisma(screen, sy, lx0, lx1), class: 'curve' }, g);
+      for (const p of steps(screen, sy, lx0, lx1)) {
+        mk('circle', { cx: p[0], cy: p[1], r: 2.6, class: 'dot' }, g);
+        mk('circle', { cx: p[2], cy: p[3], r: 2.6, class: 'dot' }, g);
       }
     } else if (sy.connector > 0 && reach - fromText > 8) {
       lx0 = fromText;
       lx1 = reach;
       mk('line', { x1: lx0, x2: lx1, y1: centre, y2: centre, class: 'curve' }, g);
+      sung = mk('line', { x1: lx0, x2: lx0, y1: centre, y2: centre, class: 'sung' }, g);
     }
-    if (sy.unsure && sy.marker > 0) {
-      // The room the layout reserved past the text is the "?" and its gap, so the
-      // mark is drawn from the text's right edge, in the size that room was
-      // measured at, and never over the word.
-      const q = mk('text', { x: sy.x + sy.textWidth + ${MARKER_GAP}, y: base, 'text-anchor': 'start', class: 'q' }, g);
-      q.style.fontSize = (strip ? S.stripFont : S.fontSize) * ${MARKER_FONT} + 'px';
-      q.textContent = '?';
+    nodes.push({ g: g, st: 'up', on: false, lx0: lx0, lx1: lx1, row: centre, sung: sung });
+    // Where the words sit, so the clock's dot can be kept off every one of them.
+    for (const part of parts) {
+      const b = part.getBBox();
+      boxes.push([b.x, b.y, b.x + b.width, b.y + b.height]);
     }
-    nodes.push({ g: g, st: 'up', lx0: lx0, lx1: lx1, row: centre });
   });
 
   // The voice: one thin cyan stroke per unbroken run of readings. The dim copy
@@ -550,14 +581,31 @@ function draw(t) {
   const x = liveNow === null && at.s > 0 ? timeToX(screen, screen.end) : timeToX(screen, t);
   const y = voiceAt(x);
   // The dot rides the thread, except where the thread runs under the word being
-  // sung: there it steps just past the text, on the note's own line, so the
-  // letters stay readable.
+  // sung: there it steps just past the text, on the note's own line.
   const sung = active >= 0 ? screen.syllables[active] : null;
   let dotX = x;
   let dotY = y;
   if (sung !== null && x < sung.x + sung.textWidth) {
-    dotX = sung.x + sung.textWidth + 4;
+    dotX = sung.x + sung.textWidth + (sung.unsure ? sung.marker : 0) + 8;
     dotY = nodes[active].row;
+  }
+  // Whatever the thread does, the dot never lands on a word: it is drawn under
+  // the text, and moved beside any word it would touch, so every letter reads.
+  if (dotY !== null) {
+    const R = 10;
+    const free = (cx) => !boxes.some((b) => cx + R > b[0] && cx - R < b[2] && dotY + R > b[1] && dotY - R < b[3]);
+    if (!free(dotX)) {
+      // The nearest clear spot on the dot's own height, just past a word's edge.
+      let best = null;
+      for (const b of boxes) {
+        if (dotY + R <= b[1] || dotY - R >= b[3]) continue;
+        for (const cx of [b[2] + R + 1, b[0] - R - 1]) {
+          if (cx < S.gutter + R || cx > S.width - R || !free(cx)) continue;
+          if (best === null || Math.abs(cx - dotX) < Math.abs(best - dotX)) best = cx;
+        }
+      }
+      if (best !== null) dotX = best;
+    }
   }
   live.nowLine.setAttribute('x1', x);
   live.nowLine.setAttribute('x2', x);
