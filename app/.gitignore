@@ -1,0 +1,8 @@
+node_modules/
+.expo/
+dist/
+# Screenshots of the web export, compared against the mocks by hand.
+shots/
+ios/
+android/
+expo-env.d.ts
