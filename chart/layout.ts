@@ -393,6 +393,12 @@ function partOf(
  * A word with no note sits on the strip, alone in its band, so tucking it
  * buys nothing and would run its text into the word beside it.
  */
+/** Two words whose text would meet if they shared an x: one row or neighbours. */
+function crowds(a: Part, b: Part): boolean {
+  if (a.midi === null || b.midi === null) return a.midi === b.midi;
+  return Math.abs(a.midi - b.midi) <= 1;
+}
+
 function gapBetween(previous: Part, next: Part): number {
   if (previous.midi === null || next.midi === null) return GAP_NEAR;
   return Math.abs(previous.midi - next.midi) <= 1 ? GAP_NEAR : GAP_FAR;
@@ -433,31 +439,58 @@ function place(
   const gaps = parts.map((part, i) => (i === 0 ? 0 : gapBetween(parts[i - 1]!, part)));
   const natural = parts.reduce((total, part) => total + part.natural, 0);
   const positive = gaps.reduce((total, gap) => total + Math.max(0, gap), 0);
-  const negative = gaps.reduce((total, gap) => total + Math.min(0, gap), 0);
-
-  let gapScale = 1;
-  if (natural + positive + negative > avail && positive > 0) {
-    gapScale = Math.max(0, (avail - natural - negative) / positive);
-  }
-  const used = natural + positive * gapScale + negative;
-  const squeeze = used > avail ? avail / used : 1;
-  const spare = Math.max(0, avail - used);
   const weight = parts.reduce((total, part) => total + part.weight, 0);
+  // A tuck is judged against the word before; two tucks in a row can still land a
+  // word on one two places back on its own row. Such a word is lifted clear of
+  // it by the missing room, which no squeeze takes back. The squeeze changes
+  // the widths the lift was measured with, so the pass repeats until it holds.
+  const lift = parts.map(() => 0);
+  let xs: Array<[number, number]> = [];
+  let squeeze = 1;
+  let gapScale = 1;
+  let spare = 0;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const fixed = gaps.reduce((total, gap, i) => total + Math.min(0, gap) + lift[i]!, 0);
+    gapScale = 1;
+    if (natural + positive + fixed > avail && positive > 0) {
+      gapScale = Math.max(0, (avail - natural - fixed) / positive);
+    }
+    const used = natural + positive * gapScale + fixed;
+    squeeze = used > avail ? avail / used : 1;
+    spare = Math.max(0, avail - used);
+    let cursor = left;
+    xs = parts.map((part, i) => {
+      const gap = gaps[i]!;
+      cursor += (gap > 0 ? gap * gapScale : gap) + lift[i]!;
+      const grow = weight > 0 && part.weight > 0 ? (spare * part.weight) / weight : 0;
+      const at: [number, number] = [cursor, part.natural * squeeze + grow];
+      cursor += at[1];
+      return at;
+    });
+    let moved = false;
+    parts.forEach((part, i) => {
+      if (gaps[i]! >= 0) return;
+      for (let k = 0; k < i - 1; k += 1) {
+        if (!crowds(parts[k]!, part)) continue;
+        const short = xs[k]![0] + xs[k]![1] + GAP_NEAR - xs[i]![0];
+        if (short > 1e-6) {
+          lift[i] = lift[i]! + short;
+          moved = true;
+        }
+      }
+    });
+    if (!moved) break;
+  }
 
-  let cursor = left;
   return parts.map((part, i) => {
-    const gap = gaps[i]!;
-    cursor += gap > 0 ? gap * gapScale : gap;
-    const grow = weight > 0 && part.weight > 0 ? (spare * part.weight) / weight : 0;
-    const width = part.natural * squeeze + grow;
+    const [x, width] = xs[i]!;
     const box: LayoutBox = {
-      x: cursor,
+      x,
       width,
       baseline: part.onStrip
         ? stage.rowsBottom + stage.stripHeight / 2 + STRIP_FONT * BASELINE
         : rowY(stage, part.midi ?? stage.rows[0]!.midi) + stage.fontSize * BASELINE,
     };
-    cursor += width;
     const syllable = syllables[i]!;
     return {
       text: syllable.text,
