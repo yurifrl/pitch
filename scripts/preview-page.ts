@@ -142,8 +142,8 @@ html,body{margin:0;background:#050607}
 .readout .chip{font-size:13px}
 .score{margin-left:auto;text-align:right;line-height:1}
 .score b{font:700 24px var(--ui);display:block}
-.score b sub{font:600 13px var(--ui);color:var(--ink2);vertical-align:baseline}
-.score span{font:600 9.5px var(--ui);letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
+.score b sub{font:600 13px var(--ui);color:var(--ink3);vertical-align:baseline;margin-left:1px}
+.score>span{font:600 9.5px var(--ui);letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
 #stage{position:absolute;left:0;top:204px;border-top:1px solid var(--hair);border-bottom:1px solid var(--hair)}
 .lyr{position:absolute;left:0;right:0;top:646px;padding:0 22px;text-align:center}
 .lyr .l1{font:600 19px/1.2 var(--ui);white-space:nowrap}
@@ -195,7 +195,7 @@ html,body{margin:0;background:#050607}
 
   <div class="readout"><span class="note" id="note">—</span><span class="chip near" id="incerto" hidden>incerto</span>
     <span class="hint" id="alvo"></span>
-    <div class="score"><b><span id="unsure">—</span><sub id="utotal"></sub></b><span>incertas</span></div></div>
+    <div class="score"><b id="unsure">—</b><span>incertas</span></div></div>
 
   <svg id="stage"></svg>
 
@@ -226,7 +226,8 @@ const audio = $('audio');
 const stage = $('stage');
 const NAMES = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
 const nn = (m) => NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
-const sub = (s) => s.replace(/^(-?\\d+)$/, '<sub>$1</sub>');
+/* The mock's big note: the letter, and the octave set small beside it, "E₄". */
+const sub = (s) => s.replace(/(-?\\d+)$/, '<sub>$1</sub>');
 const cv = document.createElement('canvas').getContext('2d');
 const tw = (s, f) => { cv.font = f; return cv.measureText(s).width; };
 const fmt = (s) => Math.floor(Math.max(0, s) / 60) + ':' + String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0');
@@ -498,10 +499,15 @@ function paintLyrics(pi, si) {
   // the words are set smaller until they fit their box instead of running out
   // under the frame. The followed word wears the highlight's padding, so that
   // room is held back rather than discovered once the clock reaches a word.
+  // The words' own width, read off a range: the box is a block as wide as the
+  // phone, so its scrollWidth never drops below the room and would shrink every
+  // line to the minimum.
   const room = l1.clientWidth - LYRIC_ROOM;
+  const range = document.createRange();
+  range.selectNodeContents(l1);
   let size = LYRIC_FONT;
   l1.style.fontSize = size + 'px';
-  while (size > LYRIC_MIN && l1.scrollWidth > room) {
+  while (size > LYRIC_MIN && range.getBoundingClientRect().width > room) {
     size -= 0.5;
     l1.style.fontSize = size + 'px';
   }
@@ -816,8 +822,7 @@ $('line').textContent = D.title;
 // rather than a missing image.
 $('cardtitle').textContent = D.title.split('\\n')[0];
 $('line').setAttribute('title', D.title + ' · ' + D.counts.phrases + ' frases, ' + D.counts.unsure + ' de ' + D.counts.syllables + ' sílabas adivinhadas');
-$('unsure').textContent = String(D.counts.unsure);
-$('utotal').textContent = '/' + D.counts.syllables;
+$('unsure').innerHTML = D.counts.unsure + '<sub>/' + D.counts.syllables + '</sub>';
 if (audio.readyState >= 1) seekToStart();
 else audio.addEventListener('loadedmetadata', seekToStart, { once: true });
 requestAnimationFrame(frame);
