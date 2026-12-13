@@ -13,7 +13,7 @@
  * A syllable too short to have readings left after that keeps all of them.
  */
 
-import { hzToMidi, median } from "./pitch";
+import { foldToOctaveOf, hzToMidi, median } from "./pitch";
 import type {
   AlignedUnit,
   ChartNote,
@@ -38,8 +38,6 @@ const ON_NOTE_SEMITONES = 0.5;
 const HOLD_SECONDS = 0.08;
 /** ...and has to sit this far from the note being sung. */
 const MOVE_SEMITONES = 1;
-/** Octave folding: bring a reading within this many semitones of its centre. */
-const FOLD_WITHIN = 6;
 /** A note this far from its phrase's median may be an octave slip. */
 const FOLD_BEYOND = 9;
 
@@ -65,14 +63,6 @@ interface Cluster {
   note: number;
 }
 
-/** Move `midi` by whole octaves to within `FOLD_WITHIN` of `center`. */
-function foldTo(midi: number, center: number): number {
-  let value = midi;
-  while (value - center > FOLD_WITHIN) value -= 12;
-  while (center - value > FOLD_WITHIN) value += 12;
-  return value;
-}
-
 /**
  * The densest one-semitone window over `readings`, and the median inside it.
  *
@@ -82,7 +72,7 @@ function foldTo(midi: number, center: number): number {
  */
 function clusterOf(readings: readonly number[], center: number): Cluster | null {
   if (readings.length === 0) return null;
-  const folded = readings.map((midi) => foldTo(midi, center)).sort((a, b) => a - b);
+  const folded = readings.map((midi) => foldToOctaveOf(midi, center)).sort((a, b) => a - b);
   const middle = median(folded);
   let start = folded[0]!;
   let count = -1;
@@ -141,8 +131,8 @@ function cutsOf(readings: readonly Reading[], center: number): number[] {
   for (let index = 1; index < readings.length; index += 1) {
     // The stretch from `start` is one level by construction, so its median is
     // the median of the cluster it holds.
-    const sung = foldTo(median(readings.slice(start, index).map((reading) => reading.midi)), center);
-    const moved = Math.abs(foldTo(readings[index]!.midi, center) - sung) >= MOVE_SEMITONES;
+    const sung = foldToOctaveOf(median(readings.slice(start, index).map((reading) => reading.midi)), center);
+    const moved = Math.abs(foldToOctaveOf(readings[index]!.midi, center) - sung) >= MOVE_SEMITONES;
     if (!moved) continue;
     if (readings[index]!.time - readings[start]!.time < HOLD_SECONDS) continue;
     if (plateauEnd(readings, index) === null) continue;
@@ -177,7 +167,7 @@ function agreement(readings: readonly Reading[], notes: readonly ChartNote[], ce
   if (readings.length === 0 || notes.length === 0) return 0;
   let hits = 0;
   for (const reading of readings) {
-    const midi = foldTo(reading.midi, center);
+    const midi = foldToOctaveOf(reading.midi, center);
     if (notes.some((note) => Math.abs(midi - note.midi) <= ON_NOTE_SEMITONES)) hits += 1;
   }
   return Math.round((hits / readings.length) * 100) / 100;
@@ -196,7 +186,7 @@ function foldPhrase(notes: ChartNote[]): void {
   if (notes.length === 0) return;
   const middle = median(notes.map((note) => note.midi));
   for (const note of notes) {
-    if (Math.abs(note.midi - middle) > FOLD_BEYOND) note.midi = foldTo(note.midi, middle);
+    if (Math.abs(note.midi - middle) > FOLD_BEYOND) note.midi = foldToOctaveOf(note.midi, middle);
   }
 }
 
