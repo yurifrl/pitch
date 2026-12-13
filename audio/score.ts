@@ -1,0 +1,282 @@
+/**
+ * Live scoring of the singer against a song chart (plan, "Singing"). Pure;
+ * no I/O. Readings go in as they arrive; colours and the score come out.
+ *
+ * The rules:
+ * - the singer's pitch is moved by whole octaves to the octave nearest the
+ *   target note before comparing, so any octave counts;
+ * - green is under 33 cents from the note, amber 33 to under 100, red 100 or more;
+ * - the first 120 ms of each note are not judged;
+ * - a syllable's colour is the colour it spent most of its voiced time in, and
+ *   a syllable with under 50 ms of voiced time is red;
+ * - score = 100 x the mean over scored syllables of (green share + 0.5 x amber
+ *   share), shares of the syllable's voiced time; a red-for-silence syllable
+ *   adds 0;
+ * - a phrase is missed when less than half of it, by judged time, was green;
+ * - `spoken` syllables, syllables with no note, and syllables whose notes are
+ *   all inside the 120 ms grace are never scored;
+ * - the headphone delay is taken off each reading's time before judging.
+ *
+ * Time: a reading holds until the next one arrives (for at most
+ * `maxGapSeconds`), so each reading is credited when the next comes in.
+ */
+
+import { foldToOctaveOf } from "../chart/pitch";
+import type { ChartPhrase, SongChart } from "../chart/types";
+
+export type Colour = "green" | "amber" | "red";
+
+/** Under this many cents is green. */
+export const GREEN_CENTS = 33;
+/** This many cents or more is red; between the two is amber. */
+export const RED_CENTS = 100;
+/** The first part of each note that is not judged. */
+export const GRACE_SECONDS = 0.12;
+/** A syllable with less voiced time than this is red. */
+export const MIN_VOICED_SECONDS = 0.05;
+
+/** What the scorer needs from a reading: the singer's (fractional) MIDI note. */
+export interface SungPitch {
+  midi: number;
+}
+
+/** Signed cents from `target` once `midi` is folded to the octave nearest it. */
+export function centsFromTarget(midi: number, target: number): number {
+  return (foldToOctaveOf(midi, target) - target) * 100;
+}
+
+/** The colour for a distance in cents (sign ignored). */
+export function colourFor(cents: number): Colour {
+  const distance = Math.abs(cents);
+  if (distance < GREEN_CENTS) return "green";
+  if (distance < RED_CENTS) return "amber";
+  return "red";
+}
+
+export interface ScorerOptions {
+  /** Headphone delay, taken off every reading's time. Default 0. */
+  latencyMs?: number;
+  /** Longest stretch one reading can stand for. Default 0.1 s. */
+  maxGapSeconds?: number;
+}
+
+/** How the latest reading compares with the note under it. */
+export interface Judgement {
+  phrase: number;
+  syllable: number;
+  /** The target note, MIDI. */
+  target: number;
+  /** The singer's note folded to the target's octave, MIDI. */
+  sung: number;
+  /** Signed cents from the target. */
+  cents: number;
+  colour: Colour;
+  /** False inside the note's first 120 ms, which do not count. */
+  judged: boolean;
+}
+
+export interface SyllableState {
+  /** False for syllables that are never scored (spoken, no note, all grace). */
+  scored: boolean;
+  /** True once the song has passed the syllable's last note. */
+  done: boolean;
+  /**
+   * Majority colour so far; null while nothing has been heard and the
+   * syllable is not done. Red once done with under 50 ms of voiced time.
+   */
+  colour: Colour | null;
+  /** Voiced judged seconds in each colour, and their total. */
+  green: number;
+  amber: number;
+  red: number;
+  voiced: number;
+  /** Green share + 0.5 x amber share, 0..1; null when not scored. */
+  score: number | null;
+}
+
+export interface PhraseResult {
+  index: number;
+  /** False when the phrase has no scored syllable. */
+  scored: boolean;
+  done: boolean;
+  /** Share of the phrase's judged time in syllables coloured green, 0..1. */
+  greenShare: number;
+  /** Done, scored, and under half green. */
+  missed: boolean;
+  /** 100 x the mean syllable score; null when not scored. */
+  score: number | null;
+}
+
+export interface FinalResult {
+  /** 0..100. */
+  score: number;
+  phrases: PhraseResult[];
+  /** The missed phrases, in song order, for the results screen. */
+  missed: PhraseResult[];
+}
+
+interface Tally {
+  scored: boolean;
+  /** Judged seconds: note time after the grace. */
+  weight: number;
+  /** End of the syllable's last note. */
+  end: number;
+  green: number;
+  amber: number;
+  red: number;
+}
+
+interface TargetNote {
+  midi: number;
+  start: number;
+  judgeFrom: number;
+  end: number;
+  phrase: number;
+  syllable: number;
+  tally: Tally;
+}
+
+export class SingingScorer {
+  private readonly phrases: readonly ChartPhrase[];
+  private readonly tallies: Tally[][];
+  private readonly notes: TargetNote[];
+  private readonly latency: number;
+  private readonly maxGap: number;
+  private previous: number | null = null;
+  private previousMidi: number | null = null;
+  private now = -Infinity;
+  private cursor = 0;
+  private finished = false;
+
+  constructor(chart: Pick<SongChart, "phrases">, options: ScorerOptions = {}) {
+    this.phrases = chart.phrases;
+    this.latency = (options.latencyMs ?? 0) / 1000;
+    this.maxGap = options.maxGapSeconds ?? 0.1;
+    this.notes = [];
+    this.tallies = chart.phrases.map((phrase, p) =>
+      phrase.syllables.map((syllable, s) => {
+        const tally: Tally = { scored: false, weight: 0, end: syllable.end, green: 0, amber: 0, red: 0 };
+        if (syllable.kind === "spoken") return tally;
+        for (const note of syllable.notes) {
+          const judgeFrom = note.start + GRACE_SECONDS;
+          tally.weight += Math.max(0, note.end - judgeFrom);
+          tally.end = Math.max(tally.end, note.end);
+          this.notes.push({ midi: note.midi, start: note.start, judgeFrom, end: note.end, phrase: p, syllable: s, tally });
+        }
+        tally.scored = tally.weight > 0;
+        return tally;
+      }),
+    );
+    this.notes.sort((a, b) => a.start - b.start);
+  }
+
+  /**
+   * Take one reading at `timeSeconds` of song time (before the headphone delay
+   * is removed); null when unvoiced. Returns how it compares with the note
+   * under it, or null when it is unvoiced or no note is under it.
+   */
+  feed(timeSeconds: number, reading: SungPitch | null): Judgement | null {
+    const t = timeSeconds - this.latency;
+    const previous = this.previous;
+    const previousMidi = this.previousMidi;
+    this.previous = t;
+    this.previousMidi = reading?.midi ?? null;
+    if (previous !== null && t < previous) this.cursor = 0; // a seek back
+    this.now = Math.max(this.now, t);
+    if (previous !== null && previousMidi !== null && t > previous) {
+      this.credit(previous, Math.min(t, previous + this.maxGap), previousMidi);
+    }
+    if (reading === null) return null;
+    return this.judge(t, reading.midi);
+  }
+
+  syllableState(phrase: number, syllable: number): SyllableState {
+    const tally = this.tallies[phrase]?.[syllable];
+    if (!tally) throw new RangeError(`no syllable ${phrase}:${syllable}`);
+    const voiced = tally.green + tally.amber + tally.red;
+    const done = this.finished || this.now >= tally.end;
+    let colour: Colour | null = null;
+    if (done && voiced < MIN_VOICED_SECONDS) colour = "red";
+    else if (voiced > 0) colour = tally.green >= tally.amber && tally.green >= tally.red ? "green" : tally.amber >= tally.red ? "amber" : "red";
+    let score: number | null = null;
+    if (tally.scored) score = voiced < MIN_VOICED_SECONDS ? 0 : (tally.green + 0.5 * tally.amber) / voiced;
+    return { scored: tally.scored, done, colour, green: tally.green, amber: tally.amber, red: tally.red, voiced, score };
+  }
+
+  phraseResult(index: number): PhraseResult {
+    const tallies = this.tallies[index];
+    if (!tallies) throw new RangeError(`no phrase ${index}`);
+    let weight = 0;
+    let greenWeight = 0;
+    let total = 0;
+    let count = 0;
+    let done = true;
+    tallies.forEach((tally, s) => {
+      if (!tally.scored) return;
+      const state = this.syllableState(index, s);
+      weight += tally.weight;
+      if (state.colour === "green") greenWeight += tally.weight;
+      total += state.score!;
+      count++;
+      done &&= state.done;
+    });
+    const scored = count > 0;
+    const greenShare = weight > 0 ? greenWeight / weight : 0;
+    return {
+      index,
+      scored,
+      done,
+      greenShare,
+      missed: scored && done && greenShare < 0.5,
+      score: scored ? (100 * total) / count : null,
+    };
+  }
+
+  /** Close the song: every syllable is done. Safe to call more than once. */
+  final(): FinalResult {
+    this.finished = true;
+    const phrases = this.phrases.map((_, i) => this.phraseResult(i));
+    let total = 0;
+    let count = 0;
+    this.tallies.forEach((tallies, p) =>
+      tallies.forEach((tally, s) => {
+        if (!tally.scored) return;
+        total += this.syllableState(p, s).score!;
+        count++;
+      }),
+    );
+    return { score: count > 0 ? (100 * total) / count : 0, phrases, missed: phrases.filter((r) => r.missed) };
+  }
+
+  /** Add [from, to) sung at `midi` to every note's judged time it overlaps. */
+  private credit(from: number, to: number, midi: number): void {
+    const notes = this.notes;
+    while (this.cursor < notes.length && notes[this.cursor]!.end <= from) this.cursor++;
+    for (let i = this.cursor; i < notes.length && notes[i]!.start < to; i++) {
+      const note = notes[i]!;
+      const overlap = Math.min(to, note.end) - Math.max(from, note.judgeFrom);
+      if (overlap <= 0) continue;
+      note.tally[colourFor(centsFromTarget(midi, note.midi))] += overlap;
+    }
+  }
+
+  /** The note under `t`, compared with `midi`. */
+  private judge(t: number, midi: number): Judgement | null {
+    const notes = this.notes;
+    for (let i = this.cursor; i < notes.length && notes[i]!.start <= t; i++) {
+      const note = notes[i]!;
+      if (t >= note.end) continue;
+      const cents = centsFromTarget(midi, note.midi);
+      return {
+        phrase: note.phrase,
+        syllable: note.syllable,
+        target: note.midi,
+        sung: note.midi + cents / 100,
+        cents,
+        colour: colourFor(cents),
+        judged: t >= note.judgeFrom,
+      };
+    }
+    return null;
+  }
+}

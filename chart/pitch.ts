@@ -26,3 +26,14 @@ export function median(values: readonly number[]): number {
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
+
+/**
+ * Move `midi` by whole octaves to the octave nearest `center`: the result is
+ * within 6 semitones of it. A note exactly a tritone away stays where it is.
+ */
+export function foldToOctaveOf(midi: number, center: number): number {
+  let value = midi;
+  while (value - center > 6) value -= 12;
+  while (center - value > 6) value += 12;
+  return value;
+}
