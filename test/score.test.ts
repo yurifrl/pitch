@@ -166,6 +166,17 @@ describe("SingingScorer", () => {
     expect(perform(() => 60, {}, phrases, 1.1).final().score).toBeCloseTo(50, 0);
   });
 
+  test("ignores non-finite readings and times", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    for (let i = 0; i * HOP < 0.5; i++) {
+      const t = i * HOP;
+      expect(scorer.feed(t, { midi: i % 5 === 0 ? Infinity : i % 7 === 0 ? NaN : 60 })?.target ?? 60).toBe(60);
+      expect(scorer.feed(NaN, { midi: 60 })).toBeNull();
+    }
+    expect(scorer.syllableState(0, 0).red).toBe(0);
+    expect(scorer.syllableState(0, 0).colour).toBe("green");
+  });
+
   test("reports live: colours and phrase results fill in as the song plays", () => {
     const scorer = new SingingScorer({ phrases: PHRASES });
     expect(scorer.syllableState(0, 0)).toMatchObject({ done: false, colour: null });

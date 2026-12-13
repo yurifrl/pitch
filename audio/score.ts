@@ -176,6 +176,8 @@ export class SingingScorer {
    * under it, or null when it is unvoiced or no note is under it.
    */
   feed(timeSeconds: number, reading: SungPitch | null): Judgement | null {
+    // A broken reading or clock is no evidence of anything: skip it whole.
+    if (!Number.isFinite(timeSeconds) || (reading !== null && !Number.isFinite(reading.midi))) return null;
     const t = timeSeconds - this.latency;
     const previous = this.previous;
     const previousMidi = this.previousMidi;

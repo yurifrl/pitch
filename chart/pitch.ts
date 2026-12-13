@@ -30,10 +30,13 @@ export function median(values: readonly number[]): number {
 /**
  * Move `midi` by whole octaves to the octave nearest `center`: the result is
  * within 6 semitones of it. A note exactly a tritone away stays where it is.
+ * Closed form, so a far-off reading costs no more than a near one; a
+ * non-finite input is returned unchanged rather than folded.
  */
 export function foldToOctaveOf(midi: number, center: number): number {
-  let value = midi;
-  while (value - center > 6) value -= 12;
-  while (center - value > 6) value += 12;
-  return value;
+  if (!Number.isFinite(midi) || !Number.isFinite(center)) return midi;
+  const distance = midi - center;
+  if (distance > 6) return midi - 12 * Math.ceil((distance - 6) / 12);
+  if (distance < -6) return midi + 12 * Math.ceil((-distance - 6) / 12);
+  return midi;
 }
