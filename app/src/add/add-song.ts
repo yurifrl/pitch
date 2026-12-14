@@ -55,12 +55,7 @@ export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 function failureOf(error: unknown): AppFailure {
   if (error instanceof ApiError) return error.code;
-  if (error instanceof DownloadError) {
-    if (error.status === null) return "network";
-    if (error.status === 404) return "not_found";
-    if (error.status === 401) return "unauthorized";
-    return "bad_answer";
-  }
+  if (error instanceof DownloadError) return error.failure;
   return "storage";
 }
 

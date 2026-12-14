@@ -109,6 +109,14 @@ describe("the song library", () => {
     const error = await createLibrary(fs).save(JOB, files).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DownloadError);
     expect((error as DownloadError).status).toBe(404);
+    expect((error as DownloadError).failure).toBe("not_found");
+  });
+
+  test("names a refused download by the server's own error code when it sends one", async () => {
+    const coded = memoryFs(async () => Response.json({ error: { code: "busy", message: "later" } }, { status: 503 }));
+    const error = (await createLibrary(coded).save(JOB, files).catch((caught: unknown) => caught)) as DownloadError;
+    expect(error.failure).toBe("busy");
+    expect(error.status).toBe(503);
   });
 });
 

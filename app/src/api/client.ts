@@ -173,7 +173,22 @@ export function leftOrigin(response: Response, base: string): boolean {
   }
 }
 
-async function failureOf(response: Response): Promise<ApiError> {
+/**
+ * What an HTTP status means when that is all there is: the phone's native
+ * downloader reports a status and never the body. The one status-to-code
+ * mapping in the app; null is a request that got no answer at all.
+ */
+export function failureForStatus(status: number | null): ApiFailure {
+  if (status === null) return "network";
+  if (status === 401) return "unauthorized";
+  if (status === 404) return "not_found";
+  if (status === 429) return "busy";
+  if (status === 400 || status === 413 || status === 415) return "bad_request";
+  return "bad_answer";
+}
+
+/** A refusal as the server words it: its JSON `error.code`, or `bad_answer` when the body has none. */
+export async function failureOf(response: Response): Promise<ApiError> {
   let body: unknown = null;
   try {
     body = await response.json();
