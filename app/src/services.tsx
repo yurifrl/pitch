@@ -12,6 +12,8 @@ import { abortableSleep } from "./add/add-song";
 import { createAddJobs, type AddEntry, type AddJobs } from "./add/jobs";
 import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
 import { demoFetch, isDemo, seedDemo } from "./demo";
+import { DEMO_SINGER } from "./sing/demo-song";
+import { fakePitchSource, type SingingPorts } from "./sing/pitch-source";
 import { MemorySecretStore, DEFAULT_SERVER_URL, createSettings, type SecretStore, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";
 import { createLibrary, type Library, type LibrarySong } from "./storage/library";
@@ -22,8 +24,27 @@ export interface Services {
   readonly jobs: AddJobs;
   /** A client for the server the settings name. */
   apiFor(settings: Settings): PitchApi;
+  /** The singing screen's microphone and audio route. */
+  readonly singing: SingingPorts;
   /** Resolves once the stores are ready to read (the demo seeds them first). */
   readonly ready: Promise<void>;
+}
+
+/**
+ * The web preview sings with a fake singer and has no route to check. The
+ * phone's microphone arrives with `src/mic/`; until it is wired here the phone
+ * plays the song with no scoring, and asks the singer about headphones, since
+ * nothing in the app reads the audio route yet.
+ */
+function singingPorts(demo: boolean): SingingPorts {
+  if (Platform.OS === "web") {
+    return {
+      pitchSource: ({ chart, songTime }) => (demo ? fakePitchSource(chart, songTime, DEMO_SINGER) : null),
+      audioRoute: async () => "none",
+      playsVideo: false,
+    };
+  }
+  return { pitchSource: () => null, audioRoute: async () => "unknown", playsVideo: true };
 }
 
 function platformPorts(): { fs: SongFs; secrets: SecretStore; fetch: FetchLike; demo: boolean } {
@@ -65,7 +86,7 @@ export function createServices(): Services {
     if (pending.length > 0) jobs.resume(pending);
   })();
 
-  return { library, settings, jobs, apiFor, ready };
+  return { library, settings, jobs, apiFor, singing: singingPorts(demo), ready };
 }
 
 const ServicesContext = createContext<Services | null>(null);

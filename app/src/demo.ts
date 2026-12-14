@@ -12,6 +12,7 @@
 
 import type { FetchLike } from "./api/client";
 import type { SongChart } from "./shared/chart";
+import { demoChart } from "./sing/demo-song";
 import { SECRET_HEADER, type JobStatus, type JobView } from "./shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
@@ -21,6 +22,8 @@ export function isDemo(): boolean {
   return typeof window !== "undefined" && typeof window.location !== "undefined" && /[?&]demo\b/.test(window.location.search);
 }
 
+/** The demo song with a chart to sing: open it at `/sing/vem?demo`. */
+export const DEMO_SONG = "vem";
 const DEMO_SECRET = "demo-server-password";
 const STEP_MS = 4000;
 const STEPS: JobStatus[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
@@ -48,7 +51,9 @@ export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> 
     const meta: SongMeta = { version: 1, language: "pt", octaveShift: 0, ...song.meta };
     await fs.write(song.id, SONG_FILES.video, "x".repeat(song.mb * 1_000_000));
     await fs.write(song.id, SONG_FILES.meta, JSON.stringify(meta));
-    await fs.write(song.id, SONG_FILES.chart, JSON.stringify(chartOf(meta.title, meta.duration)));
+    // "Vem que a luz" is the song the singing screen is looked at with: a real chart.
+    const chart = song.id === DEMO_SONG ? demoChart(meta.title) : chartOf(meta.title, meta.duration);
+    await fs.write(song.id, SONG_FILES.chart, JSON.stringify(chart));
   }
   const pending: PendingJob = { id: "domingo", title: "Domingo lento", startedAt: new Date().toISOString() };
   await fs.write(pending.id, SONG_FILES.job, JSON.stringify(pending));

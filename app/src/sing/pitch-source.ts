@@ -29,6 +29,25 @@ export interface PitchSource {
   latencyMs: number;
 }
 
+/**
+ * Where the song's sound goes. Singing wants headphones: through the speaker
+ * the microphone hears the song and judges it instead of the singer.
+ * `none` is a platform with nothing to check, the web preview.
+ */
+export type AudioRoute = "headphones" | "speaker" | "unknown" | "none";
+
+/**
+ * What the composition root (`services.tsx`) gives the singing screen: a pitch
+ * source for a song, or null where there is no microphone yet, and the audio
+ * route. `songTime` is the screen's clock, for sources that need one (the fake).
+ */
+export interface SingingPorts {
+  pitchSource(context: { chart: Pick<SongChart, "phrases">; songTime: () => number }): PitchSource | null;
+  audioRoute(): Promise<AudioRoute>;
+  /** The song's video is a real file that plays; false in the web preview. */
+  readonly playsVideo: boolean;
+}
+
 /** Readings below this clarity are treated as silence. */
 export const MIN_CLARITY = 0.5;
 
