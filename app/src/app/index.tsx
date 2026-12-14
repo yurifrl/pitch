@@ -160,14 +160,16 @@ function SongRow({
 
   let sub: string;
   let right: ReactNode;
+  /** A control of its own beside the row, not inside it: a button may not hold another. */
+  let aside: ReactNode = null;
   if (song.kind === "pending") {
     const kind = running?.phase.kind;
     sub = statusLine(running?.phase ?? null);
     right = kind === "paused" ? <Tag tone="near">pausada</Tag> : kind === "failed" ? <Tag tone="off">parou</Tag> : <Spinner />;
   } else if (song.bestScore === null && song.unsure > 0) {
     sub = `pronta · ${song.unsure} ${song.unsure === 1 ? "sílaba" : "sílabas"} para conferir`;
-    right = (
-      <Pressable onPress={onEdit} accessibilityRole="button" accessibilityLabel={`Revisar as notas de ${song.title}`} hitSlop={8}>
+    aside = (
+      <Pressable onPress={onEdit} accessibilityRole="button" accessibilityLabel={`Revisar as notas de ${song.title}`} hitSlop={8} style={styles.aside}>
         <Tag tone="near">revisar</Tag>
       </Pressable>
     );
@@ -182,26 +184,29 @@ function SongRow({
   }
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityHint="Segure para apagar"
-      onPress={onPress}
-      onLongPress={onLongPress}
-      delayLongPress={450}
-      style={({ pressed }) => [styles.row, last && { borderBottomWidth: 0 }, pressed && { opacity: 0.7 }]}
-    >
-      <Thumb id={song.id} width={76} height={43} />
-      <View style={styles.meta}>
-        <Text style={styles.rowTitle} numberOfLines={1}>
-          {song.title}
-        </Text>
-        <Text style={styles.rowSub} numberOfLines={1}>
-          {sub}
-        </Text>
-        {song.kind === "pending" ? <ProgressBar value={progressOf(running?.phase ?? null)} /> : null}
-      </View>
-      {right}
-    </Pressable>
+    <View style={[styles.rowWrap, last && { borderBottomWidth: 0 }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityHint="Segure para apagar"
+        onPress={onPress}
+        onLongPress={onLongPress}
+        delayLongPress={450}
+        style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}
+      >
+        <Thumb id={song.id} width={76} height={43} />
+        <View style={styles.meta}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {song.title}
+          </Text>
+          <Text style={styles.rowSub} numberOfLines={1}>
+            {sub}
+          </Text>
+          {song.kind === "pending" ? <ProgressBar value={progressOf(running?.phase ?? null)} /> : null}
+        </View>
+        {right}
+      </Pressable>
+      {aside}
+    </View>
   );
 }
 
@@ -244,7 +249,9 @@ const styles = StyleSheet.create({
   count: { fontFamily: font.ui, fontWeight: "500", fontSize: 12, color: color.ink3 },
   list: { marginHorizontal: space.edge, marginTop: 8 },
   empty: { padding: 16, marginTop: 6 },
-  row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, paddingHorizontal: 4, borderBottomWidth: 1, borderBottomColor: color.hair },
+  rowWrap: { flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderBottomColor: color.hair },
+  row: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, paddingHorizontal: 4 },
+  aside: { paddingLeft: 8, paddingRight: 4 },
   meta: { flex: 1, minWidth: 0 },
   rowTitle: { fontFamily: font.ui, fontWeight: "600", fontSize: 16, lineHeight: 20, color: color.ink },
   rowSub: { fontFamily: font.ui, fontWeight: "500", fontSize: 12.5, lineHeight: 17.5, color: color.ink2 },
