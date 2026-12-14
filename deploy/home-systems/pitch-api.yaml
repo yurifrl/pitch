@@ -84,7 +84,7 @@ spec:
                 type: Recreate
               image:
                 repository: ghcr.io/yurifrl/pitch-api
-                tag: a7af42f300a1077fde25c35dd34dcf1200f64952
+                tag: d179174ce4a7880b134e778ca28b07ea6895b922
                 pullPolicy: IfNotPresent
               containerPort: 8080
               # The container runs as the image's `bun` user (uid 1000); fsGroup
@@ -114,6 +114,10 @@ spec:
                   value: http://pitch.pitch.svc.cluster.local:8000
                 - name: DATA_DIR
                   value: /data
+                # The one browser page allowed to call the service: the web
+                # build (pitch-web.yaml). The phone app sends no Origin.
+                - name: CORS_ORIGINS
+                  value: https://pitch-web.syscd.space
                 - name: PORT
                   value: "8080"
                 # The defaults, spelled out so a change is a diff and not a
