@@ -137,6 +137,17 @@ describe("SingingScorer", () => {
     }
   });
 
+  test("time left unsung in a syllable counts as 0", () => {
+    // Every syllable sung on pitch for its first 310 ms, then silent: 190 of 380 judged ms.
+    const scorer = perform((t) => {
+      const s = PHRASES.flatMap((p) => p.syllables).find((x) => t >= x.start && t < x.end);
+      return s && t - s.start < 0.31 ? onPitch()(t) : null;
+    });
+    expect(scorer.syllableState(0, 0)).toMatchObject({ colour: "green" });
+    expect(scorer.syllableState(0, 0).score!).toBeCloseTo(0.5, 1);
+    expect(scorer.final().score).toBeCloseTo(50, 0);
+  });
+
   test("a spoken syllable is never scored", () => {
     const phrases: ChartPhrase[] = [
       { start: 0, end: 1.5, line: 0, syllables: [syllable("la", 0, 0.5, [60]), syllable("hey", 0.5, 1, [62], "spoken"), syllable("la", 1, 1.5, [64])] },

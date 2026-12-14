@@ -12,8 +12,8 @@
  *   in, and a syllable with under 50 ms of voiced time over its whole length,
  *   grace included, is red;
  * - score = 100 x the mean over scored syllables of (green share + 0.5 x amber
- *   share), shares of the syllable's voiced time; a red-for-silence syllable
- *   adds 0;
+ *   share), shares of the syllable's judged time (its notes after the grace),
+ *   so time left unsung counts as 0; a red-for-silence syllable adds 0;
  * - a phrase is missed when less than half of it, by judged time, was green;
  * - `spoken` syllables and syllables with no note are never scored;
  * - the headphone delay is taken off each reading's time before judging.
@@ -226,7 +226,7 @@ export class SingingScorer {
     if (done && voiced < MIN_VOICED_SECONDS) colour = "red";
     else if (judged > 0) colour = green >= amber && green >= red ? "green" : amber >= red ? "amber" : "red";
     let score: number | null = null;
-    if (tally.scored) score = voiced < MIN_VOICED_SECONDS || judged === 0 ? 0 : (green + 0.5 * amber) / judged;
+    if (tally.scored) score = voiced < MIN_VOICED_SECONDS ? 0 : (green + 0.5 * amber) / tally.weight;
     return { scored: tally.scored, done, colour, green, amber, red, voiced, score };
   }
 
