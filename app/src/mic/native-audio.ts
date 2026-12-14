@@ -45,14 +45,13 @@ export async function askMicPermission(): Promise<void> {
 export interface NativeMic {
   /** Seconds from the sound at the microphone to the buffer in JavaScript, as the platform estimates it. */
   readonly inputLatency: number;
-  /** Seconds of audio recorded so far, on the recorder's clock. */
-  recordedSeconds(): number;
   close(): void;
 }
 
 /**
  * Opens the microphone. `onBuffer` gets mono samples, their rate, and when the
- * first of them was captured, seconds since recording began.
+ * first of them was captured, seconds since recording began (frames handed
+ * to JavaScript, so a capture glitch does not show in it).
  */
 export async function openNativeMic(onBuffer: (samples: Float32Array, sampleRate: number, when: number) => void): Promise<NativeMic> {
   await askMicPermission();
@@ -78,7 +77,6 @@ export async function openNativeMic(onBuffer: (samples: Float32Array, sampleRate
     get inputLatency() {
       return recorder.inputLatency;
     },
-    recordedSeconds: () => recorder.getCurrentDuration(),
     close() {
       recorder.clearOnAudioReady();
       void recorder.stop();

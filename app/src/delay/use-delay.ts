@@ -25,7 +25,9 @@ export function useSavedDelay(): { route: AudioRoute | null; saved: SavedDelay |
         if (!live) return;
         setRoute(current);
         setSaved(kept);
-      });
+      })
+      // No route to name: the rows say so with "…" rather than crash.
+      .catch(() => undefined);
     return () => {
       live = false;
     };

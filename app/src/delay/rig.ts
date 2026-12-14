@@ -93,3 +93,14 @@ export function createFakeRig({ delayMs = 180, jitterMs = 2, sampleRate = 48000,
     },
   };
 }
+
+/**
+ * How far a recorder's clock runs ahead of a player's, from pairs read as each
+ * recorded buffer reached JavaScript: `[recorder time at the buffer's end,
+ * player time then]`. Handing a buffer over only ever adds delay, which makes
+ * a pair read low, so the highest pair is the closest to the truth.
+ */
+export function recorderOffset(pairs: ReadonlyArray<readonly [number, number]>): number {
+  if (pairs.length === 0) throw new Error("no buffers to line the clocks up with");
+  return Math.max(...pairs.map(([recorder, player]) => recorder - player));
+}

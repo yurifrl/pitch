@@ -27,16 +27,20 @@ export function createWebRig(): ClickRig {
       const blocks: Array<[Float32Array, number]> = [];
       try {
         const mic = await openWebMic((samples, at) => blocks.push([samples, at]), context);
-        const buffer = context.createBuffer(1, train.samples.length, train.sampleRate);
-        buffer.copyToChannel(train.samples as Float32Array<ArrayBuffer>, 0);
-        const player = context.createBufferSource();
-        player.buffer = buffer;
-        player.connect(context.destination);
-        const startAt = context.currentTime + LEAD_SECONDS;
         const seconds = train.samples.length / train.sampleRate;
-        player.start(startAt);
-        await new Promise((resolve) => setTimeout(resolve, (LEAD_SECONDS + seconds + 0.2) * 1000));
-        mic.close();
+        let startAt = 0;
+        try {
+          const buffer = context.createBuffer(1, train.samples.length, train.sampleRate);
+          buffer.copyToChannel(train.samples as Float32Array<ArrayBuffer>, 0);
+          const player = context.createBufferSource();
+          player.buffer = buffer;
+          player.connect(context.destination);
+          startAt = context.currentTime + LEAD_SECONDS;
+          player.start(startAt);
+          await new Promise((resolve) => setTimeout(resolve, (LEAD_SECONDS + seconds + 0.2) * 1000));
+        } finally {
+          mic.close();
+        }
         // Blocks are stamped when the worklet saw them; the sound was at the microphone a latency earlier.
         const atMic = blocks.map(([samples, at]) => [samples, at - mic.inputLatency] as const);
         return { samples: assemble(atMic, startAt, seconds, context.sampleRate), sampleRate: context.sampleRate };

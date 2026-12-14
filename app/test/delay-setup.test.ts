@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { clickTrain } from "../../audio/delay";
-import { assemble, createFakeRig, FAKE_ROUTE, measureDelay, type ClickRig } from "../src/delay/rig";
+import { assemble, createFakeRig, FAKE_ROUTE, measureDelay, recorderOffset, type ClickRig } from "../src/delay/rig";
 import { createDelayStore } from "../src/delay/store";
 import { MemorySecretStore } from "../src/settings/settings";
 
@@ -39,6 +39,15 @@ describe("assemble", () => {
       10,
     );
     expect([...out]).toEqual([2, 3, 5, 6, 7]);
+  });
+});
+
+describe("recorderOffset", () => {
+  test("ties the recorder clock to the player's by the least-delayed buffer", () => {
+    // The recorder runs 0.731 s ahead; each buffer reaches JavaScript 2 to 15 ms late.
+    const pairs = [0.015, 0.004, 0.002, 0.009].map((late, index) => [index * 0.01 + 0.731, index * 0.01 + late] as const);
+    expect(recorderOffset(pairs)).toBeCloseTo(0.729, 9);
+    expect(() => recorderOffset([])).toThrow();
   });
 });
 

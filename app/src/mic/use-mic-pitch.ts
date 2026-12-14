@@ -43,11 +43,14 @@ export function useMicPitch(onReading: (reading: MicReading) => void): MicPitch 
   const wanted = useRef(true);
   const dirty = useRef(false);
   const clock = useRef(continuingClock());
+  /** Bumped by every open and stop, so an open overtaken by either never sets the status. */
+  const attempt = useRef(0);
 
   const mic = (source.current ??= createMic());
 
   const open = useCallback(() => {
     const mic = source.current!;
+    const mine = ++attempt.current;
     setStatus("starting");
     clock.current.restart();
     mic
@@ -57,15 +60,22 @@ export function useMicPitch(onReading: (reading: MicReading) => void): MicPitch 
       })
       .then(
         () => {
-          if (!wanted.current) return mic.stop();
+          if (mine !== attempt.current) return;
           setFailure(null);
           setStatus("listening");
         },
         (caught: unknown) => {
+          if (mine !== attempt.current) return;
           setFailure(caught instanceof MicError ? caught.failure : "failed");
           setStatus("failed");
         },
       );
+  }, []);
+
+  /** Closes the microphone, and any open still on its way. */
+  const halt = useCallback(() => {
+    attempt.current += 1;
+    source.current?.stop();
   }, []);
 
   useEffect(() => {
@@ -85,7 +95,7 @@ export function useMicPitch(onReading: (reading: MicReading) => void): MicPitch 
     const app = AppState.addEventListener("change", (state) => {
       if (state === "background" && !away) {
         away = true;
-        source.current?.stop();
+        halt();
       } else if (state === "active" && away) {
         away = false;
         if (wanted.current) open();
@@ -95,15 +105,15 @@ export function useMicPitch(onReading: (reading: MicReading) => void): MicPitch 
       wanted.current = false;
       cancelAnimationFrame(raf);
       app.remove();
-      source.current?.stop();
+      halt();
     };
-  }, [open]);
+  }, [open, halt]);
 
   const pause = useCallback(() => {
     wanted.current = false;
-    source.current?.stop();
+    halt();
     setStatus("paused");
-  }, []);
+  }, [halt]);
 
   const resume = useCallback(() => {
     wanted.current = true;
