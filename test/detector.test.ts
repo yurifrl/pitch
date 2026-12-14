@@ -192,14 +192,26 @@ describe("PitchDetector", () => {
 });
 
 describe("PitchSmoother", () => {
-  test("keeps a 6 Hz +-30 cent vibrato within 35 cents of its centre", () => {
+  test("follows a 6 Hz +-30 cent vibrato through detector glitches, as one note", () => {
     for (const sampleRate of RATES) {
       const centre = 220;
       const signal = tone(centre, { sampleRate, seconds: 2, harmonics: VOICE_HARMONICS, vibratoHz: 6, vibratoCents: 30 });
+      // The detector's usual faults: now and then a reading an octave up, a
+      // fifth up, or missing.
+      const readings = readAll(signal, sampleRate).map((r, i) => {
+        if (r === null) return null;
+        if (i % 11 === 5) return { ...r, hz: r.hz * 2, midi: r.midi + 12 };
+        if (i % 17 === 9) return { ...r, hz: r.hz * 1.5, midi: r.midi + 7 };
+        return i % 23 === 12 ? null : r;
+      });
       const smoother = new PitchSmoother();
-      const smoothed = voiced(readAll(signal, sampleRate).map((r) => smoother.push(r)));
+      const smoothed = voiced(readings.map((r) => smoother.push(r)));
       expect(smoothed.length).toBeGreaterThan(150);
-      for (const reading of smoothed) expect(Math.abs(centsFrom(reading, centre))).toBeLessThan(35);
+      const cents = smoothed.map((reading) => centsFrom(reading, centre));
+      // No glitch gets through...
+      for (const c of cents) expect(Math.abs(c)).toBeLessThan(35);
+      // ...and the vibrato is followed, not flattened or held off.
+      expect(Math.max(...cents) - Math.min(...cents)).toBeGreaterThan(40);
     }
   });
 
