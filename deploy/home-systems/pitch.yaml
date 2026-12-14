@@ -79,6 +79,11 @@ spec:
                       key: PITCH_SECRET
                 # Spelled out rather than inferred: this service is CPU-only, and
                 # saying so keeps it off a GPU node even if one is scheduled here.
+                # Set on purpose: a Service named `pitch` makes Kubernetes
+                # inject PITCH_PORT=tcp://<ip>:8000 into every pod of the
+                # namespace, which the service refuses as a port number.
+                - name: PITCH_PORT
+                  value: "8000"
                 - name: PITCH_DEVICE
                   value: "cpu"
                 # Fifteen minutes of audio, and a 64 MB upload, are the defaults;
