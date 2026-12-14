@@ -148,6 +148,22 @@ describe("SingingScorer", () => {
     expect(scorer.final().score).toBeCloseTo(50, 0);
   });
 
+  test("a phrase is missed when its green time is under half its judged time", () => {
+    // Syllables 1 and 2 of each phrase: green for 210 ms, then amber for 170 ms, so
+    // green by majority; syllable 3 silent. Green time: 420 of 1140 judged ms.
+    const sing = (t: number) => {
+      const s = PHRASES.flatMap((p) => p.syllables).find((x) => t >= x.start && t < x.end);
+      if (!s || s === PHRASES[0]!.syllables[2] || s === PHRASES[1]!.syllables[2]) return null;
+      return onPitch(t - s.start < 0.33 ? 0 : 0.5)(t);
+    };
+    const scorer = perform(sing);
+    expect(scorer.syllableState(0, 0).colour).toBe("green");
+    expect(scorer.syllableState(0, 1).colour).toBe("green");
+    const phrase = scorer.phraseResult(0);
+    expect(phrase.greenShare).toBeCloseTo(0.42 / 1.14, 1);
+    expect(phrase.missed).toBe(true);
+  });
+
   test("a spoken syllable is never scored", () => {
     const phrases: ChartPhrase[] = [
       { start: 0, end: 1.5, line: 0, syllables: [syllable("la", 0, 0.5, [60]), syllable("hey", 0.5, 1, [62], "spoken"), syllable("la", 1, 1.5, [64])] },

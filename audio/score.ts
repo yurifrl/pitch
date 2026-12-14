@@ -14,7 +14,7 @@
  * - score = 100 x the mean over scored syllables of (green share + 0.5 x amber
  *   share), shares of the syllable's judged time (its notes after the grace),
  *   so time left unsung counts as 0; a red-for-silence syllable adds 0;
- * - a phrase is missed when less than half of it, by judged time, was green;
+ * - a phrase is missed when its green time is under half its judged time;
  * - `spoken` syllables and syllables with no note are never scored;
  * - the headphone delay is taken off each reading's time before judging.
  *
@@ -108,7 +108,7 @@ export interface PhraseResult {
   /** False when the phrase has no scored syllable. */
   scored: boolean;
   done: boolean;
-  /** Share of the phrase's judged time in syllables coloured green, 0..1. */
+  /** Green time over the phrase's judged time, 0..1. */
   greenShare: number;
   /** Done, scored, and under half green. */
   missed: boolean;
@@ -234,7 +234,7 @@ export class SingingScorer {
     const tallies = this.tallies[index];
     if (!tallies) throw new RangeError(`no phrase ${index}`);
     let weight = 0;
-    let greenWeight = 0;
+    let green = 0;
     let total = 0;
     let count = 0;
     let done = true;
@@ -242,13 +242,13 @@ export class SingingScorer {
       if (!tally.scored) return;
       const state = this.syllableState(index, s);
       weight += tally.weight;
-      if (state.colour === "green") greenWeight += tally.weight;
+      green += state.green;
       total += state.score!;
       count++;
       done &&= state.done;
     });
     const scored = count > 0;
-    const greenShare = weight > 0 ? greenWeight / weight : 0;
+    const greenShare = weight > 0 ? green / weight : 0;
     return {
       index,
       scored,
