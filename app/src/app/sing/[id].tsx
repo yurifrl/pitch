@@ -1,60 +1,528 @@
 /**
- * The singing screen (mock s3). A placeholder that proves the song is on the
- * phone: the screen itself is another team's work, built on `src/sing`.
+ * The singing screen (mock s3): the song's video small in the corner, playing
+ * its own sound; the stage with the phrase being sung; the lyric line; and the
+ * controls. One clock: the video's position moves the "now" line, picks the
+ * phrase and places every microphone reading on the song.
+ *
+ * Params: `id`, the song; `phrase`, a phrase to loop from the start (the
+ * results screen's loop buttons); `t`, seconds to start at.
  */
 
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { VideoView } from "expo-video";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Defs, Path, RadialGradient, Rect, Stop } from "react-native-svg";
 
 import { formatDuration } from "../../format";
-import { useServices, type SongMeta } from "../../sing";
-import { BackIcon } from "../../ui/icons";
-import { Card, Header, Screen, Tag, text } from "../../ui/kit";
-import { space } from "../../ui/theme";
-import { Thumb } from "../../ui/thumb";
+import { RESULTS_ROUTE, useServices, type SongChart, type SongMeta } from "../../sing";
+import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, hintFor, lineText, noteAt, noteName, noteParts, phraseView, screenAt, type PhraseView } from "../../sing/display";
+import { frameOf, type AudioRoute } from "../../sing/pitch-source";
+import { resultsOf, saveRun } from "../../sing/results";
+import { SingSession, type Frame } from "../../sing/session";
+import { Stage, STAGE_SIZE } from "../../sing/stage";
+import { useSongPlayer, wallSeconds } from "../../sing/video-player";
+import { estimateTextWidth, pitchPolylines, rowY, type Screen } from "../../shared/chart";
+import { BackIcon, EyeIcon, EyeOffIcon, HeadphonesIcon, LoopIcon, OctaveIcon, PauseIcon, PlayIcon } from "../../ui/icons";
+import { Button, Card, IconButton, text } from "../../ui/kit";
+import { color, font, space } from "../../ui/theme";
+
+const SPEEDS = [1, 0.75] as const;
 
 export default function Sing() {
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{ id: string; phrase?: string; t?: string }>();
   const { library, ready } = useServices();
-  const [meta, setMeta] = useState<SongMeta | null>(null);
-  const [phrases, setPhrases] = useState<number | null>(null);
+  const [song, setSong] = useState<{ chart: SongChart; meta: SongMeta } | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let live = true;
     void ready
-      .then(() => Promise.all([library.meta(id), library.chart(id)]))
-      .then(([loaded, chart]) => {
-        if (!live) return;
-        setMeta(loaded);
-        setPhrases(chart.phrases.length);
-      })
-      .catch(() => {});
+      .then(() => Promise.all([library.chart(params.id), library.meta(params.id)]))
+      .then(([chart, meta]) => live && setSong({ chart, meta }))
+      .catch(() => live && setFailed(true));
     return () => {
       live = false;
     };
-  }, [id, library, ready]);
+  }, [params.id, library, ready]);
 
+  const back = useCallback(() => (router.canGoBack() ? router.back() : router.replace("/")), [router]);
+
+  if (song === null || song.chart.phrases.length === 0) {
+    return (
+      <View style={[styles.screen, styles.centre]}>
+        <Text style={text.body}>{failed ? "Não consegui abrir esta música." : song === null ? "" : "Esta música ainda não tem frases para cantar."}</Text>
+        {failed || song !== null ? <Button title="Voltar" onPress={back} style={{ marginTop: 16, width: 200 }} /> : null}
+      </View>
+    );
+  }
+  const phrase = params.phrase === undefined ? null : Number(params.phrase);
+  const startAt = params.t === undefined ? null : Number(params.t);
   return (
-    <Screen>
-      <Header title={meta?.title ?? "Cantar"} label="Voltar" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} icon={<BackIcon size={14} weight={3.09} />} />
-      <Card style={styles.card}>
-        <Thumb id={id} width={320} height={180} style={{ alignSelf: "center" }} />
-        <View style={styles.row}>
-          <Text style={[text.title, { flex: 1 }]}>{meta?.title ?? "…"}</Text>
-          <Tag tone="voice">em breve</Tag>
-        </View>
-        <Text style={text.body}>
-          {meta === null ? "" : `${formatDuration(meta.duration)} · ${phrases ?? 0} frases · ${meta.language}`}
-        </Text>
-        <Text style={text.body}>A tela de canto está sendo construída. A música já está no aparelho, pronta para ela.</Text>
-      </Card>
-    </Screen>
+    <Singer
+      key={`${params.id}:${params.phrase ?? ""}:${params.t ?? ""}`}
+      id={params.id}
+      chart={song.chart}
+      meta={song.meta}
+      loopPhrase={phrase !== null && Number.isInteger(phrase) && song.chart.phrases[phrase] ? phrase : null}
+      startAt={startAt !== null && Number.isFinite(startAt) ? startAt : null}
+      onBack={back}
+    />
   );
 }
 
+function Singer({
+  id,
+  chart,
+  meta,
+  loopPhrase,
+  startAt,
+  onBack,
+}: {
+  id: string;
+  chart: SongChart;
+  meta: SongMeta;
+  loopPhrase: number | null;
+  startAt: number | null;
+  onBack: () => void;
+}) {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const { library, singing } = useServices();
+  const { player, video } = useSongPlayer(singing.playsVideo ? library.videoUri(id) : null, chart.source.duration);
+
+  const sessionRef = useRef<SingSession | null>(null);
+  const source = useMemo(() => singing.pitchSource({ chart, songTime: () => sessionRef.current?.now ?? 0 }), [singing, chart]);
+  const session = useMemo(() => new SingSession(chart, player, { latencyMs: source?.latencyMs ?? 0 }), [chart, player, source]);
+  sessionRef.current = session;
+
+  const [route, setRoute] = useState<AudioRoute | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [shift, setShift] = useState(meta.octaveShift);
+  const [hidden, setHidden] = useState(false);
+  const [frame, setFrame] = useState<Frame>(() => session.frame(wallSeconds()));
+  const finishing = useRef(false);
+
+  // The headphone check: the platform's audio route where it says one; the web has none to check.
+  useEffect(() => {
+    let live = true;
+    void singing.audioRoute().then((found) => {
+      if (!live) return;
+      setRoute(found);
+      if (found === "none" || found === "headphones") setChecked(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [singing]);
+
+  // Singing starts once the check passes: the place to start, the loop, the microphone, the song.
+  useEffect(() => {
+    if (!checked) return;
+    const wall = wallSeconds();
+    if (loopPhrase !== null) session.loop(loopPhrase, wall);
+    else if (startAt !== null) session.seek(startAt, wall);
+    void source?.start((reading) => session.hear(reading, wallSeconds()));
+    session.play();
+    return () => {
+      source?.stop();
+      session.pause();
+    };
+  }, [checked, session, source, loopPhrase, startAt]);
+
+  // One frame per screen refresh, all from the video's clock, until the results take over
+  // (after `final()` every syllable counts as over, and the stage would paint them red).
+  useEffect(() => {
+    let handle = 0;
+    const tick = () => {
+      if (finishing.current) return;
+      setFrame(session.frame(wallSeconds()));
+      handle = requestAnimationFrame(tick);
+    };
+    handle = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(handle);
+  }, [session]);
+
+  // The song is over: the results, and the score kept if it is the best. With no
+  // microphone nothing was heard, so there is no score to show or keep. A run
+  // that skipped phrases (it began on a loop, or jumped ahead) is shown but not
+  // kept: its skipped phrases would count as missed.
+  const mounted = useRef(true);
+  useEffect(() => () => void (mounted.current = false), []);
+  useEffect(() => {
+    if (!frame.ended || finishing.current || source === null) return;
+    finishing.current = true;
+    source.stop();
+    session.pause();
+    const run = resultsOf(chart, session.final(), frame.rate);
+    saveRun(id, run);
+    const kept = frame.whole ? library.recordScore(id, run.score, new Date()).catch(() => false) : Promise.resolve(false);
+    void kept.then(() => {
+      if (mounted.current) router.replace({ pathname: RESULTS_ROUTE, params: { id } });
+    });
+  }, [frame.ended, frame.whole, frame.rate, chart, id, library, router, session, source]);
+
+  const views = useMemo(() => new Map<number, PhraseView>(), [chart, shift]);
+  const view = views.get(frame.phrase) ?? phraseView(chart, frame.phrase, shift);
+  views.set(frame.phrase, view);
+  const screenIndex = screenAt(view.layout, frame.t);
+  const screen = view.layout.screens[screenIndex]!;
+
+  const colours = chart.phrases[frame.phrase]!.syllables.map((_, s) => session.scoring.syllable(frame.phrase, s).colour);
+  const readings = session.voice(view.phrase);
+  const voice = pitchPolylines(
+    screen,
+    readings.map((reading) => frameOf(reading.t, reading.midi === null ? null : drawnMidi(view, reading.t, reading.midi))),
+    { gapSeconds: 0.12 },
+  );
+  const latest = readings.at(-1);
+  const stage = view.layout.stage;
+  const voiceMidi = latest !== undefined && latest.midi !== null && frame.t - session.latencySeconds - latest.t < 0.15 ? drawnMidi(view, latest.t, latest.midi) : null;
+  const inRows = voiceMidi !== null && voiceMidi <= stage.rows[0]!.midi + 0.5 && voiceMidi >= stage.rows.at(-1)!.midi - 0.5;
+  const voiceY = inRows ? rowY(stage, voiceMidi!) : null;
+
+  const note = noteAt(screen, frame.t);
+  const judgement = frame.judgement;
+  const duration = player.duration > 0 ? player.duration : chart.source.duration;
+  const stageWidth = Math.min(width, 520);
+
+  const changeShift = () => {
+    const next = OCTAVE_SHIFTS[(OCTAVE_SHIFTS.indexOf(shift as -1 | 0 | 1) + 1) % OCTAVE_SHIFTS.length]!;
+    setShift(next);
+    void library.setOctaveShift(id, next).catch(() => {});
+  };
+  const seekBar = (event: GestureResponderEvent, barWidth: number) => {
+    const share = Math.min(1, Math.max(0, event.nativeEvent.locationX / barWidth));
+    session.seek(share * duration, wallSeconds());
+  };
+  const playing = frame.playing;
+
+  return (
+    <View style={[styles.screen, { paddingTop: Platform.OS === "web" ? 50 : insets.top }]}>
+      <View style={styles.top}>
+        <IconButton label="Voltar" onPress={onBack}>
+          <BackIcon size={14} weight={3.09} />
+        </IconButton>
+        <View style={styles.title}>
+          <Text style={styles.titleText} numberOfLines={1}>
+            {meta.title}
+          </Text>
+          <Text style={styles.clock}>
+            {formatDuration(Math.floor(frame.t))} / {formatDuration(duration)}
+          </Text>
+        </View>
+        {hidden ? null : (
+          <View style={styles.pip}>
+            {video !== null ? <VideoView player={video} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover" /> : <PipArt />}
+            <Pressable style={styles.pipHide} onPress={() => setHidden(true)} accessibilityRole="button" accessibilityLabel="Esconder o vídeo" hitSlop={8}>
+              <EyeOffIcon size={11} color="#fff" weight={3.2} />
+            </Pressable>
+            <Text style={styles.pipTime}>{formatDuration(Math.floor(frame.t))}</Text>
+            <View style={styles.pipBar}>
+              <View style={[styles.pipFill, { width: `${Math.min(100, (frame.t / duration) * 100)}%` }]} />
+            </View>
+          </View>
+        )}
+      </View>
+
+      <View style={styles.readout}>
+        <Text style={styles.note}>
+          {note === null ? "—" : noteParts(note).letter}
+          {note === null ? null : <Text style={styles.noteOctave}>{noteParts(note).octave}</Text>}
+        </Text>
+        {judgement !== null ? (
+          <View style={[styles.chip, { backgroundColor: chipBg[judgement.colour] }]}>
+            <Text style={[styles.chipText, { color: chipFg[judgement.colour] }]}>{formatCents(judgement.cents)}</Text>
+          </View>
+        ) : null}
+        <Text style={styles.hint}>
+          alvo <Text style={{ color: color.ink, fontWeight: "600" }}>{view.target === null ? "—" : noteName(view.target)}</Text>
+          {judgement !== null ? `\n${hintFor(judgement)}` : source === null ? "\nsem microfone" : ""}
+        </Text>
+        <View style={styles.score}>
+          <Text style={styles.scoreValue}>{frame.score === null ? "—" : Math.round(frame.score)}</Text>
+          <Text style={styles.scoreLabel}>PONTOS</Text>
+        </View>
+      </View>
+
+      <View style={[styles.stage, { width: stageWidth, height: (STAGE_SIZE.height * stageWidth) / STAGE_SIZE.width }]}>
+        <Stage view={view} screen={screenIndex} t={frame.t} colours={colours} voice={voice} voiceY={voiceY} width={stageWidth} />
+      </View>
+
+      <Lyrics view={view} screenIndex={screenIndex} screen={screen} t={frame.t} colours={colours} next={nextLine(chart, view, screenIndex)} width={width} />
+
+      <View style={styles.progress}>
+        <Text style={styles.progressTime}>{formatDuration(Math.floor(frame.t))}</Text>
+        <ProgressTrack share={frame.t / duration} onSeek={seekBar} />
+        <Text style={styles.progressTime}>{formatDuration(duration)}</Text>
+      </View>
+
+      <View style={styles.controls}>
+        <Pill
+          on={frame.loop !== null}
+          round
+          label={frame.loop !== null ? "Parar o loop da frase" : "Repetir esta frase em loop"}
+          onPress={() => session.loop(frame.loop !== null ? null : frame.phrase, wallSeconds())}
+        >
+          <LoopIcon size={16} weight={2.7} color={frame.loop !== null ? color.voice : color.ink} />
+        </Pill>
+        <Pill label="Velocidade" onPress={() => session.setRate(frame.rate === 1 ? SPEEDS[1] : SPEEDS[0], wallSeconds())}>
+          <Text style={styles.pillText}>{frame.rate}×</Text>
+          <Text style={styles.pillSmall}>VEL</Text>
+        </Pill>
+        <Pressable
+          style={({ pressed }) => [styles.play, pressed && { opacity: 0.8 }]}
+          onPress={() => (playing ? session.pause() : session.play())}
+          accessibilityRole="button"
+          accessibilityLabel={playing ? "Pausar" : "Tocar"}
+        >
+          {playing ? <PauseIcon /> : <PlayIcon />}
+        </Pressable>
+        <Pill label="Oitava" onPress={changeShift} on={shift !== 0}>
+          <OctaveIcon size={14} weight={3.09} />
+          <Text style={styles.pillText}>{formatShift(shift)}</Text>
+          <Text style={styles.pillSmall}>OITAVA</Text>
+        </Pill>
+        <Pill round on={hidden} label={hidden ? "Mostrar o vídeo" : "Esconder o vídeo"} onPress={() => setHidden((value) => !value)}>
+          {hidden ? <EyeIcon size={17} weight={2.54} color={color.voice} /> : <EyeOffIcon size={17} weight={2.54} />}
+        </Pill>
+      </View>
+
+      {checked ? null : <HeadphoneCheck route={route} onGo={() => setChecked(true)} onBack={onBack} />}
+    </View>
+  );
+}
+
+/** The words after this screen: the phrase's second screen, or the next line. */
+function nextLine(chart: SongChart, view: PhraseView, screenIndex: number): string {
+  const more = view.words[screenIndex + 1];
+  if (more !== undefined) return more.map((word) => word[0]).join(" ");
+  const next = chart.phrases[view.index + 1];
+  return next === undefined ? "" : lineText(next);
+}
+
+/** The lyric line: sung words in their colours, the word being sung in a pill, the rest quiet. */
+function Lyrics({
+  view,
+  screenIndex,
+  screen,
+  t,
+  colours,
+  next,
+  width,
+}: {
+  view: PhraseView;
+  screenIndex: number;
+  screen: Screen;
+  t: number;
+  colours: ReadonlyArray<"green" | "amber" | "red" | null>;
+  next: string;
+  width: number;
+}) {
+  const words = view.words[screenIndex] ?? [];
+  const line = words.map((word) => word[0]).join(" ");
+  const room = width - 44 - 12;
+  const size = Math.max(13, Math.min(19, (19 * room) / Math.max(1, estimateTextWidth(line, 19) * 0.92)));
+  return (
+    <View style={styles.lyrics}>
+      <View style={styles.lyricLine}>
+        {words.map(([word, from, to], w) => {
+          const syllables = screen.syllables.slice(from, to + 1);
+          const current = syllables.some((syllable) => t >= syllable.start && t < syllable.end);
+          return (
+            <View key={w} style={[styles.word, current && styles.wordNow]}>
+              <Text style={[styles.lyricText, { fontSize: size }, current && { color: color.onCur }]}>
+                {current
+                  ? word
+                  : syllables.map((syllable) => {
+                      const sung = t >= syllable.end;
+                      const colour = colours[syllable.index] ?? null;
+                      const fg = !sung ? color.ink2 : colour === null ? (syllable.unsure ? color.near : color.ink) : chipFg[colour];
+                      return (
+                        <Text key={syllable.index} style={{ color: fg }}>
+                          {syllable.text}
+                        </Text>
+                      );
+                    })}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+      <Text style={styles.nextLine} numberOfLines={1}>
+        {next}
+      </Text>
+    </View>
+  );
+}
+
+function ProgressTrack({ share, onSeek }: { share: number; onSeek: (event: GestureResponderEvent, width: number) => void }) {
+  const [barWidth, setBarWidth] = useState(1);
+  const at = `${Math.min(100, Math.max(0, share * 100))}%` as const;
+  return (
+    <Pressable
+      style={styles.track}
+      onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}
+      onPress={(event) => onSeek(event, barWidth)}
+      accessibilityRole="adjustable"
+      accessibilityLabel="Posição na música"
+    >
+      <View style={styles.trackLine}>
+        <View style={[styles.trackFill, { width: at }]} />
+      </View>
+      <View style={[styles.knob, { left: at }]} />
+    </Pressable>
+  );
+}
+
+function Pill({ children, onPress, label, on = false, round = false }: { children: ReactNode; onPress: () => void; label: string; on?: boolean; round?: boolean }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: on }}
+      hitSlop={4}
+      style={({ pressed }) => [styles.pill, round && styles.pillRound, on && styles.pillOn, pressed && { opacity: 0.7 }]}
+    >
+      {children}
+    </Pressable>
+  );
+}
+
+/** The video's corner when there is no video to show: the mock's art. */
+function PipArt() {
+  return (
+    <Svg width="100%" height="100%" viewBox="0 0 390 220" preserveAspectRatio="xMidYMid slice" style={StyleSheet.absoluteFill}>
+      <Defs>
+        <RadialGradient id="pg1" cx="70%" cy="34%" r="60%">
+          <Stop offset="0" stopColor="#F59253" />
+          <Stop offset="0.35" stopColor="#A8462C" stopOpacity={0.6} />
+          <Stop offset="1" stopColor="#120F0E" stopOpacity={0} />
+        </RadialGradient>
+        <RadialGradient id="pg2" cx="12%" cy="80%" r="60%">
+          <Stop offset="0" stopColor="#1E7F8E" stopOpacity={0.9} />
+          <Stop offset="1" stopColor="#0B1A20" stopOpacity={0} />
+        </RadialGradient>
+      </Defs>
+      <Rect width="390" height="220" fill="#141012" />
+      <Rect width="390" height="220" fill="url(#pg2)" />
+      <Rect width="390" height="220" fill="url(#pg1)" />
+      <Path d="M0 176 C 80 162 150 184 230 170 S 340 162 390 172 L390 220 L0 220 Z" fill="#090809" opacity={0.8} />
+    </Svg>
+  );
+}
+
+/**
+ * Before singing: headphones. Without them the microphone hears the song and
+ * scores it instead of the singer. Where the phone says where the sound goes,
+ * headphones pass by themselves; otherwise the singer says so.
+ */
+function HeadphoneCheck({ route, onGo, onBack }: { route: AudioRoute | null; onGo: () => void; onBack: () => void }) {
+  const status =
+    route === "speaker"
+      ? { tone: color.off, line: "O som está saindo pelo alto-falante." }
+      : route === "unknown"
+        ? { tone: color.ink2, line: "Não consigo ver para onde o som vai." }
+        : { tone: color.ink2, line: "" };
+  return (
+    <View style={styles.scrim}>
+      <Card style={styles.check}>
+        <View style={styles.checkIcon}>
+          <HeadphonesIcon size={26} color={color.voice} weight={2.2} />
+        </View>
+        <Text style={styles.checkTitle}>Use fones de ouvido</Text>
+        <Text style={styles.checkBody}>Sem fones, o microfone ouve a música e a nota sai errada. Com fones Bluetooth o microfone do fone é usado.</Text>
+        {status.line === "" ? null : <Text style={[styles.checkStatus, { color: status.tone }]}>{status.line}</Text>}
+        <Button title="Estou de fones — cantar" kind="primary" onPress={onGo} />
+        <Button title="Voltar" onPress={onBack} style={{ marginTop: 10 }} />
+      </Card>
+    </View>
+  );
+}
+
+const chipFg = { green: color.ok, amber: color.near, red: color.off } as const;
+const chipBg = { green: "rgba(61,220,151,0.13)", amber: "rgba(255,194,71,0.14)", red: "rgba(255,93,93,0.13)" } as const;
+
 const styles = StyleSheet.create({
-  card: { marginHorizontal: space.edge, padding: 14, gap: 8 },
-  row: { flexDirection: "row", alignItems: "center", marginTop: 6 },
+  screen: { flex: 1, backgroundColor: color.bg },
+  centre: { alignItems: "center", justifyContent: "center", padding: space.edge },
+  top: { height: 92, flexDirection: "row", alignItems: "flex-start", paddingHorizontal: space.edge, paddingTop: 12, gap: 12 },
+  title: { flex: 1, minWidth: 0 },
+  titleText: { fontFamily: font.ui, fontWeight: "600", fontSize: 15, lineHeight: 18, color: color.ink },
+  clock: { fontFamily: font.ui, fontWeight: "500", fontSize: 11.5, letterSpacing: 0.5, color: color.ink2, marginTop: 2 },
+  pip: {
+    width: 136,
+    height: 77,
+    marginTop: -4,
+    borderRadius: 12,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.14)",
+    backgroundColor: "#141012",
+  },
+  pipHide: { position: "absolute", right: 6, top: 6, width: 22, height: 22, borderRadius: 7, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center" },
+  pipTime: { position: "absolute", left: 8, bottom: 12, fontFamily: font.mono, fontWeight: "600", fontSize: 9.5, color: "rgba(255,255,255,0.85)" },
+  pipBar: { position: "absolute", left: 8, right: 8, bottom: 7, height: 2.5, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.25)" },
+  pipFill: { height: "100%", borderRadius: 2, backgroundColor: color.cur },
+  readout: { height: 50, marginTop: 4, marginHorizontal: 18, flexDirection: "row", alignItems: "center", gap: 10 },
+  note: { fontFamily: font.ui, fontWeight: "700", fontSize: 38, lineHeight: 42, color: color.ink, minWidth: 52 },
+  noteOctave: { fontSize: 19, color: color.ink2 },
+  chip: { paddingHorizontal: 7, paddingVertical: 5, borderRadius: 7 },
+  chipText: { fontFamily: font.mono, fontWeight: "600", fontSize: 13 },
+  hint: { fontFamily: font.ui, fontWeight: "500", fontSize: 12.5, lineHeight: 16, color: color.ink2 },
+  score: { marginLeft: "auto", alignItems: "flex-end" },
+  scoreValue: { fontFamily: font.ui, fontWeight: "700", fontSize: 24, color: color.ink },
+  scoreLabel: { fontFamily: font.ui, fontWeight: "600", fontSize: 9.5, letterSpacing: 1.3, color: color.ink3, marginTop: 2 },
+  stage: { marginTop: 8, alignSelf: "center", borderTopWidth: 1, borderBottomWidth: 1, borderColor: color.hair },
+  lyrics: { marginTop: 14, paddingHorizontal: 22, alignItems: "center" },
+  lyricLine: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 5, height: 28 },
+  word: { paddingHorizontal: 1, borderRadius: 6 },
+  wordNow: { backgroundColor: color.cur, paddingHorizontal: 5, shadowColor: color.voice, shadowOpacity: 0.45, shadowRadius: 10, shadowOffset: { width: 0, height: 0 } },
+  lyricText: { fontFamily: font.ui, fontWeight: "600", fontSize: 19, color: color.ink2 },
+  nextLine: { fontFamily: font.ui, fontWeight: "500", fontSize: 14, color: color.ink3, marginTop: 6 },
+  progress: { marginTop: 10, marginHorizontal: 20, height: 26, flexDirection: "row", alignItems: "center", gap: 10 },
+  progressTime: { fontFamily: font.ui, fontWeight: "600", fontSize: 10, letterSpacing: 1, color: color.ink3 },
+  track: { flex: 1, height: 26, justifyContent: "center" },
+  trackLine: { height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.12)", overflow: "hidden" },
+  trackFill: { height: "100%", backgroundColor: "rgba(92,200,255,0.7)" },
+  knob: { position: "absolute", top: 4, width: 18, height: 18, marginLeft: -9, borderRadius: 9, backgroundColor: color.cur },
+  controls: { marginTop: 12, height: 64, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 18 },
+  pill: {
+    height: 38,
+    paddingHorizontal: 11,
+    borderRadius: 19,
+    backgroundColor: color.panel2,
+    borderWidth: 1,
+    borderColor: color.hair2,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  pillRound: { width: 40, height: 40, paddingHorizontal: 0, borderRadius: 20 },
+  pillOn: { borderColor: "rgba(92,200,255,0.5)", backgroundColor: "rgba(92,200,255,0.12)" },
+  pillText: { fontFamily: font.ui, fontWeight: "600", fontSize: 13.5, color: color.ink },
+  pillSmall: { fontFamily: font.ui, fontWeight: "600", fontSize: 9.5, letterSpacing: 1.1, color: color.ink3 },
+  play: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: color.cur,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.5,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  scrim: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(5,6,7,0.78)", justifyContent: "center", paddingHorizontal: space.edge },
+  check: { padding: 20 },
+  checkIcon: { width: 52, height: 52, borderRadius: 26, backgroundColor: color.voiceSoft, alignItems: "center", justifyContent: "center", marginBottom: 14 },
+  checkTitle: { fontFamily: font.ui, fontWeight: "700", fontSize: 18, color: color.ink, marginBottom: 6 },
+  checkBody: { fontFamily: font.ui, fontWeight: "500", fontSize: 13.5, lineHeight: 19, color: color.ink2, marginBottom: 10 },
+  checkStatus: { fontFamily: font.ui, fontWeight: "600", fontSize: 13, marginBottom: 14 },
 });

@@ -12,7 +12,7 @@
  * numbers and follows the clock.
  */
 
-import { MARKER_FONT, MARKER_GAP, type Stage } from "../chart/layout";
+import { MARKER_FONT, MARKER_GAP, type Stage, type SyllableLine } from "../chart/layout";
 
 /** One syllable of a screen, as the page draws it. */
 export interface PageSyllable {
@@ -41,6 +41,8 @@ export interface PageSyllable {
   width: number;
   /** Where an SVG `<text>` puts the baseline. */
   baseline: number;
+  /** The stretch or melisma line past the text, from `chart/layout.ts`. */
+  line: SyllableLine | null;
 }
 
 /** One screen of a phrase: one still of the stage, and the words on it. */
@@ -305,31 +307,6 @@ function timeToX(screen, time) {
   return last.x + last.width;
 }
 
-/* The steps of a melisma inside the room past its text, as the mock draws "gar":
-   level on each note's row, then a short curve down or up to the next, a dot at
-   either end of the curve. Each step sits where its note starts, kept inside the
-   room so the line never runs back over the word. */
-function steps(screen, sy, lx0, lx1) {
-  const k = sy.notes.length - 1;
-  const r = Math.min(14, (lx1 - lx0) / (2 * k + 1));
-  const out = [];
-  for (let i = 1; i <= k; i += 1) {
-    const lo = lx0 + r + (i - 1) * 2 * r;
-    const hi = Math.max(lo, lx1 - r - (k - i) * 2 * r);
-    const at = Math.min(Math.max(timeToX(screen, sy.notes[i][2]), lo), hi);
-    out.push([at - r, rowY(sy.notes[i - 1][0]), at + r * 10 / 14, rowY(sy.notes[i][0]), at]);
-  }
-  return out;
-}
-function melisma(screen, sy, lx0, lx1) {
-  const r = Math.min(14, (lx1 - lx0) / (2 * (sy.notes.length - 1) + 1));
-  let d = 'M' + lx0 + ',' + rowY(sy.notes[0][0]);
-  for (const p of steps(screen, sy, lx0, lx1)) {
-    d += ' L' + p[0] + ',' + p[1] + ' C' + p[4] + ',' + p[1] + ' ' + (p[4] - r * 4 / 14) + ',' + p[3] + ' ' + p[2] + ',' + p[3];
-  }
-  return d + ' L' + lx1 + ',' + rowY(sy.notes[sy.notes.length - 1][0]);
-}
-
 /* One word, forced to the width the layout reserved for it: the layout measured
    with an estimate, the page measures with the font it actually draws, so the
    drawn run is stretched or squeezed onto the reserved box instead of spilling
@@ -432,22 +409,15 @@ function build(pi, si) {
       q.textContent = '?';
       parts.push(q);
     }
-    const reach = sy.x + sy.width;
-    const fromText = sy.x + sy.textWidth + (sy.unsure ? sy.marker : 0) + 4;
+    // The line past the text comes laid out with the syllable (chart/layout.ts).
+    const line = sy.line;
     let lx0 = null, lx1 = null, sung = null;
-    if (sy.notes.length > 1 && reach - fromText > 12) {
-      lx0 = fromText;
-      lx1 = reach - 2;
-      mk('path', { d: melisma(screen, sy, lx0, lx1), class: 'curve' }, g);
-      for (const p of steps(screen, sy, lx0, lx1)) {
-        mk('circle', { cx: p[0], cy: p[1], r: 2.6, class: 'dot' }, g);
-        mk('circle', { cx: p[2], cy: p[3], r: 2.6, class: 'dot' }, g);
-      }
-    } else if (sy.connector > 0 && reach - fromText > 8) {
-      lx0 = fromText;
-      lx1 = reach;
-      mk('line', { x1: lx0, x2: lx1, y1: centre, y2: centre, class: 'curve' }, g);
-      sung = mk('line', { x1: lx0, x2: lx0, y1: centre, y2: centre, class: 'sung' }, g);
+    if (line) {
+      lx0 = line.lx0;
+      lx1 = line.lx1;
+      mk('path', { d: line.path, class: 'curve' }, g);
+      for (const dot of line.dots) mk('circle', { cx: dot[0], cy: dot[1], r: 2.6, class: 'dot' }, g);
+      if (line.kind === 'stretch') sung = mk('line', { x1: lx0, x2: lx0, y1: line.y, y2: line.y, class: 'sung' }, g);
     }
     nodes.push({ g: g, st: 'up', on: false, lx0: lx0, lx1: lx1, row: centre, sung: sung });
     // Where the words sit, so the clock's dot can be kept off every one of them.

@@ -1,0 +1,184 @@
+/**
+ * One song being sung: the player, the clock read from it, the scoring, the
+ * phrase loop and the voice line, without any screen. The singing screen calls
+ * `frame()` on every animation frame and `hear()` on every microphone reading,
+ * and draws what `frame()` returns.
+ *
+ * Everything follows the video's position: the phrase on show, the "now"
+ * marker, the loop and the time a reading is judged at.
+ */
+
+import { SongClock } from "./clock";
+import { phraseAt } from "./display";
+import type { SongPlayer } from "./player";
+import { sungMidi, type PitchReading } from "./pitch-source";
+import { SongScoring, type Judgement, type SongScore } from "./scoring";
+import type { ChartPhrase, SongChart } from "../shared/chart";
+
+/** A looped phrase starts this long before its first syllable, to breathe in. */
+export const LOOP_LEAD_SECONDS = 1.2;
+/** And goes round again this long after its last one ends. */
+export const LOOP_TAIL_SECONDS = 0.6;
+/** The song is over this long after its last phrase, if the video runs on. */
+export const END_TAIL_SECONDS = 2;
+/** A judgement older than this no longer shows in the readout. */
+const JUDGEMENT_FRESH_SECONDS = 0.3;
+/** Voice readings kept for drawing, in seconds before the phrase on show. */
+const TRAIL_KEEP_SECONDS = 8;
+
+export interface SungReading {
+  /** Song seconds. */
+  t: number;
+  /** The singer's note, unshifted and unfolded; null for silence. */
+  midi: number | null;
+}
+
+export interface Frame {
+  /** Song seconds. */
+  t: number;
+  /** The phrase on show. */
+  phrase: number;
+  playing: boolean;
+  rate: number;
+  /** The phrase going round, or null. */
+  loop: number | null;
+  /** How the voice compares with the note under it now; null in silence. */
+  judgement: Judgement | null;
+  /** The score so far, 0 to 100; null before a syllable is over. */
+  score: number | null;
+  /** The song is over (never while a phrase loops). */
+  ended: boolean;
+  /** Every phrase so far was sung from its start: no seek or loop skipped one. */
+  whole: boolean;
+}
+
+export class SingSession {
+  readonly chart: Pick<SongChart, "phrases">;
+  readonly scoring: SongScoring;
+  private readonly player: SongPlayer;
+  private readonly clock = new SongClock();
+  private readonly end: number;
+  private looping: number | null = null;
+  private judgement: { at: number; value: Judgement } | null = null;
+  private readonly readings: SungReading[] = [];
+  private finished = false;
+  private skipped = false;
+  private readonly latency: number;
+
+  constructor(chart: Pick<SongChart, "phrases">, player: SongPlayer, options: { latencyMs?: number } = {}) {
+    this.chart = chart;
+    this.player = player;
+    this.scoring = new SongScoring(chart, options);
+    this.latency = (options.latencyMs ?? 0) / 1000;
+    this.end = (chart.phrases.at(-1)?.end ?? 0) + END_TAIL_SECONDS;
+  }
+
+  /** Read the clock and move the loop on; what the screen draws this frame. */
+  frame(wall: number): Frame {
+    let t = this.read(wall);
+    const loop = this.looping === null ? undefined : this.chart.phrases[this.looping];
+    if (loop !== undefined && t >= loop.end + LOOP_TAIL_SECONDS) {
+      this.restart(this.looping!, wall);
+      t = this.clock.now;
+    }
+    const playerDone = this.player.duration > 0 && t >= this.player.duration - 0.05 && !this.player.playing;
+    if (this.looping === null && (t >= this.end || playerDone)) this.finished = true;
+    const fresh = this.judgement !== null && Math.abs(t - this.judgement.at) <= JUDGEMENT_FRESH_SECONDS;
+    return {
+      t,
+      phrase: phraseAt(this.chart.phrases, t),
+      playing: this.player.playing,
+      rate: this.player.rate,
+      loop: this.looping,
+      judgement: fresh ? this.judgement!.value : null,
+      score: this.scoring.live(),
+      ended: this.finished,
+      whole: !this.skipped,
+    };
+  }
+
+  /** A microphone reading, placed on the song where the clock is as it arrives. */
+  hear(reading: PitchReading, wall: number): Judgement | null {
+    if (!this.player.playing) return null;
+    return this.hearAt(this.read(wall), sungMidi(reading));
+  }
+
+  /**
+   * A reading at a known song time, as it arrived. The headphone delay is taken
+   * off for drawing here, and for judging in the scorer.
+   */
+  hearAt(t: number, midi: number | null): Judgement | null {
+    const judgement = this.scoring.feed(t, midi, this.looping ?? undefined);
+    if (judgement !== null) this.judgement = { at: t, value: judgement };
+    this.readings.push({ t: t - this.latency, midi });
+    const keepFrom = (this.chart.phrases[phraseAt(this.chart.phrases, t)]?.start ?? t) - TRAIL_KEEP_SECONDS;
+    while (this.readings.length > 0 && this.readings[0]!.t < keepFrom) this.readings.shift();
+    return judgement;
+  }
+
+  /** The voice so far, inside a phrase's time, at the time it was sung. */
+  voice(phrase: Pick<ChartPhrase, "start" | "end">): SungReading[] {
+    return this.readings.filter((reading) => reading.t >= phrase.start - 0.2 && reading.t <= phrase.end + 0.2);
+  }
+
+  /** The song time of the last frame or reading. */
+  get now(): number {
+    return this.clock.now;
+  }
+
+  /** The headphone delay in seconds: a reading drawn at `now - latencySeconds` is the one sung now. */
+  get latencySeconds(): number {
+    return this.latency;
+  }
+
+  play(): void {
+    this.player.play();
+  }
+
+  pause(): void {
+    this.player.pause();
+  }
+
+  setRate(rate: number, wall: number): void {
+    this.read(wall);
+    this.player.setRate(rate);
+  }
+
+  /** Move the song. A move back sings what follows again, from nothing. */
+  seek(t: number, wall: number): void {
+    const target = Math.max(0, t);
+    if (target < this.clock.now) this.scoring.resetFrom(target);
+    this.move(target, wall);
+  }
+
+  /** Go round one phrase until `loop(null)`; each round is judged afresh. */
+  loop(phrase: number | null, wall: number): void {
+    this.looping = phrase;
+    if (phrase !== null) this.restart(phrase, wall);
+  }
+
+  /** The final score; closes the song. */
+  final(): SongScore {
+    return this.scoring.final();
+  }
+
+  /** Back to just before the phrase; only the phrase itself is judged again. */
+  private restart(phrase: number, wall: number): void {
+    this.move(Math.max(0, this.chart.phrases[phrase]!.start - LOOP_LEAD_SECONDS), wall);
+    this.scoring.resetPhrase(phrase);
+  }
+
+  private move(target: number, wall: number): void {
+    const from = this.clock.now;
+    if (target > from && this.chart.phrases.some((phrase) => phrase.start >= from - 0.05 && phrase.start < target)) this.skipped = true;
+    while (this.readings.length > 0 && this.readings.at(-1)!.t >= target - this.latency) this.readings.pop();
+    this.player.seek(target);
+    this.clock.seek(target, wall);
+    this.judgement = null;
+    this.finished = false;
+  }
+
+  private read(wall: number): number {
+    return this.clock.read({ position: this.player.position, playing: this.player.playing, rate: this.player.rate }, wall);
+  }
+}

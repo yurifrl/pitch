@@ -14,6 +14,7 @@ import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
 import type { ClickRig } from "./delay/rig";
 import { createDelayStore, type DelayStore } from "./delay/store";
 import type { PitchSource } from "./mic/pitch-source";
+import type { SingingPorts } from "./sing/pitch-source";
 import { MemorySecretStore, DEFAULT_SERVER_URL, createSettings, type SecretStore, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";
 import { createLibrary, type Library, type LibrarySong } from "./storage/library";
@@ -30,6 +31,8 @@ export interface Services {
   readonly clickRig: ClickRig;
   /** A client for the server the settings name. */
   apiFor(settings: Settings): PitchApi;
+  /** The singing screen's microphone and audio route. */
+  readonly singing: SingingPorts;
   /** Resolves once the stores are ready to read (the demo seeds them first). */
   readonly ready: Promise<void>;
 }
@@ -44,6 +47,8 @@ interface Ports {
   readonly createMic: () => PitchSource;
   /** Plays and hears the delay setup's clicks. */
   readonly clickRig: ClickRig;
+  /** The singing screen's microphone and audio route. */
+  readonly singing: SingingPorts;
 }
 
 function platformPorts(): Ports {
@@ -59,6 +64,8 @@ function platformPorts(): Ports {
       if (demo.isDemo()) {
         const { createFakeSource, demoSinging } = require("./mic/fake-source") as typeof import("./mic/fake-source");
         const { createFakeRig } = require("./delay/rig") as typeof import("./delay/rig");
+        const { DEMO_SINGER } = require("./sing/demo-song") as typeof import("./sing/demo-song");
+        const { fakePitchSource } = require("./sing/pitch-source") as typeof import("./sing/pitch-source");
         const fetch = demo.demoFetch();
         const fs = memoryFs(fetch);
         const secrets = new MemorySecretStore();
@@ -69,23 +76,28 @@ function platformPorts(): Ports {
           seed: () => demo.seedDemo(fs, secrets),
           createMic: () => createFakeSource({ midiAt: demoSinging, preroll: 6, realtime: true }),
           clickRig: createFakeRig({ realtime: true }),
+          singing: {
+            pitchSource: ({ chart, songTime }) => fakePitchSource(chart, songTime, DEMO_SINGER),
+            audioRoute: async () => "none",
+            playsVideo: false,
+          },
         };
       }
     }
     const { createWebSource } = require("./mic/web-source") as typeof import("./mic/web-source");
     const { createWebRig } = require("./delay/web-rig") as typeof import("./delay/web-rig");
-    return { fs: memoryFs(platformFetch), secrets: new MemorySecretStore(), fetch: platformFetch, createMic: createWebSource, clickRig: createWebRig() };
+    return { fs: memoryFs(platformFetch), secrets: new MemorySecretStore(), fetch: platformFetch, createMic: createWebSource, clickRig: createWebRig(), singing: { pitchSource: () => null, audioRoute: async () => "none", playsVideo: false } };
   }
   // Native modules load only on the phone, so the web bundle never asks for them.
   const { expoFs } = require("./storage/expo-fs") as typeof import("./storage/expo-fs");
   const { createSecureStore } = require("./settings/secure-store") as typeof import("./settings/secure-store");
   const { createNativeSource } = require("./mic/native-source") as typeof import("./mic/native-source");
   const { createNativeRig } = require("./delay/native-rig") as typeof import("./delay/native-rig");
-  return { fs: expoFs(), secrets: createSecureStore(), fetch: platformFetch, createMic: createNativeSource, clickRig: createNativeRig() };
+  return { fs: expoFs(), secrets: createSecureStore(), fetch: platformFetch, createMic: createNativeSource, clickRig: createNativeRig(), singing: { pitchSource: () => null, audioRoute: async () => "unknown", playsVideo: true } };
 }
 
 export function createServices(): Services {
-  const { fs, secrets, fetch, seed, createMic, clickRig } = platformPorts();
+  const { fs, secrets, fetch, seed, createMic, clickRig, singing } = platformPorts();
   const extra = Constants.expoConfig?.extra as { defaultServerUrl?: unknown } | undefined;
   const defaultServerUrl = typeof extra?.defaultServerUrl === "string" && extra.defaultServerUrl.trim() !== "" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
@@ -126,7 +138,7 @@ export function createServices(): Services {
     await jobs.sync();
   })();
 
-  return { library, settings, jobs, apiFor, ready, delays: createDelayStore(secrets), createMic, clickRig };
+  return { library, settings, jobs, apiFor, ready, delays: createDelayStore(secrets), createMic, clickRig, singing };
 }
 
 const ServicesContext = createContext<Services | null>(null);

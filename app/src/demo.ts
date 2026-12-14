@@ -13,6 +13,7 @@
 
 import type { FetchLike } from "./api/client";
 import type { SongChart } from "./shared/chart";
+import { demoChart } from "./sing/demo-song";
 import { SECRET_HEADER, jobProgress, type JobView, type ProgressStep } from "./shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
@@ -28,6 +29,8 @@ function demoId(n: number): string {
 }
 
 const DOMINGO = demoId(5);
+/** The demo song with a chart to sing, "Vem que a luz": open it at `/sing/<DEMO_SONG>?demo`. */
+export const DEMO_SONG = demoId(2);
 
 const DEMO_SECRET = "demo-server-password";
 const STEP_MS = 4000;
@@ -45,7 +48,7 @@ function chartOf(title: string, duration: number): SongChart {
 
 const READY: { id: string; meta: Omit<SongMeta, "version" | "language" | "octaveShift">; mb: number }[] = [
   { id: demoId(1), meta: { title: "Sereno de abril", duration: 201, unsure: 4, addedAt: "2026-12-12T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 19 },
-  { id: demoId(2), meta: { title: "Vem que a luz", duration: 228, unsure: 0, addedAt: "2026-12-01T09:00:00Z", bestScore: 86, lastSungAt: "2026-12-12T21:00:00Z" }, mb: 22 },
+  { id: DEMO_SONG, meta: { title: "Vem que a luz", duration: 228, unsure: 0, addedAt: "2026-12-01T09:00:00Z", bestScore: 86, lastSungAt: "2026-12-12T21:00:00Z" }, mb: 22 },
   { id: demoId(3), meta: { title: "Cidade de vidro", duration: 252, unsure: 0, addedAt: "2026-11-20T09:00:00Z", bestScore: 72, lastSungAt: "2026-12-10T21:00:00Z" }, mb: 24 },
   { id: demoId(4), meta: { title: "Noite comprida", duration: 185, unsure: 0, addedAt: "2026-11-02T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 17 },
 ];
@@ -56,7 +59,9 @@ export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> 
     const meta: SongMeta = { version: 1, language: "pt", octaveShift: 0, ...song.meta };
     await fs.write(song.id, SONG_FILES.video, "x".repeat(song.mb * 1_000_000));
     await fs.write(song.id, SONG_FILES.meta, JSON.stringify(meta));
-    await fs.write(song.id, SONG_FILES.chart, JSON.stringify(chartOf(meta.title, meta.duration)));
+    // "Vem que a luz" is the song the singing screen is looked at with: a real chart.
+    const chart = song.id === DEMO_SONG ? demoChart(meta.title) : chartOf(meta.title, meta.duration);
+    await fs.write(song.id, SONG_FILES.chart, JSON.stringify(chart));
   }
   const pending: PendingJob = { id: DOMINGO, title: "Domingo lento", startedAt: new Date().toISOString() };
   await fs.write(pending.id, SONG_FILES.job, JSON.stringify(pending));
