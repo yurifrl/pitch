@@ -412,4 +412,19 @@ describe("microphone to score", () => {
     expect(right).toBeGreaterThan(90);
     expect(Math.abs(scoreAudio(-12) - right)).toBeLessThan(1);
   });
+
+  test("sung 50 cents off it scores about 50; a semitone off, little; further off, 0", () => {
+    const half = scoreAudio(0.5);
+    const semitone = scoreAudio(1);
+    const beyond = scoreAudio(-1.2);
+    console.log(`microphone to score: ${half.toFixed(2)} at 50 cents off, ${semitone.toFixed(2)} a semitone off, ${beyond.toFixed(2)} 120 cents flat`);
+    // A little over 50: the running mean starts after the grace, so the first
+    // judged readings follow the 20-cent vibrato and dip into green.
+    expect(Math.abs(half - 50)).toBeLessThan(5);
+    // A semitone is exactly where red starts (100 cents or more), so the
+    // vibrato's remainder in the mean tips it between amber and red: well
+    // under half marks, but not 0.
+    expect(semitone).toBeLessThan(35);
+    expect(beyond).toBeLessThan(1);
+  });
 });
