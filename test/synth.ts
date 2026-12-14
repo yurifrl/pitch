@@ -1,8 +1,11 @@
 /**
  * Test signals: PCM for the detector and scorer tests. Pure; no I/O.
- * Test-only: lives under test/ so nothing in the app ships it.
+ * Test-only: lives under test/ so nothing in the app ships it. The signals the
+ * app's demo path also makes (a voice, noise, a mix) are in `audio/synth.ts`.
  * Every generator is deterministic, so a failing test fails the same way twice.
  */
+
+import { whiteNoise } from "../audio/synth";
 
 export interface ToneOptions {
   sampleRate: number;
@@ -27,13 +30,6 @@ export function sine(hz: number, sampleRate: number, seconds: number, amplitude 
 }
 
 /**
- * A harmonic-rich, voice-like tone: a weak fundamental under a strong 2nd
- * harmonic and falling upper ones, the shape that tricks detectors into
- * reading an octave high.
- */
-export const VOICE_HARMONICS: readonly number[] = [0.5, 1, 0.6, 0.4, 0.25, 0.15];
-
-/**
  * A periodic tone at `hz`, with optional harmonics and vibrato. Phase is
  * accumulated per sample, so vibrato bends the pitch without clicks, and so
  * does a pitch that changes: `hz` may be a function of time in seconds, e.g.
@@ -53,20 +49,6 @@ export function tone(hz: number | ((t: number) => number), options: ToneOptions)
     let sample = 0;
     for (let h = 0; h < harmonics.length; h++) sample += harmonics[h]! * Math.sin((h + 1) * phase);
     out[i] = (amplitude * sample) / total;
-  }
-  return out;
-}
-
-/** Uniform white noise in [-amplitude, amplitude], from a seeded generator. */
-export function whiteNoise(sampleRate: number, seconds: number, amplitude = 0.5, seed = 1): Float32Array {
-  const out = new Float32Array(Math.round(sampleRate * seconds));
-  let state = seed >>> 0 || 1;
-  for (let i = 0; i < out.length; i++) {
-    // xorshift32
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    out[i] = amplitude * (((state >>> 0) / 0xffffffff) * 2 - 1);
   }
   return out;
 }
@@ -97,13 +79,6 @@ export function pinkNoise(sampleRate: number, seconds: number, amplitude = 0.5, 
 /** All zeros. */
 export function silence(sampleRate: number, seconds: number): Float32Array {
   return new Float32Array(Math.round(sampleRate * seconds));
-}
-
-/** Sample-wise sum of signals, as long as the longest. */
-export function mix(...signals: readonly Float32Array[]): Float32Array {
-  const out = new Float32Array(Math.max(0, ...signals.map((s) => s.length)));
-  for (const signal of signals) for (let i = 0; i < signal.length; i++) out[i]! += signal[i]!;
-  return out;
 }
 
 /** Successive frames of `size` samples, `hop` apart, as views (no copies). */

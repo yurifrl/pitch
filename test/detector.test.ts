@@ -3,7 +3,8 @@ import { midiToHz } from "../chart/pitch";
 import { DEFAULT_MIN_RMS, frameSizeFor, PitchDetector, type PitchReading } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
 import { MicFrames } from "../audio/capture";
-import { frames, mix, pinkNoise, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
+import { mix, VOICE_HARMONICS, whiteNoise } from "../audio/synth";
+import { frames, pinkNoise, sine, silence, tone } from "./synth";
 
 /** Phone rates, and the 8 and 16 kHz of a Bluetooth headset's microphone. */
 const RATES = [8000, 16000, 44100, 48000] as const;

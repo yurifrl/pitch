@@ -18,10 +18,16 @@ export function centsOff(midi: number): number {
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
 
+/** The nearest semitone of `midi`, as its letter ("C#") and octave (4 for MIDI 60). */
+export function noteParts(midi: number): { name: string; octave: number } {
+  const rounded = Math.round(midi);
+  return { name: NOTE_NAMES[((rounded % 12) + 12) % 12]!, octave: Math.floor(rounded / 12) - 1 };
+}
+
 /** Scientific pitch name: MIDI 60 is "C4". Names the nearest semitone. */
 export function midiToNoteName(midi: number): string {
-  const rounded = Math.round(midi);
-  return `${NOTE_NAMES[((rounded % 12) + 12) % 12]!}${Math.floor(rounded / 12) - 1}`;
+  const { name, octave } = noteParts(midi);
+  return `${name}${octave}`;
 }
 
 /** Median of a non-empty numeric array. */

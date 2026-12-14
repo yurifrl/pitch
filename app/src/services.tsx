@@ -11,6 +11,9 @@ import { AppState, Platform } from "react-native";
 import { abortableSleep, newJobId } from "./add/add-song";
 import { createAddJobs, type AddEntry, type AddJobs } from "./add/jobs";
 import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
+import type { ClickRig } from "./delay/rig";
+import { createDelayStore, type DelayStore } from "./delay/store";
+import type { PitchSource } from "./mic/pitch-source";
 import { MemorySecretStore, DEFAULT_SERVER_URL, createSettings, type SecretStore, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";
 import { createLibrary, type Library, type LibrarySong } from "./storage/library";
@@ -19,6 +22,12 @@ export interface Services {
   readonly library: Library;
   readonly settings: SettingsStore;
   readonly jobs: AddJobs;
+  /** The headphone delays measured, per pair of headphones. */
+  readonly delays: DelayStore;
+  /** A new microphone, as pitch readings. One per screen that listens. */
+  createMic(): PitchSource;
+  /** Plays and hears the delay setup's clicks. */
+  readonly clickRig: ClickRig;
   /** A client for the server the settings name. */
   apiFor(settings: Settings): PitchApi;
   /** Resolves once the stores are ready to read (the demo seeds them first). */
@@ -31,6 +40,10 @@ interface Ports {
   readonly fetch: FetchLike;
   /** Fills the stores before anything reads them: only the development preview's demo has one. */
   readonly seed?: () => Promise<void>;
+  /** A new microphone, as pitch readings. */
+  readonly createMic: () => PitchSource;
+  /** Plays and hears the delay setup's clicks. */
+  readonly clickRig: ClickRig;
 }
 
 function platformPorts(): Ports {
@@ -38,27 +51,41 @@ function platformPorts(): Ports {
   if (Platform.OS === "web") {
     // The web build is the preview the screens are checked in: no file system,
     // no secure storage, and in development, with `?demo`, a fake server and
-    // songs to show. The demo is required behind `__DEV__`, so a production
-    // bundle drops the branch and never includes the module.
+    // songs to show, a voice singing into the microphone and headphones 180 ms
+    // late. The demo is required behind `__DEV__`, so a production bundle drops
+    // the branch and never includes the demo modules.
     if (__DEV__) {
       const demo = require("./demo") as typeof import("./demo");
       if (demo.isDemo()) {
+        const { createFakeSource, demoSinging } = require("./mic/fake-source") as typeof import("./mic/fake-source");
+        const { createFakeRig } = require("./delay/rig") as typeof import("./delay/rig");
         const fetch = demo.demoFetch();
         const fs = memoryFs(fetch);
         const secrets = new MemorySecretStore();
-        return { fs, secrets, fetch, seed: () => demo.seedDemo(fs, secrets) };
+        return {
+          fs,
+          secrets,
+          fetch,
+          seed: () => demo.seedDemo(fs, secrets),
+          createMic: () => createFakeSource({ midiAt: demoSinging, preroll: 6, realtime: true }),
+          clickRig: createFakeRig({ realtime: true }),
+        };
       }
     }
-    return { fs: memoryFs(platformFetch), secrets: new MemorySecretStore(), fetch: platformFetch };
+    const { createWebSource } = require("./mic/web-source") as typeof import("./mic/web-source");
+    const { createWebRig } = require("./delay/web-rig") as typeof import("./delay/web-rig");
+    return { fs: memoryFs(platformFetch), secrets: new MemorySecretStore(), fetch: platformFetch, createMic: createWebSource, clickRig: createWebRig() };
   }
   // Native modules load only on the phone, so the web bundle never asks for them.
   const { expoFs } = require("./storage/expo-fs") as typeof import("./storage/expo-fs");
   const { createSecureStore } = require("./settings/secure-store") as typeof import("./settings/secure-store");
-  return { fs: expoFs(), secrets: createSecureStore(), fetch: platformFetch };
+  const { createNativeSource } = require("./mic/native-source") as typeof import("./mic/native-source");
+  const { createNativeRig } = require("./delay/native-rig") as typeof import("./delay/native-rig");
+  return { fs: expoFs(), secrets: createSecureStore(), fetch: platformFetch, createMic: createNativeSource, clickRig: createNativeRig() };
 }
 
 export function createServices(): Services {
-  const { fs, secrets, fetch, seed } = platformPorts();
+  const { fs, secrets, fetch, seed, createMic, clickRig } = platformPorts();
   const extra = Constants.expoConfig?.extra as { defaultServerUrl?: unknown } | undefined;
   const defaultServerUrl = typeof extra?.defaultServerUrl === "string" && extra.defaultServerUrl.trim() !== "" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
@@ -99,7 +126,7 @@ export function createServices(): Services {
     await jobs.sync();
   })();
 
-  return { library, settings, jobs, apiFor, ready };
+  return { library, settings, jobs, apiFor, ready, delays: createDelayStore(secrets), createMic, clickRig };
 }
 
 const ServicesContext = createContext<Services | null>(null);
