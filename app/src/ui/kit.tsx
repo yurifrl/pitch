@@ -5,7 +5,20 @@
  */
 
 import type { ReactNode } from "react";
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import {
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { color, font, space } from "./theme";
@@ -14,18 +27,29 @@ import { color, font, space } from "./theme";
  * A screen: the dark ground, scrolling, kept clear of the notch and the home bar.
  * The browser preview has no notch, so it keeps the room the phone's status bar
  * takes, and the screenshots line up with the mocks.
+ *
+ * On iOS the keyboard does not resize the window, so the screen makes room for
+ * it itself: the scroll area and the footer button rise above it, and the
+ * focused field stays in view. Dragging the content down, or tapping outside
+ * a field, puts the keyboard away. Android resizes the window on its own.
  */
 export function Screen({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
   const insets = useSafeAreaInsets();
   const top = Platform.OS === "web" ? 50 : insets.top;
   const bottom = Math.max(insets.bottom, Platform.OS === "web" ? 22 : 12);
   return (
-    <View style={[styles.screen, { paddingTop: top }]}>
-      <ScrollView contentContainerStyle={{ paddingBottom: footer === undefined ? bottom + 16 : 16 }} keyboardShouldPersistTaps="handled">
-        {children}
+    <KeyboardAvoidingView style={[styles.screen, { paddingTop: top }]} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <ScrollView
+        contentContainerStyle={{ paddingBottom: footer === undefined ? bottom + 16 : 16 }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+      >
+        <Pressable onPress={Keyboard.dismiss} accessible={false} style={styles.dismissArea}>
+          {children}
+        </Pressable>
       </ScrollView>
       {footer === undefined ? null : <View style={[styles.footer, { paddingBottom: bottom }]}>{footer}</View>}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -178,6 +202,7 @@ export const text = StyleSheet.create({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
+  dismissArea: { cursor: "auto" },
   footer: { paddingHorizontal: space.edge, paddingTop: 10, backgroundColor: color.bg },
   header: { flexDirection: "row", alignItems: "center", marginHorizontal: space.edge, marginTop: 8, marginBottom: 14, gap: 12 },
   headerTitle: { flex: 1, textAlign: "center", fontFamily: font.ui, fontWeight: "600", fontSize: 17, color: color.ink },
