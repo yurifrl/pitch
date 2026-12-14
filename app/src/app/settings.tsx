@@ -1,7 +1,7 @@
 /**
- * Ajustes (mock s7): the server's address and password, which service times
- * the lyrics (the server's own ElevenLabs key, not the app's), a test, the headphones and their delay, and the space the songs take. Secrets are shown masked and typed
- * into a hidden field; they are read from secure storage and never logged.
+ * Ajustes (mock s7): the server's address, which service times the lyrics (the
+ * server's own ElevenLabs key, not the app's: the app holds no credential), a
+ * test, the headphones and their delay, and the space the songs take.
  *
  * The mock's "Oitava padrão" row is gone (the plan dropped it: the octave is
  * per song).
@@ -18,9 +18,9 @@ import { formatBytes, songCount } from "../format";
 import { useServices, useSettings } from "../services";
 import { DELAY_ROUTE } from "../sing";
 import { checkServer, checkTitle, type CheckResult } from "../settings/check";
-import { DEFAULT_SERVER_URL, mask, SettingsError, type SettingName } from "../settings/settings";
+import { DEFAULT_SERVER_URL, SettingsError, type SettingName } from "../settings/settings";
 import type { Usage } from "../storage/library";
-import { AlertIcon, BackIcon, BluetoothIcon, CheckIcon, ClockIcon, DiskIcon, HeadphonesIcon, LockIcon, ResetIcon, ServerIcon, SparkIcon, Spinner } from "../ui/icons";
+import { AlertIcon, BackIcon, BluetoothIcon, CheckIcon, ClockIcon, DiskIcon, HeadphonesIcon, ResetIcon, ServerIcon, SparkIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, SmallButton, Tag, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
 
@@ -39,7 +39,7 @@ export default function SettingsScreen() {
   const test = async () => {
     if (settings === null) return;
     setCheck("running");
-    setCheck(await checkServer(services.apiFor(settings), settings.secret !== null));
+    setCheck(await checkServer(services.apiFor(settings)));
   };
 
   const saved = () => {
@@ -65,13 +65,6 @@ export default function SettingsScreen() {
               <SmallButton title="Trocar" onPress={() => setEditing("serverUrl")} />
             </Item>
           )}
-          {editing === "secret" ? (
-            <Editor name="secret" label="Senha do servidor" secret onDone={saved} />
-          ) : (
-            <Item icon={<LockIcon size={16} weight={2.7} />} title="Senha do servidor" detail={settings?.secret ? mask(settings.secret) : "não preenchida"} mono={!!settings?.secret} warn={settings !== null && settings.secret === null}>
-              <SmallButton title={settings?.secret ? "Trocar" : "Colar"} onPress={() => setEditing("secret")} />
-            </Item>
-          )}
           <Item
             last
             icon={
@@ -88,7 +81,7 @@ export default function SettingsScreen() {
             iconBg={status?.good ? color.okSoft : status !== null ? color.offSoft : undefined}
             title={check === "running" ? "Testando…" : (status?.title ?? "Ainda não testado")}
             titleColor={status === null ? undefined : status.good ? color.ok : color.off}
-            detail={status?.detail ?? "confere o endereço e a senha"}
+            detail={status?.detail ?? "confere se o servidor responde"}
           >
             <SmallButton title="Testar" onPress={() => void test()} disabled={check === "running" || settings === null} />
           </Item>
@@ -96,7 +89,7 @@ export default function SettingsScreen() {
         {settings !== null && isPlainHttp(settings.serverUrl) ? (
           <View style={styles.warn} accessibilityRole="alert">
             <AlertIcon size={16} weight={2.7} color={color.near} />
-            <Text style={styles.warnText}>Sem https: a senha passa sem proteção. Use só em uma rede em que você confia.</Text>
+            <Text style={styles.warnText}>Sem https: as músicas e as letras passam sem proteção. Use só em uma rede em que você confia.</Text>
           </View>
         ) : null}
         <Text style={styles.foot}>O servidor baixa a música, alinha a letra e encontra as notas. Depois o aparelho guarda tudo.</Text>
@@ -204,12 +197,12 @@ function Item({
 /** Why an address was refused, as Ajustes says it. */
 const ADDRESS_PROBLEMS: Record<ServerUrlProblem, string> = {
   invalid: "Esse endereço não é válido. Use https://…",
-  credentials: "Tire o usuário e a senha do endereço: a senha do servidor vai no campo dela.",
+  credentials: "Tire o usuário e a senha do endereço: o servidor não usa senha.",
   insecure: "Use https://. Só um servidor na sua rede local (como 192.168.… ou localhost) pode usar http://.",
 };
 
-/** One setting being typed: a field, Salvar and Cancelar. A secret's field hides what is typed. */
-function Editor({ name, label, initial = "", secret = false, onDone }: { name: SettingName; label: string; initial?: string; secret?: boolean; onDone: () => void }) {
+/** One setting being typed: a field, Salvar and Cancelar. */
+function Editor({ name, label, initial = "", onDone }: { name: SettingName; label: string; initial?: string; onDone: () => void }) {
   const { settings } = useServices();
   const [value, setValue] = useState(initial);
   const [error, setError] = useState<string | null>(null);
@@ -230,19 +223,18 @@ function Editor({ name, label, initial = "", secret = false, onDone }: { name: S
         value={value}
         onChangeText={setValue}
         autoFocus
-        secureTextEntry={secret}
         autoCapitalize="none"
         autoCorrect={false}
         autoComplete="off"
-        keyboardType={name === "serverUrl" ? "url" : "default"}
-        placeholder={secret ? "cole aqui" : DEFAULT_SERVER_URL}
+        keyboardType="url"
+        placeholder={DEFAULT_SERVER_URL}
         placeholderTextColor={color.ink3}
         style={styles.field}
         accessibilityLabel={label}
         onSubmitEditing={() => void save()}
       />
       {error !== null ? <Text style={[text.sub, { color: color.off, marginTop: 6 }]}>{error}</Text> : null}
-      {name === "serverUrl" ? <Text style={[text.sub, { marginTop: 6 }]}>Deixe vazio para voltar ao servidor padrão.</Text> : null}
+      <Text style={[text.sub, { marginTop: 6 }]}>Deixe vazio para voltar ao servidor padrão.</Text>
       <View style={styles.editorRow}>
         <Button title="Cancelar" onPress={onDone} style={styles.editorButton} />
         <Button title="Salvar" kind="primary" onPress={() => void save()} style={styles.editorButton} />

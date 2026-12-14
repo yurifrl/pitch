@@ -1,10 +1,10 @@
 /**
  * The headphone delays the setup measured, one per pair of headphones (keyed
- * by `AudioRoute.id`), kept in the same small store as the settings. Android
+ * by `AudioRoute.id`), kept in the same small value store as the settings. Android
  * does not say which headphones are on, so there it is one value.
  */
 
-import type { SecretStore } from "../settings/settings";
+import type { ValueStore } from "../storage/values";
 import type { AudioRoute } from "./rig";
 
 const KEY = "pitch.headphoneDelays";
@@ -22,9 +22,9 @@ export interface DelayStore {
   save(route: AudioRoute, ms: number, at: Date): Promise<void>;
 }
 
-export function createDelayStore(store: SecretStore): DelayStore {
+export function createDelayStore(store: ValueStore): DelayStore {
   const read = async (): Promise<Record<string, SavedDelay>> => {
-    const raw = await store.getSecret(KEY);
+    const raw = await store.get(KEY);
     if (raw === null) return {};
     try {
       const parsed = JSON.parse(raw) as unknown;
@@ -40,7 +40,7 @@ export function createDelayStore(store: SecretStore): DelayStore {
     async save(route, ms, at) {
       const all = await read();
       all[route.id] = { ms, name: route.name, measuredAt: at.toISOString() };
-      await store.setSecret(KEY, JSON.stringify(all));
+      await store.set(KEY, JSON.stringify(all));
     },
   };
 }

@@ -4,7 +4,6 @@ import type { FetchLike } from "../src/api/client";
 import type { SongChart } from "../src/shared/chart";
 import { jobProgress, type JobView } from "../src/shared/contract";
 
-export const SECRET = "server-pass-0001";
 export const BASE = "https://pitch.example";
 /** The job the fake server hands out: a UUID, the only shape the app accepts. */
 export const JOB = "4b1c6a52-0d7e-4c8a-9a51-2f7e3c1d9b20";
@@ -97,9 +96,6 @@ export function fakeServer(): FakeServer {
       server.seen.push({ method, url: input, headers, body: init?.body });
       if (server.offline) throw new TypeError("Network request failed");
       if (url.pathname === "/health") return json(200, { status: "ok" });
-      if (headers["X-Pitch-Secret"] !== SECRET) {
-        return json(401, { error: { code: "unauthorized", message: "the request did not carry the service secret" } });
-      }
       if (method === "POST" && url.pathname === "/songs") return json(202, { id: JOB });
       const match = /^\/songs\/([^/]+)(\/video|\/chart)?$/.exec(url.pathname);
       if (match === null || match[1] !== JOB) return json(404, { error: { code: "not_found", message: "no such song" } });

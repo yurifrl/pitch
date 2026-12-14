@@ -6,7 +6,7 @@ import { progressOf, statusLine, stepsOf } from "../src/add/steps";
 import { isJobId } from "../src/shared/contract";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
-import { BASE, JOB, SECRET, fakeServer, instantSleep, job, sampleChart } from "./fakes";
+import { BASE, JOB, fakeServer, instantSleep, job, sampleChart } from "./fakes";
 
 const request: NewSongRequest = {
   source: { kind: "youtube", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
@@ -19,7 +19,7 @@ function setup(sleep: AddDeps["sleep"] = instantSleep) {
   const fs = memoryFs(server.fetch);
   const library = createLibrary(fs, () => new Date("2026-12-12T10:00:00Z"));
   const deps: AddDeps = {
-    api: createPitchApi({ baseUrl: BASE, secret: SECRET }, server.fetch),
+    api: createPitchApi({ baseUrl: BASE }, server.fetch),
     library,
     now: () => new Date("2026-12-12T10:00:00Z"),
     sleep,
@@ -168,10 +168,10 @@ describe("adding a song", () => {
     const controller = new AbortController();
     const { server, fs, deps } = setup();
     const download = fs.download;
-    fs.download = async (folder, name, url, headers, signal) => {
+    fs.download = async (folder, name, url, signal) => {
       expect(signal).toBe(controller.signal);
       controller.abort();
-      return download(folder, name, url, headers, signal);
+      return download(folder, name, url, signal);
     };
     const end = await addSong(deps, start, controller.signal, () => {});
     expect(end).toEqual({ kind: "cancelled" });
@@ -246,7 +246,14 @@ describe("adding a song", () => {
 describe("the songs being added", () => {
   function jobsWith(ctx: ReturnType<typeof setup>, ready: { value: boolean }): AddJobs {
     let clock = 0;
-    return createAddJobs(ctx.library, async () => (ready.value ? ctx.deps : null), () => (clock += 1000));
+    return createAddJobs(
+      ctx.library,
+      async () => {
+        if (!ready.value) throw new Error("the settings could not be read");
+        return ctx.deps;
+      },
+      () => (clock += 1000),
+    );
   }
 
   test("survive the screen: a listener sees every phase", async () => {
@@ -261,20 +268,20 @@ describe("the songs being added", () => {
     expect(stepsOf(jobs.get(key)!.phase, jobs.get(key)!.seen).every((step) => step.state === "done")).toBe(true);
   });
 
-  test("missing settings pause a song, and saving them lets it go on", async () => {
+  test("settings that cannot be read pause a song, and saving them lets it go on", async () => {
     const ctx = setup();
     const ready = { value: false };
     const jobs = jobsWith(ctx, ready);
     const key = jobs.start({ request, title: "x" });
     await until(() => jobs.get(key)!.phase.kind === "paused");
-    expect(jobs.get(key)!.phase).toEqual({ kind: "paused", failure: "missing_settings", job: null });
+    expect(jobs.get(key)!.phase).toEqual({ kind: "paused", failure: "settings_unreadable", job: null });
 
     ready.value = true;
     await jobs.sync();
     await until(() => jobs.get(key)!.phase.kind === "done");
   });
 
-  test("a song pending at launch without settings is picked up once they are saved", async () => {
+  test("a song pending at launch while the settings cannot be read is picked up once they are saved", async () => {
     const ctx = setup();
     await ctx.library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z" });
     const ready = { value: false };
@@ -363,7 +370,7 @@ describe("the steps on screen", () => {
     expect(steps.map((step) => step.state)).toEqual(["done", "done", "waiting", "waiting"]);
     expect(steps[2]!.detail).toBe("Pausado: continua sozinho");
     expect(statusLine({ kind: "paused", failure: "network", job: null })).toBe("pausada · continua quando a conexão voltar");
-    expect(statusLine({ kind: "paused", failure: "missing_settings", job: null })).toBe("pausada · confira os Ajustes");
+    expect(statusLine({ kind: "paused", failure: "settings_unreadable", job: null })).toBe("pausada · confira os Ajustes");
     expect(progressOf({ kind: "paused", failure: "network", job: job("done") })).toBe(0.9);
   });
 

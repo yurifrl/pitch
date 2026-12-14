@@ -43,7 +43,7 @@ export interface SongFs {
    * Fetches a URL into a file, creating the folder; rejects with `DownloadError`
    * on any status but 2xx, and stops when `signal` aborts.
    */
-  download(folder: string, name: string, url: string, headers: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<void>;
+  download(folder: string, name: string, url: string, signal?: AbortSignal): Promise<void>;
   /** Deletes one file, or the whole folder when `name` is absent. Missing is not an error. */
   remove(folder: string, name?: string): Promise<void>;
   /** Something a player can open: a `file://` URI on the phone. */
@@ -82,11 +82,11 @@ export function memoryFs(fetch?: FetchLike): SongFs & { readonly data: Map<strin
     async write(name, file, text) {
       folder(name).set(file, text);
     },
-    async download(name, file, url, headers, signal) {
+    async download(name, file, url, signal) {
       if (fetch === undefined) throw new Error("this file system cannot download");
       let response: Response;
       try {
-        response = await fetch(url, { headers: { ...headers }, ...GUARDED_FETCH, ...(signal === undefined ? {} : { signal }) });
+        response = await fetch(url, { ...GUARDED_FETCH, ...(signal === undefined ? {} : { signal }) });
       } catch {
         throw new DownloadError("network", null, "the download never arrived");
       }

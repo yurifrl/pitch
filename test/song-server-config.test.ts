@@ -7,7 +7,6 @@ const MAIN = resolve(import.meta.dir, "../server/api/main.ts");
 
 /** Everything the song server needs but the one setting under test. */
 const BASE_ENV = {
-  API_SECRET: "api-secret-for-the-test",
   PITCH_SECRET: "pitch-secret-for-the-test",
   PITCH_URL: "http://127.0.0.1:9",
 };

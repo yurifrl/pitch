@@ -1,15 +1,15 @@
 /**
  * The song server, as the phone calls it.
  *
- * Pure: it takes `fetch` and the server's address and secret, so the whole
- * client runs in a test against a fake. Nothing here logs, and no error it
- * raises carries a header: a message is built from the status and the server's
- * own `error.code`, never from what was sent.
+ * Pure: it takes `fetch` and the server's address, so the whole client runs in
+ * a test against a fake. The app holds no credential: the server spends its own
+ * ElevenLabs key and is reachable only on a private network. Nothing here logs,
+ * and an error's message is built from the status and the server's own
+ * `error.code`, never from what was sent.
  */
 
 import {
   JOB_ID_HEADER,
-  SECRET_HEADER,
   isErrorCode,
   isJobId,
   type ErrorCode,
@@ -35,10 +35,9 @@ export class ApiError extends Error {
   }
 }
 
-/** Where the server is and the secret that opens it. */
+/** Where the server is. */
 export interface ServerConfig {
   readonly baseUrl: string;
-  readonly secret: string;
 }
 
 /** A file part as React Native's FormData takes it. */
@@ -68,12 +67,6 @@ export interface NewSongRequest {
   readonly title?: string;
 }
 
-/** A file the server serves, and what to send to fetch it. */
-export interface Download {
-  readonly url: string;
-  readonly headers: Readonly<Record<string, string>>;
-}
-
 export interface CreateOptions {
   /** The job id to propose (`JOB_ID_HEADER`), so it is known before the answer. */
   readonly id?: string;
@@ -82,20 +75,21 @@ export interface CreateOptions {
 }
 
 export interface PitchApi {
-  /** `GET /health`, the one call without the secret. Resolves when the server is up. */
+  /** `GET /health`. Resolves when the server is up. */
   health(): Promise<void>;
   /**
-   * A tiny authenticated request: a job that cannot exist. `not_found` proves
-   * the secret was accepted; `unauthorized` that it was not.
+   * A tiny request for a job that cannot exist: the song server answers it with
+   * its own `not_found`, which proves the address is a pitch server and not
+   * some other service that also answers `/health`.
    */
-  checkSecret(): Promise<void>;
+  probe(): Promise<void>;
   /** `POST /songs`; resolves to the job id. */
   createSong(request: NewSongRequest, options?: CreateOptions): Promise<string>;
   job(id: string): Promise<JobView>;
   /** Cancels a running job or deletes a finished one; an unknown id is not an error. */
   cancel(id: string): Promise<void>;
-  /** A path the server gave (`files.video`), as something a downloader can fetch. */
-  download(path: string): Download;
+  /** A path the server gave (`files.video`), as the URL a downloader fetches. */
+  fileUrl(path: string): string;
 }
 
 /** Why an address typed in Ajustes is refused. */
@@ -122,8 +116,8 @@ export function isLocalHost(hostname: string): boolean {
  * The address as typed, cleaned to `scheme://host[:port][/path]` without a
  * trailing slash, or why it cannot be used: not a web address, a user and
  * password in it (they would travel with every request), or plain http to a
- * host outside the local network (the password would cross the internet in
- * the clear).
+ * host outside the local network (the songs and lyrics would cross the
+ * internet in the clear).
  */
 export function checkServerUrl(raw: string): { readonly url: string } | { readonly problem: ServerUrlProblem } {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -151,19 +145,18 @@ export function isPlainHttp(url: string): boolean {
   return /^http:\/\//i.test(url.trim());
 }
 
-/** An id no job will ever have: the probe `checkSecret` asks for. */
+/** An id no job will ever have: the one `probe` asks for. */
 export const PROBE_ID = "00000000-0000-0000-0000-000000000000";
 
 /**
- * The redirect guard, in two layers, as syscd-app's provider calls have it. A
- * followed redirect replays the request's headers, the server password
- * included, to wherever it points.
+ * The redirect guard, in two layers, as syscd-app's provider calls have it: a
+ * song, a job and its files only ever come from the server's own address.
  *
  * First layer: `redirect: "error"` on every request, so runtimes that honour it
  * (browsers, Bun) refuse the redirect before it is followed. React Native
- * ignores the option and follows it: there the headers have already reached
- * the target, and the second layer only refuses to read and use its answer.
- * The song server itself never redirects (`server/api/app.ts`).
+ * ignores the option and follows it: there the second layer refuses to read
+ * and use the answer. The song server itself never redirects
+ * (`server/api/app.ts`).
  */
 export const GUARDED_FETCH: RequestInit = { redirect: "error" };
 
@@ -189,7 +182,6 @@ export function leftOrigin(response: Response, base: string): boolean {
  */
 export function failureForStatus(status: number | null): ApiFailure {
   if (status === null) return "network";
-  if (status === 401) return "unauthorized";
   if (status === 404) return "not_found";
   if (status === 429) return "busy";
   if (status === 400 || status === 413 || status === 415) return "bad_request";
@@ -226,7 +218,6 @@ function isJobView(value: unknown): value is JobView {
 
 export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi {
   const base = normalizeServerUrl(config.baseUrl);
-  const auth = { [SECRET_HEADER]: config.secret };
 
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
     if (base === null) throw new ApiError("network", null, "the server address is not a web address");
@@ -234,7 +225,7 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
     try {
       response = await fetch(`${base}${path}`, { ...init, ...GUARDED_FETCH });
     } catch (error) {
-      // The cause is the platform's, and never holds a header; still, only its kind is kept.
+      // The cause is the platform's; only its kind is kept.
       const kind = error instanceof Error ? error.name : "error";
       throw new ApiError("network", null, `the server could not be reached (${kind})`);
     }
@@ -259,9 +250,9 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
       }
     },
 
-    async checkSecret() {
+    async probe() {
       try {
-        await call(`/songs/${PROBE_ID}`, { headers: auth });
+        await call(`/songs/${PROBE_ID}`);
       } catch (error) {
         if (error instanceof ApiError && error.code === "not_found") return;
         throw error;
@@ -270,7 +261,7 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
     },
 
     async createSong(request, options = {}) {
-      const headers: Record<string, string> = { ...auth };
+      const headers: Record<string, string> = {};
       if (options.id !== undefined) headers[JOB_ID_HEADER] = options.id;
       const fields: Record<string, string> = {
         lyrics: request.lyrics,
@@ -298,24 +289,24 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
     },
 
     async job(id) {
-      const answer = await json(await call(`/songs/${encodeURIComponent(id)}`, { headers: auth }));
+      const answer = await json(await call(`/songs/${encodeURIComponent(id)}`));
       if (!isJobView(answer)) throw new ApiError("bad_answer", 200, "the job's state has an unknown shape");
       return answer;
     },
 
     async cancel(id) {
       try {
-        await call(`/songs/${encodeURIComponent(id)}`, { method: "DELETE", headers: auth });
+        await call(`/songs/${encodeURIComponent(id)}`, { method: "DELETE" });
       } catch (error) {
         if (error instanceof ApiError && error.code === "not_found") return;
         throw error;
       }
     },
 
-    download(path) {
+    fileUrl(path) {
       if (base === null) throw new ApiError("network", null, "the server address is not a web address");
       if (!path.startsWith("/")) throw new ApiError("bad_answer", null, "the server gave a file path that is not its own");
-      return { url: `${base}${path}`, headers: { ...auth } };
+      return `${base}${path}`;
     },
   };
 }

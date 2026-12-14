@@ -1,14 +1,13 @@
 import { describe, expect, mock, test } from "bun:test";
 import { DownloadError, memoryFs, type SongFs } from "../src/storage/fs";
 import { fakeExpoFileSystem } from "./fake-expo-fs";
-import { BASE, JOB, SECRET } from "./fakes";
+import { BASE, JOB } from "./fakes";
 
 const fake = fakeExpoFileSystem();
 mock.module("expo-file-system", () => fake.module);
 const { DOWNLOAD_HEADROOM_BYTES, downloadStatus, expoFs } = await import("../src/storage/expo-fs");
 
 const url = `${BASE}/songs/${JOB}/video`;
-const headers = { "X-Pitch-Secret": SECRET };
 
 /** A fresh phone disk under the fake module, and the port on it. */
 function phone(): { fs: SongFs; disk: typeof fake.disk } {
@@ -36,7 +35,7 @@ for (const [name, make] of [
       await fs.write(JOB, "meta.json", "{}");
       await fs.write(JOB, "meta.json", '{"a":1}');
       expect(await fs.read(JOB, "meta.json")).toBe('{"a":1}');
-      await fs.download(JOB, "video.mp4", url, headers);
+      await fs.download(JOB, "video.mp4", url);
       expect(await fs.folders()).toEqual([JOB]);
       expect((await fs.files(JOB)).map((file) => file.name).sort()).toEqual(["meta.json", "video.mp4"]);
       await fs.remove(JOB, "meta.json");
@@ -77,7 +76,7 @@ describe("the phone's file system", () => {
     const { fs, disk } = phone();
     for (const [message, failure, status] of [
       ["Unable to download a file: response has status: 404", "not_found", 404],
-      ["Unable to download a file: response has status: 401", "unauthorized", 401],
+      ["Unable to download a file: response has status: 401", "bad_answer", 401],
       ["Unable to download a file: response has status 500", "bad_answer", 500],
       ["Unable to resolve host", "network", null],
       ["write failed: ENOSPC (No space left on device)", "storage", null],
@@ -85,7 +84,7 @@ describe("the phone's file system", () => {
       disk.download = async () => {
         throw new Error(message);
       };
-      const error = (await fs.download(JOB, "video.mp4", url, headers).catch((caught: unknown) => caught)) as DownloadError;
+      const error = (await fs.download(JOB, "video.mp4", url).catch((caught: unknown) => caught)) as DownloadError;
       expect(error).toBeInstanceOf(DownloadError);
       expect(error.failure).toBe(failure);
       expect(error.status).toBe(status);
@@ -95,17 +94,17 @@ describe("the phone's file system", () => {
   test("refuses to start a download on a phone without room for it", async () => {
     const { fs, disk } = phone();
     disk.free = DOWNLOAD_HEADROOM_BYTES - 1;
-    const error = (await fs.download(JOB, "video.mp4", url, headers).catch((caught: unknown) => caught)) as DownloadError;
+    const error = (await fs.download(JOB, "video.mp4", url).catch((caught: unknown) => caught)) as DownloadError;
     expect(error.failure).toBe("storage");
     expect(disk.downloads).toEqual([]);
   });
 
-  test("hands the cancel signal and the headers to the native download", async () => {
+  test("hands the cancel signal to the native download, and no header", async () => {
     const { fs, disk } = phone();
     const controller = new AbortController();
-    await fs.download(JOB, "video.mp4", url, headers, controller.signal);
-    expect(disk.downloads[0]).toEqual({ url, signal: controller.signal, headers });
+    await fs.download(JOB, "video.mp4", url, controller.signal);
+    expect(disk.downloads[0]).toEqual({ url, signal: controller.signal, headers: undefined });
     controller.abort();
-    await expect(fs.download(JOB, "chart.part", url, headers, controller.signal)).rejects.toBeInstanceOf(DownloadError);
+    await expect(fs.download(JOB, "chart.part", url, controller.signal)).rejects.toBeInstanceOf(DownloadError);
   });
 });

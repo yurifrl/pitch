@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { clickTrain } from "../../audio/delay";
 import { assemble, createFakeRig, FAKE_ROUTE, measureDelay, outputKind, recorderOffset, type ClickRig } from "../src/delay/rig";
 import { createDelayStore } from "../src/delay/store";
-import { MemorySecretStore } from "../src/settings/settings";
+import { MemoryValues } from "../src/storage/values";
 
 describe("measureDelay", () => {
   test("finds the fake headphones' 180 ms", async () => {
@@ -53,7 +53,7 @@ describe("recorderOffset", () => {
 
 describe("delay store", () => {
   test("keeps one delay per pair of headphones", async () => {
-    const store = createDelayStore(new MemorySecretStore());
+    const store = createDelayStore(new MemoryValues());
     expect(await store.get(FAKE_ROUTE.id)).toBeNull();
     await store.save(FAKE_ROUTE, 180, new Date("2026-12-12T10:00:00Z"));
     await store.save({ id: "wired", name: "Fones de ouvido", bluetooth: false, output: "headphones" }, 25, new Date("2026-12-13T10:00:00Z"));
@@ -62,7 +62,7 @@ describe("delay store", () => {
   });
 
   test("reads a damaged value as nothing measured", async () => {
-    const store = createDelayStore(new MemorySecretStore({ "pitch.headphoneDelays": "{nope" }));
+    const store = createDelayStore(new MemoryValues({ "pitch.headphoneDelays": "{nope" }));
     expect(await store.get("any")).toBeNull();
   });
 });

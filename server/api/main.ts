@@ -10,7 +10,6 @@
  *
  * Settings, all of them required unless a default is shown:
  *
- *   API_SECRET          the shared secret every request must present
  *   ELEVENLABS_API_KEY  the key every song's lyric timing is paid with; never
  *                       logged, never sent anywhere but ElevenLabs
  *   PITCH_SECRET        the pitch service's own secret, sent as X-Pitch-Secret
@@ -81,7 +80,6 @@ function oversizedBody(error: unknown): boolean {
 }
 
 async function main(): Promise<void> {
-  const secret = required("API_SECRET");
   const pitchSecret = required("PITCH_SECRET");
   const pitchUrl = required("PITCH_URL");
   const elevenLabsKey = required("ELEVENLABS_API_KEY");
@@ -130,7 +128,7 @@ async function main(): Promise<void> {
     limits,
   });
 
-  const app = createApp({ jobs, store, secret, maxUploadBytes: limits.maxUploadBytes, log });
+  const app = createApp({ jobs, store, maxUploadBytes: limits.maxUploadBytes, log });
 
   // Expired songs are cleared on a timer as well as when they are read, so a
   // phone that never asks again does not keep a song past its ttl.

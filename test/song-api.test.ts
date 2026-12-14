@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
-import { SECRET_HEADER } from "../pitch/client";
 import { createApp, parseRange } from "../server/api/app";
 import { DEFAULT_MAX_UPLOAD_BYTES, JOB_ID_HEADER, uploadMegabytes } from "../server/api/contract";
 import { STORE_FILES, type FileStore, type JobDeps } from "../server/api/jobs";
@@ -9,8 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { elevenLabsTimer } from "../timing/elevenlabs";
 import { KEY, LIMITS, SONG_URL, chartOf, harness, laAlignment, type Harness } from "./song-fakes";
-
-const SECRET = "service-secret";
 
 function jobId(body: unknown): string {
   if (typeof body === "object" && body !== null && "id" in body && typeof body.id === "string") return body.id;
@@ -29,7 +26,7 @@ function errorCode(body: unknown): string {
 interface AppUnderTest {
   readonly app: Hono;
   readonly fake: Harness;
-  /** An authorised request to the app, without leaving the process. */
+  /** A request to the app, without leaving the process. */
   send(path: string, init?: RequestInit): Promise<Response>;
   /** A JSON create, as the phone sends a link. */
   create(body: unknown): Promise<Response>;
@@ -40,7 +37,6 @@ async function appUnderTest(overrides: Partial<JobDeps> = {}): Promise<AppUnderT
   const app = createApp({
     jobs: fake.jobs,
     store: fake.store,
-    secret: SECRET,
     maxUploadBytes: fake.deps.limits.maxUploadBytes,
     // The sink the pipeline writes to as well: a leak in either shows up below.
     log: fake.deps.log,
@@ -49,12 +45,11 @@ async function appUnderTest(overrides: Partial<JobDeps> = {}): Promise<AppUnderT
     app,
     fake,
     send: async (path, init = {}) =>
-      app.request(path, { ...init, headers: { [SECRET_HEADER]: SECRET, ...init.headers } }),
+      app.request(path, { ...init, headers: { ...init.headers } }),
     create: async (body) =>
       app.request("/songs", {
         method: "POST",
         headers: {
-          [SECRET_HEADER]: SECRET,
           "content-type": "application/json",
         },
         body: JSON.stringify(body),
@@ -71,21 +66,17 @@ async function queued(under: AppUnderTest): Promise<string> {
   return id;
 }
 
-describe("the gate", () => {
-  test("refuses every request that does not carry the service secret", async () => {
-    const { app } = await appUnderTest();
-
-    const listed = await app.request("/songs/whatever");
-    expect(listed.status).toBe(401);
-    expect(await listed.json()).toEqual({
-      error: { code: "unauthorized", message: "the request did not carry the service secret" },
-    });
-
-    const wrong = await app.request("/songs/whatever", { headers: { [SECRET_HEADER]: "not-it" } });
-    expect(wrong.status).toBe(401);
+describe("access", () => {
+  test("asks no credential: the network the service sits on is the gate", async () => {
+    const under = await appUnderTest();
+    const id = await queued(under);
+    for (const path of ["/health", `/songs/${id}`, `/songs/${id}/chart`]) {
+      expect((await under.app.request(path)).status).toBe(200);
+    }
+    expect((await under.app.request("/health")).headers.get("www-authenticate")).toBeNull();
   });
 
-  test("answers the probe without a secret, so the kubelet can read it", async () => {
+  test("answers the probe, so the kubelet can read it", async () => {
     const { app } = await appUnderTest();
     const response = await app.request("/health");
     expect(response.status).toBe(200);
@@ -100,7 +91,7 @@ describe("a song through the app", () => {
     const create = (id: string) =>
       under.app.request("/songs", {
         method: "POST",
-        headers: { [SECRET_HEADER]: SECRET, [JOB_ID_HEADER]: id, "content-type": "application/json" },
+        headers: { [JOB_ID_HEADER]: id, "content-type": "application/json" },
         body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la" }),
       });
     const first = await create(proposed);
@@ -238,8 +229,8 @@ describe("a song through the app", () => {
 });
 
 describe("redirects", () => {
-  // The phone's native downloader follows a redirect with the secret header on
-  // it and cannot be told not to, so the server must never answer one.
+  // The phone's native downloader follows a redirect and cannot be told not to,
+  // so the server never answers one: a song only ever comes from its own address.
   test("never answers 3xx, on any path the phone fetches or a near miss of one", async () => {
     const under = await appUnderTest();
     const id = await queued(under);
@@ -288,7 +279,6 @@ describe("a request the app can refuse", () => {
     const response = await under.app.request("/songs", {
       method: "POST",
       headers: {
-        [SECRET_HEADER]: SECRET,
         "content-length": String(under.fake.deps.limits.maxUploadBytes + 2_000_000),
       },
       body: form,
@@ -324,7 +314,6 @@ describe("a request the app can refuse", () => {
     const response = await under.app.request("/songs", {
       method: "POST",
       headers: {
-        [SECRET_HEADER]: SECRET,
         "content-type": `multipart/form-data; boundary=${boundary}`,
       },
       body,
@@ -357,7 +346,6 @@ describe("a request the app can refuse", () => {
     const app = createApp({
       jobs: fake.jobs,
       store,
-      secret: SECRET,
       maxUploadBytes: fake.deps.limits.maxUploadBytes,
       log: fake.deps.log,
     });
@@ -367,7 +355,7 @@ describe("a request the app can refuse", () => {
       form.set("file", new File([new Uint8Array(8)], "song.mp3", { type: "audio/mpeg" }));
       return await app.request("/songs", {
         method: "POST",
-        headers: { [SECRET_HEADER]: SECRET },
+        
         body: form,
       });
     };
@@ -387,7 +375,7 @@ describe("a request the app can refuse", () => {
     const under = await appUnderTest();
     const notJson = await under.app.request("/songs", {
       method: "POST",
-      headers: { [SECRET_HEADER]: SECRET, "content-type": "application/json" },
+      headers: { "content-type": "application/json" },
       body: "not json at all",
     });
     expect(notJson.status).toBe(400);

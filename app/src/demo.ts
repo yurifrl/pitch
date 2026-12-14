@@ -3,7 +3,7 @@
  * it. Only a development web build uses it (`services.tsx` requires it behind
  * `__DEV__`, so production bundles leave it out), and only when the page is opened with
  * `?demo`: the screenshots compared against the mocks are taken that way, since
- * the web has neither the phone's file system nor its secure storage.
+ * the web has no phone file system.
  *
  * The fake server answers the real contract: `/health`, `POST /songs`, a job
  * that moves one step every few seconds, and its two files. A link to the
@@ -15,10 +15,9 @@ import type { FetchLike } from "./api/client";
 import type { SongChart } from "./shared/chart";
 import { demoChart as editorChart } from "./editor/demo";
 import { demoChart as singingChart } from "./sing/demo-song";
-import { SECRET_HEADER, jobProgress, type JobView, type ProgressStep } from "./shared/contract";
+import { jobProgress, type JobView, type ProgressStep } from "./shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
-import { SETTING_KEYS, type SecretStore } from "./settings/settings";
 
 export function isDemo(): boolean {
   return typeof window !== "undefined" && typeof window.location !== "undefined" && /[?&]demo\b/.test(window.location.search);
@@ -33,7 +32,6 @@ const DOMINGO = demoId(5);
 /** The demo song with a chart to sing, "Vem que a luz": open it at `/sing/<DEMO_SONG>?demo`. */
 const DEMO_SONG = demoId(2);
 
-const DEMO_SECRET = "demo-server-password";
 const STEP_MS = 4000;
 const STEPS: ProgressStep[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
 
@@ -55,7 +53,7 @@ const READY: { id: string; meta: Omit<SongMeta, "version" | "language" | "octave
 ];
 
 /** Puts four sung songs and one being made on the preview's phone. */
-export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> {
+export async function seedDemo(fs: SongFs): Promise<void> {
   for (const song of READY) {
     const meta: SongMeta = { version: 1, language: "pt", octaveShift: 0, ...song.meta };
     await fs.write(song.id, SONG_FILES.video, "x".repeat(song.mb * 1_000_000));
@@ -67,7 +65,6 @@ export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> 
   }
   const pending: PendingJob = { id: DOMINGO, title: "Domingo lento", startedAt: new Date().toISOString() };
   await fs.write(pending.id, SONG_FILES.job, JSON.stringify(pending));
-  await secrets.setSecret(SETTING_KEYS.secret, DEMO_SECRET);
 }
 
 /** A song server in the page: each job walks the steps, `domingo` starting two steps in. */
@@ -80,8 +77,6 @@ export function demoFetch(): FetchLike {
     await new Promise((resolve) => setTimeout(resolve, 150));
     const url = new URL(input);
     if (url.pathname === "/health") return json(200, { status: "ok" });
-    const headers = new Headers(init?.headers);
-    if (headers.get(SECRET_HEADER) !== DEMO_SECRET) return json(401, { error: { code: "unauthorized", message: "wrong secret" } });
     if (init?.method === "POST" && url.pathname === "/songs") {
       const id = demoId(100 + started.size);
       const body = typeof init.body === "string" ? (JSON.parse(init.body) as { title?: string; youtubeUrl?: string }) : {};

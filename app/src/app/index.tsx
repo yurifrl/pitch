@@ -31,7 +31,6 @@ export default function Library() {
   const songs = all === null ? null : all.filter((song) => !(song.kind === "pending" && song.abandon === true));
   const [deleting, setDeleting] = useState<LibrarySong | null>(null);
 
-  const missing = settings !== null && settings.secret === null;
   const host = settings === null ? "" : settings.serverUrl.replace(/^https?:\/\//, "");
 
   const open = (song: LibrarySong) => {
@@ -89,10 +88,10 @@ export default function Library() {
           <Card style={styles.tile}>
             <View style={styles.tileRow}>
               <Text style={styles.tileTitle}>Ajustes</Text>
-              <GearIcon color={missing ? color.near : color.ok} />
+              <GearIcon color={color.ok} />
             </View>
-            <Text style={[text.sub, missing && { color: color.near }]} numberOfLines={2}>
-              {missing ? "falta a senha do servidor" : host}
+            <Text style={text.sub} numberOfLines={2}>
+              {host}
             </Text>
           </Card>
         </Pressable>

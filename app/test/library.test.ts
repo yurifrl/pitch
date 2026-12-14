@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { ChartVersionError, createLibrary, parseChart, summarize, SONG_FILES } from "../src/storage/library";
 import { DownloadError, memoryFs } from "../src/storage/fs";
-import { BASE, JOB, SECRET, fakeServer, jobId, sampleChart } from "./fakes";
+import { BASE, JOB, fakeServer, jobId, sampleChart } from "./fakes";
 
 const files = {
-  video: { url: `${BASE}/songs/${JOB}/video`, headers: { "X-Pitch-Secret": SECRET } },
-  chart: { url: `${BASE}/songs/${JOB}/chart`, headers: { "X-Pitch-Secret": SECRET } },
+  video: `${BASE}/songs/${JOB}/video`,
+  chart: `${BASE}/songs/${JOB}/chart`,
 };
 
 const [A, B, P, HALF] = [1, 2, 3, 4].map(jobId) as [string, string, string, string];
@@ -185,9 +185,9 @@ describe("a damaged library", () => {
     const fs = memoryFs(fakeServer().fetch);
     const signals: (AbortSignal | undefined)[] = [];
     const download = fs.download;
-    fs.download = async (folder, name, url, headers, signal) => {
+    fs.download = async (folder, name, url, signal) => {
       signals.push(signal);
-      return download(folder, name, url, headers, signal);
+      return download(folder, name, url, signal);
     };
     const controller = new AbortController();
     await createLibrary(fs).save(JOB, files, controller.signal);

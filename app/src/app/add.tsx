@@ -16,7 +16,7 @@ import { stepsOf, type StepView } from "../add/steps";
 import type { UploadFile } from "../api/client";
 import { failureSentence, isSettingsFailure } from "../api/failures";
 import { lyricLines } from "../format";
-import { useAddEntry, useServices, useSettings } from "../services";
+import { useAddEntry, useServices } from "../services";
 import { SING_ROUTE } from "../sing";
 import { DEFAULT_MAX_UPLOAD_BYTES, uploadMegabytes, youtubeWatchUrl } from "../shared/contract";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
@@ -30,7 +30,6 @@ export default function AddSong() {
   const router = useRouter();
   const params = useLocalSearchParams<{ job?: string }>();
   const { jobs } = useServices();
-  const { settings } = useSettings();
 
   const [key, setKey] = useState<string | null>(typeof params.job === "string" ? params.job : null);
   const entry = useAddEntry(key);
@@ -55,8 +54,7 @@ export default function AddSong() {
   const watch = youtubeWatchUrl(url);
   const tooBig = file !== null && file.size !== null && file.size > DEFAULT_MAX_UPLOAD_BYTES;
   const sourceReady = mode === "youtube" ? watch !== null : file !== null && !tooBig;
-  const missing = settings !== null && settings.secret === null;
-  const canStart = sourceReady && lyrics.trim() !== "" && !missing;
+  const canStart = sourceReady && lyrics.trim() !== "";
 
   const start = () => {
     if (!canStart) return;
@@ -276,20 +274,13 @@ export default function AddSong() {
         />
       </Card>
 
-      {missing ? (
-        <Pressable style={styles.failure} onPress={() => router.push("/settings")} accessibilityRole="link">
-          <AlertIcon size={18} color={color.near} />
-          <Text style={[styles.failureText, { color: color.ink }]}>{failureSentence("missing_settings")}</Text>
-        </Pressable>
-      ) : (
-        <View style={styles.cost}>
-          <ClockIcon size={16} color={color.ink2} weight={2.7} />
-          <Text style={styles.costText}>
-            O servidor pega a música, alinha a letra com a ElevenLabs e encontra as notas. Leva uns{" "}
-            <Text style={styles.costStrong}>2 min</Text>.
-          </Text>
-        </View>
-      )}
+      <View style={styles.cost}>
+        <ClockIcon size={16} color={color.ink2} weight={2.7} />
+        <Text style={styles.costText}>
+          O servidor pega a música, alinha a letra com a ElevenLabs e encontra as notas. Leva uns{" "}
+          <Text style={styles.costStrong}>2 min</Text>.
+        </Text>
+      </View>
     </Screen>
   );
 }

@@ -111,7 +111,7 @@ export function statusLine(phase: AddPhase | null): string {
       return `processando · ${step?.short ?? "trabalhando"}…`;
     }
     case "paused":
-      return phase.failure === "missing_settings" || phase.failure === "unauthorized"
+      return phase.failure === "settings_unreadable"
         ? "pausada · confira os Ajustes"
         : phase.failure === "storage"
           ? "pausada · falta espaço no aparelho"

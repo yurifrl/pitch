@@ -1,6 +1,6 @@
 /**
  * The composition root: the one place that picks the phone's file system and
- * secure storage, or the web preview's stand-ins, and wires the pure modules
+ * value store, or the web preview's stand-ins, and wires the pure modules
  * to them. Screens reach everything through `useServices()` and the hooks below.
  */
 
@@ -16,9 +16,10 @@ import { createDelayStore, type DelayStore } from "./delay/store";
 import type { PitchSource } from "./mic/pitch-source";
 import type { SongChart } from "./shared/chart";
 import type { RunResult } from "./sing/results";
-import { MemorySecretStore, DEFAULT_SERVER_URL, createSettings, type SecretStore, type Settings, type SettingsStore } from "./settings/settings";
+import { DEFAULT_SERVER_URL, createSettings, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";
 import { createLibrary, type Library, type LibrarySong } from "./storage/library";
+import { MemoryValues, fileValues, type ValueStore } from "./storage/values";
 
 export interface Services {
   readonly library: Library;
@@ -57,7 +58,8 @@ export interface SingingPorts {
 
 interface Ports {
   readonly fs: SongFs;
-  readonly secrets: SecretStore;
+  /** The address and the headphone delays: plain values, the app holds no credential. */
+  readonly values: ValueStore;
   readonly fetch: FetchLike;
   /** Fills the stores before anything reads them: only the development preview's demo has one. */
   readonly seed?: () => Promise<void>;
@@ -73,7 +75,7 @@ function platformPorts(): Ports {
   const platformFetch = globalThis.fetch.bind(globalThis) as FetchLike;
   if (Platform.OS === "web") {
     // The web build is the preview the screens are checked in: no file system,
-    // no secure storage, and in development, with `?demo`, a fake server and
+    // values in memory, and in development, with `?demo`, a fake server and
     // songs to show, a voice singing into the microphone and headphones 180 ms
     // late. The demo is required behind `__DEV__`, so a production bundle drops
     // the branch and never includes the demo modules.
@@ -85,12 +87,11 @@ function platformPorts(): Ports {
         const { DEMO_SINGER, demoRun, singerAt } = require("./sing/demo-song") as typeof import("./sing/demo-song");
         const fetch = demo.demoFetch();
         const fs = memoryFs(fetch);
-        const secrets = new MemorySecretStore();
         return {
           fs,
-          secrets,
+          values: new MemoryValues(),
           fetch,
-          seed: () => demo.seedDemo(fs, secrets),
+          seed: () => demo.seedDemo(fs),
           createMic: () => createFakeSource({ midiAt: demoSinging, preroll: 6, realtime: true }),
           clickRig: createFakeRig({ realtime: true }),
           // The singer follows the song's clock and sings into the real detector.
@@ -106,7 +107,7 @@ function platformPorts(): Ports {
     const { createWebRig } = require("./delay/web-rig") as typeof import("./delay/web-rig");
     return {
       fs: memoryFs(platformFetch),
-      secrets: new MemorySecretStore(),
+      values: new MemoryValues(),
       fetch: platformFetch,
       createMic: createWebSource,
       clickRig: createWebRig(),
@@ -115,12 +116,12 @@ function platformPorts(): Ports {
   }
   // Native modules load only on the phone, so the web bundle never asks for them.
   const { expoFs } = require("./storage/expo-fs") as typeof import("./storage/expo-fs");
-  const { createSecureStore } = require("./settings/secure-store") as typeof import("./settings/secure-store");
   const { createNativeSource } = require("./mic/native-source") as typeof import("./mic/native-source");
   const { createNativeRig } = require("./delay/native-rig") as typeof import("./delay/native-rig");
   return {
     fs: expoFs(),
-    secrets: createSecureStore(),
+    // Its own root beside the songs', so the library never lists it as a song.
+    values: fileValues(expoFs("settings")),
     fetch: platformFetch,
     createMic: createNativeSource,
     clickRig: createNativeRig(),
@@ -129,17 +130,16 @@ function platformPorts(): Ports {
 }
 
 export function createServices(): Services {
-  const { fs, secrets, fetch, seed, createMic, clickRig, singing, demoRun } = platformPorts();
+  const { fs, values, fetch, seed, createMic, clickRig, singing, demoRun } = platformPorts();
   const extra = Constants.expoConfig?.extra as { defaultServerUrl?: unknown } | undefined;
   const defaultServerUrl = typeof extra?.defaultServerUrl === "string" && extra.defaultServerUrl.trim() !== "" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
   const library = createLibrary(fs);
-  const stored = createSettings(secrets, defaultServerUrl);
-  const apiFor = (current: Settings) => createPitchApi({ baseUrl: current.serverUrl, secret: current.secret ?? "" }, fetch);
+  const stored = createSettings(values, defaultServerUrl);
+  const apiFor = (current: Settings) => createPitchApi({ baseUrl: current.serverUrl }, fetch);
 
   const jobs = createAddJobs(library, async () => {
     const current = await stored.load();
-    if (current.secret === null) return null;
     return { api: apiFor(current), library, now: () => new Date(), sleep: abortableSleep, newId: newJobId };
   });
 
@@ -167,7 +167,7 @@ export function createServices(): Services {
     await jobs.sync();
   })();
 
-  return { library, settings, jobs, apiFor, ready, delays: createDelayStore(secrets), createMic, clickRig, singing, ...(demoRun === undefined ? {} : { demoRun }) };
+  return { library, settings, jobs, apiFor, ready, delays: createDelayStore(values), createMic, clickRig, singing, ...(demoRun === undefined ? {} : { demoRun }) };
 }
 
 const ServicesContext = createContext<Services | null>(null);
@@ -237,7 +237,7 @@ export function useSettings(): { settings: Settings | null; reload: () => void }
       .then((loaded) => {
         if (live) setSettings(loaded);
       })
-      // Secure storage that cannot be read leaves the screens as they were, not crashed.
+      // A store that cannot be read leaves the screens as they were, not crashed.
       .catch(() => {});
     return () => {
       live = false;

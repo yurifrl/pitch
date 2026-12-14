@@ -3,15 +3,15 @@
  *
  * Three shapes of request: a song goes in as JSON (a link) or as a multipart
  * upload, a job's state and files come out, and a delete stops one. The phone
- * sends no ElevenLabs key: the server spends its own, from its environment. The
- * shared secret that gates the service arrives in `X-Pitch-Secret` (the header
- * the pitch service already uses), and the request log holds the method, the
- * path and the status — never a header.
+ * sends no credential at all: the server spends its own ElevenLabs key, from
+ * its environment, and nothing gates a request — what keeps strangers out is
+ * that the service is reachable only on a private network (the README says
+ * which). The request log holds the method, the path and the status — never a
+ * header.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { JOB_ID_HEADER, SECRET_HEADER, isJobId, uploadMegabytes } from "./contract";
+import { JOB_ID_HEADER, isJobId, uploadMegabytes } from "./contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
 
@@ -21,8 +21,6 @@ import { youtubeWatchUrl } from "./media";
  */
 export const UPLOAD_SLACK_BYTES = 1_048_576;
 
-/** The longest secret that could be real. */
-const SECRET_LIMIT = 512;
 /** Lyrics longer than this are not a song's lyrics. */
 const LYRICS_LIMIT = 20_000;
 
@@ -42,23 +40,9 @@ export class RequestError extends Error {
 export interface AppDeps {
   readonly jobs: Jobs;
   readonly store: FileStore;
-  /** The one secret every request must present. */
-  readonly secret: string;
   /** Longest upload accepted, mirrored from the job limits. */
   readonly maxUploadBytes: number;
   readonly log: (line: string) => void;
-}
-
-/**
- * Two strings equal, in time that does not depend on where they first differ.
- *
- * Both sides are hashed first: the digest is always 32 bytes, so the compare
- * never leaks the secret's length either.
- */
-function sameSecret(given: string, expected: string): boolean {
-  const left = createHash("sha256").update(given).digest();
-  const right = createHash("sha256").update(expected).digest();
-  return timingSafeEqual(left, right);
 }
 
 /** A single `bytes=` range, resolved against the file's size. */
@@ -129,16 +113,8 @@ export function createApp(deps: AppDeps): Hono {
     deps.log(`${c.req.method} ${c.req.path} ${c.res.status} ${Date.now() - started}ms`);
   });
 
-  // The service's own liveness, before the gate: the probe carries no secret.
+  // The service's own liveness, for the kubelet's probe and the app's "Testar".
   app.get("/health", (c) => c.json({ status: "ok" }));
-
-  app.use("*", async (c, next) => {
-    const given = c.req.header(SECRET_HEADER);
-    if (given === undefined || given.length > SECRET_LIMIT || !sameSecret(given, deps.secret)) {
-      return c.json({ error: { code: "unauthorized", message: "the request did not carry the service secret" } }, 401);
-    }
-    await next();
-  });
 
   /**
    * One upload in flight at a time: the body and a copy of the file are both in

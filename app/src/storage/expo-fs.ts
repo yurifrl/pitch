@@ -98,9 +98,9 @@ export function expoFs(rootName = "songs"): SongFs {
 
     /**
      * No redirect guard can be set here: the native downloader takes no
-     * `redirect` option and reports no final URL, and it follows a redirect with
-     * the headers, the server password included. That is safe only because the
-     * song server never redirects: `server/api/app.ts` answers every route
+     * `redirect` option and reports no final URL, and it follows a redirect.
+     * A song still only comes from the server's own address because the song
+     * server never redirects: `server/api/app.ts` answers every route
      * itself, with no `redirect()` anywhere, and `test/song-api.test.ts` checks
      * that no path the phone fetches answers 3xx. The URL is the one the API
      * client built on the server's own address, never one taken from a body.
@@ -108,14 +108,13 @@ export function expoFs(rootName = "songs"): SongFs {
      * The native error carries a status and never the body, so the server's
      * `error.code` cannot be read here: the status alone names the failure.
      */
-    async download(name, file, url, headers, signal) {
+    async download(name, file, url, signal) {
       if (Paths.availableDiskSpace < DOWNLOAD_HEADROOM_BYTES) {
         throw new DownloadError("storage", null, "the phone has no room for the song");
       }
       const target = new File(folder(name, true), file);
       try {
         await File.downloadFileAsync(url, target, {
-          headers: { ...headers },
           idempotent: true,
           ...(signal === undefined ? {} : { signal }),
         });

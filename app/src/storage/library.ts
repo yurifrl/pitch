@@ -21,7 +21,6 @@
  */
 
 import { assertValidChart, chartProblems, needsLook, type SongChart } from "../shared/chart";
-import type { Download } from "../api/client";
 import { isJobId } from "../shared/contract";
 import type { SongFs } from "./fs";
 
@@ -105,7 +104,7 @@ export interface Library {
    * Downloads a finished job's files into its folder, `chart.json` last. When
    * `signal` aborts it stops, before the folder stops being a pending job.
    */
-  save(id: string, files: { readonly video: Download; readonly chart: Download }, signal?: AbortSignal): Promise<SongMeta>;
+  save(id: string, files: { readonly video: string; readonly chart: string }, signal?: AbortSignal): Promise<SongMeta>;
   /** Deletes a song, or a pending one's leftovers. */
   remove(id: string): Promise<void>;
   chart(id: string): Promise<SongChart>;
@@ -309,9 +308,9 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
     },
 
     async save(id, files, signal) {
-      await fs.download(id, SONG_FILES.video, files.video.url, files.video.headers, signal);
+      await fs.download(id, SONG_FILES.video, files.video, signal);
       stopIfAborted(signal);
-      await fs.download(id, SONG_FILES.chartPart, files.chart.url, files.chart.headers, signal);
+      await fs.download(id, SONG_FILES.chartPart, files.chart, signal);
       stopIfAborted(signal);
       const text = await fs.read(id, SONG_FILES.chartPart);
       if (text === null) throw new LibraryError("the chart did not arrive");

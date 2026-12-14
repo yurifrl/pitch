@@ -8,7 +8,7 @@
 import type { ApiFailure } from "./client";
 
 /** The server's codes, the client's two, and the phone's own three. */
-export type AppFailure = ApiFailure | "storage" | "missing_settings" | "app_outdated";
+export type AppFailure = ApiFailure | "storage" | "settings_unreadable" | "app_outdated";
 
 const SENTENCES: Record<AppFailure, string> = {
   youtube_blocked:
@@ -22,13 +22,12 @@ const SENTENCES: Record<AppFailure, string> = {
   pitch_failed: "O servidor não conseguiu encontrar as notas desta música. Tente de novo mais tarde.",
   internal: "O servidor teve um problema e não terminou a música. Tente de novo.",
   bad_request: "O servidor recusou o pedido. Confira o link ou o arquivo, e se a letra foi colada.",
-  unauthorized: "A senha do servidor está errada ou faltando. Confira em Ajustes.",
   not_found: "O servidor não tem mais essa música. Ela pode ter expirado, ou o servidor reiniciou. Adicione de novo.",
   busy: "O servidor está ocupado com outras músicas. Tente de novo em alguns minutos.",
   network: "Não deu para falar com o servidor. Confira a internet e o endereço em Ajustes.",
   bad_answer: "O servidor respondeu algo que o app não entende. Confira o endereço em Ajustes.",
   storage: "Não deu para guardar a música no aparelho. Confira se há espaço livre.",
-  missing_settings: "Falta a senha do servidor. Preencha em Ajustes.",
+  settings_unreadable: "Não deu para ler os Ajustes do aparelho. Confira o endereço do servidor em Ajustes.",
   app_outdated: "A música ficou pronta num formato que esta versão do app não lê. Atualize o app: ela continua guardada no servidor.",
 };
 
@@ -39,8 +38,7 @@ export function failureSentence(failure: AppFailure): string {
 /** Failures the person fixes in Ajustes, so the screen offers the way there. */
 export function isSettingsFailure(failure: AppFailure): boolean {
   return (
-    failure === "unauthorized" ||
-    failure === "missing_settings" ||
+    failure === "settings_unreadable" ||
     failure === "network" ||
     failure === "bad_answer"
   );

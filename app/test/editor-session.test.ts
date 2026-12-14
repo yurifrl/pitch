@@ -3,11 +3,11 @@ import { openSession } from "../src/editor/session";
 import { songTime } from "../src/editor/time";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
-import { BASE, JOB, SECRET, fakeServer, sampleChart } from "./fakes";
+import { BASE, JOB, fakeServer, sampleChart } from "./fakes";
 
 const files = {
-  video: { url: `${BASE}/songs/${JOB}/video`, headers: { "X-Pitch-Secret": SECRET } },
-  chart: { url: `${BASE}/songs/${JOB}/chart`, headers: { "X-Pitch-Secret": SECRET } },
+  video: `${BASE}/songs/${JOB}/video`,
+  chart: `${BASE}/songs/${JOB}/chart`,
 };
 
 /** A phone with one song on it, and the file writes it sees, in order. */

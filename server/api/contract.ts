@@ -1,5 +1,5 @@
 /**
- * What the phone and the song server agree on: the two headers, the job's
+ * What the phone and the song server agree on: the one header, the job's
  * shape, its steps, the closed set of error codes, and which links count as a
  * YouTube song.
  *
@@ -7,9 +7,6 @@
  * straight from here, so a code the server adds is a type error in the app
  * until the app says what it means.
  */
-
-/** The shared secret that gates every request but `/health`. */
-export const SECRET_HEADER = "X-Pitch-Secret";
 
 /**
  * The job id the phone proposes on `POST /songs`, so it knows the id before
@@ -63,7 +60,7 @@ export function stepAtProgress(progress: number): ProgressStep {
 /**
  * The codes the phone shows. The set is closed: a job's failure carries one of
  * the first eight, and the server answers the requests it refuses with
- * `bad_request`, `unauthorized`, `not_found` or `busy` — the same shape, so one
+ * `bad_request`, `not_found` or `busy` — the same shape, so one
  * decoder on the phone reads every refusal this service can make.
  */
 export const ERROR_CODES = [
@@ -76,7 +73,6 @@ export const ERROR_CODES = [
   "pitch_failed",
   "internal",
   "bad_request",
-  "unauthorized",
   "not_found",
   "busy",
 ] as const;

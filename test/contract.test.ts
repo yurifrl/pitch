@@ -1,12 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { SECRET_HEADER as PITCH_SECRET_HEADER } from "../pitch/client";
-import { ERROR_CODES, JOB_STATUSES, SECRET_HEADER, isErrorCode, jobProgress, stepAtProgress } from "../server/api/contract";
+import { ERROR_CODES, JOB_STATUSES, isErrorCode, jobProgress, stepAtProgress } from "../server/api/contract";
 
 describe("the phone's contract", () => {
-  test("gates the song server with the header the pitch service already reads", () => {
-    expect(SECRET_HEADER).toBe(PITCH_SECRET_HEADER);
-  });
-
   test("knows each error code once", () => {
     expect(new Set(ERROR_CODES).size).toBe(ERROR_CODES.length);
     expect(isErrorCode("too_long")).toBe(true);

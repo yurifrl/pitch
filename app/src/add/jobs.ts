@@ -33,7 +33,7 @@ export interface AddJobs {
   start(song: NewSong): string;
   /**
    * Gives every song still being added on the phone a run: a pending folder
-   * with none (the app was closed, or the settings were missing), a paused
+   * with none (the app was closed, or the settings could not be read), a paused
    * one, and one marked to be abandoned. Runs already going are left alone.
    * Never rejects.
    */
@@ -43,7 +43,7 @@ export interface AddJobs {
   byId(id: string): AddEntry | undefined;
   /**
    * Cancels a song: stops its run, which deletes it on both sides; or, when
-   * nothing is running (paused, or waiting for settings), deletes it on both
+   * nothing is running (paused), deletes it on both
    * sides itself. A finished song is not touched.
    */
   cancel(key: string): void;
@@ -58,9 +58,9 @@ export interface AddJobs {
 
 /**
  * Everything a run needs, read fresh for each run so a changed setting applies
- * to the next one. Null when the server password is missing.
+ * to the next one. Rejects when the settings cannot be read.
  */
-export type DepsFor = () => Promise<AddDeps | null>;
+export type DepsFor = () => Promise<AddDeps>;
 
 /** How a key's next run starts; once the server gave an id, a resume of it. */
 type StartFor = () => AddStart;
@@ -108,7 +108,7 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
         if (ready === null) {
           // Kept as it is; saving the settings runs `sync`, which tries again.
           const job = entry !== undefined && "job" in entry.phase ? entry.phase.job : null;
-          update(key, { phase: { kind: "paused", failure: "missing_settings", job } });
+          update(key, { phase: { kind: "paused", failure: "settings_unreadable", job } });
           return;
         }
         const start = startFor();

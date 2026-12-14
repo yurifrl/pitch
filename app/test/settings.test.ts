@@ -3,63 +3,67 @@ import { createPitchApi } from "../src/api/client";
 import { failureSentence, type AppFailure } from "../src/api/failures";
 import { formatBytes, formatDuration, lastSungLabel, lyricLines, songCount } from "../src/format";
 import { checkServer, checkTitle } from "../src/settings/check";
-import { DEFAULT_SERVER_URL, MemorySecretStore, SETTING_KEYS, createSettings, mask } from "../src/settings/settings";
+import { DEFAULT_SERVER_URL, SETTING_KEYS, createSettings } from "../src/settings/settings";
+import { memoryFs } from "../src/storage/fs";
+import { MemoryValues, fileValues } from "../src/storage/values";
 import { DEFAULT_MAX_UPLOAD_BYTES, ERROR_CODES, uploadMegabytes } from "../src/shared/contract";
-import { BASE, SECRET, fakeServer } from "./fakes";
+import { BASE, fakeServer } from "./fakes";
 
 describe("settings", () => {
-  test("default to the owner's server, with no secrets", async () => {
-    expect(await createSettings(new MemorySecretStore()).load()).toEqual({
-      serverUrl: DEFAULT_SERVER_URL,
-      secret: null,
-    });
+  test("default to the owner's server", async () => {
+    expect(await createSettings(new MemoryValues()).load()).toEqual({ serverUrl: DEFAULT_SERVER_URL });
+    expect(await createSettings(new MemoryValues(), "http://localhost:8090").load()).toEqual({ serverUrl: "http://localhost:8090" });
     expect(DEFAULT_SERVER_URL).toBe("https://pitch-api.syscd.space");
   });
 
-  test("keep the password in the secure store, trimmed, and clear it when emptied", async () => {
-    const store = new MemorySecretStore();
+  test("keep the address cleaned, and fall back to the default when emptied", async () => {
+    const store = new MemoryValues();
     const settings = createSettings(store);
-    await settings.save("secret", `  ${SECRET} `);
     await settings.save("serverUrl", "http://10.0.0.2:3000/");
-    expect(await store.getSecret(SETTING_KEYS.secret)).toBe(SECRET);
-    expect(await settings.load()).toEqual({ serverUrl: "http://10.0.0.2:3000", secret: SECRET });
+    expect(await store.get(SETTING_KEYS.serverUrl)).toBe("http://10.0.0.2:3000");
+    expect(await settings.load()).toEqual({ serverUrl: "http://10.0.0.2:3000" });
 
-    await settings.save("secret", "");
     await settings.save("serverUrl", "");
-    expect(await settings.load()).toMatchObject({ serverUrl: DEFAULT_SERVER_URL, secret: null });
+    expect(await settings.load()).toEqual({ serverUrl: DEFAULT_SERVER_URL });
     await expect(settings.save("serverUrl", "not an address")).rejects.toMatchObject({ problem: "invalid" });
     await expect(settings.save("serverUrl", "http://pitch.example.com")).rejects.toMatchObject({ problem: "insecure" });
     await expect(settings.save("serverUrl", "https://u:p@pitch.example.com")).rejects.toMatchObject({ problem: "credentials" });
   });
 
-  test("show a secret as dots, and only a long one's last four", () => {
-    const long = "pass-0123456789abcdef-cdef";
-    expect(mask(long)).toBe("••••••••cdef");
-    expect(mask(long)).not.toContain(long.slice(0, -4));
-    // Under 24 characters nothing of it shows: 4 of 16 would be a quarter of the password.
-    expect(mask(SECRET)).toBe("••••••••");
-    expect(mask("x".repeat(23))).toBe("••••••••");
-    expect(mask(`${"x".repeat(20)}abcd`)).toBe("••••••••abcd");
-    expect(mask("short")).toBe("••••••••");
-    expect(mask(null)).toBe("");
+  test("live in plain files on the phone, one per value, apart from the songs", async () => {
+    const fs = memoryFs();
+    const values = fileValues(fs);
+    const settings = createSettings(values);
+    await settings.save("serverUrl", "https://pitch.example.com");
+    expect(await fs.folders()).toEqual(["values"]);
+    expect(await fs.read("values", "pitch.serverUrl.txt")).toBe("https://pitch.example.com");
+    expect(await createSettings(fileValues(fs)).load()).toEqual({ serverUrl: "https://pitch.example.com" });
+    await values.set(SETTING_KEYS.serverUrl, "");
+    expect(await fs.files("values")).toEqual([]);
+    await expect(values.get("../escape")).rejects.toThrow();
   });
 });
 
 describe("the server check", () => {
-  test("passes when the server is up and takes the password", async () => {
-    const api = createPitchApi({ baseUrl: BASE, secret: SECRET }, fakeServer().fetch);
-    expect(await checkServer(api, true)).toEqual({ kind: "ok" });
+  test("passes when the server is up and answers as a pitch server, with no credential", async () => {
+    const server = fakeServer();
+    const api = createPitchApi({ baseUrl: BASE }, server.fetch);
+    expect(await checkServer(api)).toEqual({ kind: "ok" });
     expect(checkTitle({ kind: "ok" }).good).toBe(true);
+    for (const call of server.seen) expect(call.headers).toEqual({});
   });
 
-  test("tells a down server from a wrong password", async () => {
-    const server = fakeServer();
-    const wrong = createPitchApi({ baseUrl: BASE, secret: "nope" }, server.fetch);
-    expect(await checkServer(wrong, true)).toEqual({ kind: "failed", step: "secret", failure: "unauthorized" });
-    expect(await checkServer(wrong, false)).toEqual({ kind: "no_secret" });
+  test("tells a down server from one that is not a pitch server", async () => {
+    const notPitch = createPitchApi({ baseUrl: BASE }, async (input) =>
+      new URL(input).pathname === "/health" ? Response.json({ status: "ok" }) : new Response("nope", { status: 404 }),
+    );
+    const other = await checkServer(notPitch);
+    expect(other).toEqual({ kind: "failed", step: "probe", failure: "bad_answer" });
+    expect(checkTitle(other).title).toBe("Não é um servidor do pitch");
 
+    const server = fakeServer();
     server.offline = true;
-    const result = await checkServer(wrong, true);
+    const result = await checkServer(createPitchApi({ baseUrl: BASE }, server.fetch));
     expect(result).toEqual({ kind: "failed", step: "health", failure: "network" });
     expect(checkTitle(result).title).toBe("Servidor fora do ar");
   });
@@ -67,7 +71,7 @@ describe("the server check", () => {
 
 describe("failure sentences", () => {
   test("say every code the server defines in Portuguese", () => {
-    const all: AppFailure[] = [...ERROR_CODES, "network", "bad_answer", "storage", "missing_settings", "app_outdated"];
+    const all: AppFailure[] = [...ERROR_CODES, "network", "bad_answer", "storage", "settings_unreadable", "app_outdated"];
     const sentences = new Set(all.map(failureSentence));
     expect(sentences.size).toBe(all.length);
     for (const sentence of sentences) {

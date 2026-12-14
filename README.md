@@ -286,7 +286,8 @@ is built by the same code `bun scripts/pitch-test.ts` runs; only the processes a
 yt-dlp, ffmpeg, the two services — sit behind ports (`fetchSong`, `LyricTimer`, `PitchClient`, a
 file store), which is why the whole pipeline runs against fakes in `bun test`.
 
-The contract is six endpoints and two headers:
+The contract is six endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
+on a create, so it can cancel a song whose answer it never saw):
 
 | | |
 | --- | --- |
@@ -295,10 +296,9 @@ The contract is six endpoints and two headers:
 | `GET /songs/:id/chart` | the SongChart v1 JSON, as `chart.json` holds it. |
 | `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
 | `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, and its folder goes with it. |
-| `GET /health` | `{ status: "ok" }`, and it is the one route that carries no secret, because the probe has none. |
+| `GET /health` | `{ status: "ok" }`, for the kubelet's probe and the app's "Testar". |
 
-Every other request needs `X-Pitch-Secret: $API_SECRET` — there is no open mode: unset and the
-process refuses to start, missing or wrong and it is `401`. The ElevenLabs key is the server's own,
+No request carries a credential: the app holds none. The ElevenLabs key is the server's own,
 `ELEVENLABS_API_KEY` from its environment (required: unset and the process refuses to start). No
 request carries it and no answer returns it; it is sent to ElevenLabs and nowhere else, never stored,
 never in a job's state and never in a log line (the app logs the method, the path and the status;
@@ -315,9 +315,17 @@ phone can show why the song did not arrive.
 
 The requests the app refuses answer in the same shape, out of the same closed set: `bad_request`
 (`400` when the body is not JSON or a field is missing, `413` for lyrics past the limit or a file past
-`MAX_UPLOAD_MB`, `415` for a part that is not audio), `unauthorized` (`401`, no or wrong
-`X-Pitch-Secret`), `not_found` (`404` — no such song, chart, video or route) and `busy` (`429` — the
-queue is full, or an upload is already being read).
+`MAX_UPLOAD_MB`, `415` for a part that is not audio), `not_found` (`404` — no such song, chart, video
+or route) and `busy` (`429` — the queue is full, or an upload is already being read).
+
+**What protects it: the network, and nothing else.** The song server asks no password, so it must
+only be reachable on a private network — the owner's tailnet or the home LAN — never from the open
+internet. Anyone who can reach it can queue songs, and every song spends the owner's ElevenLabs
+credit (a few cents each) and makes the server download from YouTube on the owner's address. The
+limits below bound how fast that can happen, not whether it can: one song running, `MAX_QUEUED`
+waiting, `MAX_SONG_SECONDS` per song, `MAX_UPLOAD_MB` per upload, one upload read at a time. The
+one secret left is server to server: the song server sends `PITCH_SECRET` (from its environment) to
+the note service as `X-Pitch-Secret`, and the phone never sees it.
 
 One song at a time, on purpose: the service is a queue of one, with `MAX_QUEUED` (3) waiting behind
 it, because yt-dlp and a pitch pass are what the pod's CPU is for. An upload is held to the same rule
@@ -440,7 +448,7 @@ The song server is tested without a socket, a song or a key: `test/song-fakes.ts
 a fetcher, a timer and a pitch client that answer from `fixtures/pitch`, and the suite then pins a
 whole run (the chart's notes are the fixture's two, a perfect fifth apart), the error path a `401`
 from the aligner takes, the queue refusing the fifth song with `429`, a stale song leaving the disk
-on `prune`, and — through the real HTTP app — the gate, the `202`, the `206` range, a rejected link,
+on `prune`, and — through the real HTTP app — that no request needs a credential, the `202`, the `206` range, a rejected link,
 an over-long song, a delete mid-download, and — with the real ElevenLabs client posting to a stub —
 that the server's key goes to ElevenLabs exactly once and into no answer, log line or file at all.
 `test/song-server-config.test.ts` starts `server/api/main.ts` without `ELEVENLABS_API_KEY` and
