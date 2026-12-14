@@ -8,7 +8,8 @@
 #
 # The song server the page talks to is baked in at build time; unset, it is the
 # default in app/src/settings/settings.ts, and Ajustes can still change it.
-FROM node:24-slim AS build
+# Built once, on the runner's own architecture: the output is static files.
+FROM --platform=$BUILDPLATFORM node:24-slim AS build
 
 ARG BUN_VERSION=1.4.4
 ARG EXPO_PUBLIC_PITCH_SERVER=
