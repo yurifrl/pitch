@@ -15,7 +15,7 @@
 
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { VideoView } from "expo-video";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, Path, RadialGradient, Rect, Stop } from "react-native-svg";
@@ -28,7 +28,7 @@ import { micFailureSentence, MicError, type MicFailure } from "../../mic/pitch-s
 import { DELAY_ROUTE, RESULTS_ROUTE, useSavedDelay, useServices, type SongChart, type SongMeta } from "../../sing";
 import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, frameOf, hintFor, lineText, noteAt, noteName, noteParts, songStrip, tileAt, tileOnShow, type PhraseView } from "../../sing/display";
 import { resultsOf, saveRun } from "../../sing/results";
-import { LOOP_LEAD_SECONDS, SingSession, type Frame } from "../../sing/session";
+import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession, type Frame } from "../../sing/session";
 import { Stage, STAGE_SIZE } from "../../sing/stage";
 import { useSongPlayer, wallSeconds } from "../../sing/video-player";
 import { pitchPolylines, type Screen } from "../../shared/chart";
@@ -230,9 +230,16 @@ function Singer({
     setShift(next);
     void library.setOctaveShift(id, next).catch(() => {});
   };
-  const seekBar = (event: GestureResponderEvent, barWidth: number) => {
-    const share = Math.min(1, Math.max(0, event.nativeEvent.locationX / barWidth));
-    session.seek(share * duration, wallSeconds());
+  const seekTo = (share: number) => session.seek(share * duration, wallSeconds());
+  const repeatOf = (from: number, to: number) => session.repeat({ from: from * duration, to: to * duration }, wallSeconds());
+  const repeating = frame.loop !== null || frame.section !== null;
+  // Off: stop whatever goes round. On: the phrase on show, until a stretch is drawn on the bar.
+  const toggleRepeat = () => {
+    const wall = wallSeconds();
+    if (frame.loop !== null) return session.loop(null, wall);
+    if (frame.section !== null) return session.repeat(null, wall);
+    const phrase = chart.phrases[frame.phrase]!;
+    session.repeat({ from: Math.max(0, phrase.start - LOOP_LEAD_SECONDS), to: phrase.end + LOOP_TAIL_SECONDS }, wall);
   };
   const playing = frame.playing;
   const editPhrase = () => {
@@ -299,18 +306,21 @@ function Singer({
 
       <View style={styles.progress}>
         <Text style={styles.progressTime}>{formatDuration(Math.floor(frame.t))}</Text>
-        <ProgressTrack share={frame.t / duration} onSeek={seekBar} />
+        <ProgressTrack
+          share={frame.t / duration}
+          section={frame.section === null ? null : [frame.section.from / duration, frame.section.to / duration]}
+          selecting={frame.section !== null}
+          onSeek={seekTo}
+          onSection={repeatOf}
+        />
         <Text style={styles.progressTime}>{formatDuration(duration)}</Text>
       </View>
 
+      {frame.section !== null ? <Text style={styles.repeatHint}>Repetindo o trecho azul · arraste na barra para escolher outro</Text> : null}
+
       <View style={styles.controls}>
-        <Pill
-          on={frame.loop !== null}
-          round
-          label={frame.loop !== null ? "Parar o loop da frase" : "Repetir esta frase em loop"}
-          onPress={() => session.loop(frame.loop !== null ? null : frame.phrase, wallSeconds())}
-        >
-          <LoopIcon size={16} weight={2.7} color={frame.loop !== null ? color.voice : color.ink} />
+        <Pill on={repeating} round label={repeating ? "Parar de repetir" : "Repetir um trecho"} onPress={toggleRepeat}>
+          <LoopIcon size={16} weight={2.7} color={repeating ? color.voice : color.ink} />
         </Pill>
         <Pill label="Velocidade" onPress={() => session.setRate(frame.rate === 1 ? SPEEDS[1] : SPEEDS[0], wallSeconds())}>
           <Text style={styles.pillText}>{frame.rate}×</Text>
@@ -404,22 +414,91 @@ function Lyrics({
   );
 }
 
-function ProgressTrack({ share, onSeek }: { share: number; onSeek: (event: GestureResponderEvent, width: number) => void }) {
-  const [barWidth, setBarWidth] = useState(1);
-  const at = `${Math.min(100, Math.max(0, share * 100))}%` as const;
+/**
+ * The song's bar. A press or a drag moves the song; while a stretch repeats
+ * (`selecting`), a drag draws a new stretch instead, from where the finger
+ * went down to where it came up, and a press moves the nearer end of it.
+ *
+ * The finger's place comes from the page and the bar's own measured left edge:
+ * `locationX` is measured from whichever child was under the finger, which in
+ * a browser is the fill or the knob as often as the bar.
+ */
+function ProgressTrack({
+  share,
+  section,
+  selecting,
+  onSeek,
+  onSection,
+}: {
+  share: number;
+  section: readonly [number, number] | null;
+  selecting: boolean;
+  onSeek: (share: number) => void;
+  onSection: (from: number, to: number) => void;
+}) {
+  const bar = useRef<ElementRef<typeof View>>(null);
+  const box = useRef({ left: 0, width: 1 });
+  const down = useRef(0);
+  const [drawn, setDrawn] = useState<readonly [number, number] | null>(null);
+
+  const measure = () => {
+    const rect = bar.current?.getBoundingClientRect();
+    if (rect !== undefined) box.current = { left: rect.left, width: Math.max(1, rect.width) };
+  };
+  const shareOf = (event: GestureResponderEvent) => Math.min(1, Math.max(0, (event.nativeEvent.pageX - box.current.left) / box.current.width));
+
+  const grant = (event: GestureResponderEvent) => {
+    measure();
+    const at = shareOf(event);
+    down.current = at;
+    if (selecting) setDrawn([at, at]);
+    else onSeek(at);
+  };
+  const move = (event: GestureResponderEvent) => {
+    const at = shareOf(event);
+    if (selecting) setDrawn([Math.min(down.current, at), Math.max(down.current, at)]);
+    else onSeek(at);
+  };
+  const release = (event: GestureResponderEvent) => {
+    if (!selecting) return;
+    const at = shareOf(event);
+    setDrawn(null);
+    const dragged = Math.abs(at - down.current) * box.current.width > 8;
+    if (dragged) return onSection(Math.min(down.current, at), Math.max(down.current, at));
+    // A press: the nearer end of the stretch goes there.
+    if (section === null) return;
+    if (Math.abs(at - section[0]) <= Math.abs(at - section[1])) onSection(at, section[1]);
+    else onSection(section[0], at);
+  };
+
+  const pct = (value: number) => `${Math.min(100, Math.max(0, value * 100))}%` as const;
+  const shown = drawn ?? section;
   return (
-    <Pressable
+    <View
+      ref={bar}
       style={styles.track}
-      onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}
-      onPress={(event) => onSeek(event, barWidth)}
+      onLayout={measure}
+      onStartShouldSetResponder={() => true}
+      onMoveShouldSetResponder={() => true}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={grant}
+      onResponderMove={move}
+      onResponderRelease={release}
+      onResponderTerminate={() => setDrawn(null)}
       accessibilityRole="adjustable"
       accessibilityLabel="Posição na música"
     >
-      <View style={styles.trackLine}>
-        <View style={[styles.trackFill, { width: at }]} />
+      <View style={styles.trackLine} pointerEvents="none">
+        <View style={[styles.trackFill, { width: pct(share) }]} />
       </View>
-      <View style={[styles.knob, { left: at }]} />
-    </Pressable>
+      {shown !== null ? (
+        <View pointerEvents="none" style={[styles.trackSection, { left: pct(shown[0]), width: pct(shown[1] - shown[0]) }]}>
+          <View style={styles.trackEnd} />
+          <View style={styles.trackEnd} />
+        </View>
+      ) : null}
+      <View pointerEvents="none" style={[styles.knob, { left: pct(share) }]} />
+    </View>
   );
 }
 
@@ -554,6 +633,9 @@ const styles = StyleSheet.create({
   track: { flex: 1, height: 26, justifyContent: "center" },
   trackLine: { height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.12)", overflow: "hidden" },
   trackFill: { height: "100%", backgroundColor: "rgba(92,200,255,0.7)" },
+  trackSection: { position: "absolute", top: 4, height: 18, borderRadius: 3, backgroundColor: "rgba(92,200,255,0.3)", flexDirection: "row", justifyContent: "space-between" },
+  trackEnd: { width: 3, height: 18, borderRadius: 1.5, backgroundColor: color.voice },
+  repeatHint: { color: color.voice, fontSize: 12, textAlign: "center", marginTop: 2, marginBottom: 4 },
   knob: { position: "absolute", top: 4, width: 18, height: 18, marginLeft: -9, borderRadius: 9, backgroundColor: color.cur },
   controls: { marginTop: 12, height: 64, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 18 },
   pill: {

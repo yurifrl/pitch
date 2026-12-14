@@ -416,3 +416,59 @@ describe("the moving strip", () => {
     expect(topAt(tiles, next.start)).toBe(to);
   });
 });
+
+describe("repeating a stretch of the song", () => {
+  const chart = demoChart();
+
+  function started() {
+    let now = 0;
+    const sing = new SingSession(chart, silentPlayer(60, () => now));
+    sing.play();
+    return {
+      sing,
+      at: (seconds: number) => {
+        now = seconds;
+        return sing.frame(now);
+      },
+    };
+  }
+
+  test("the song goes to the start of the stretch and comes back to it at its end", () => {
+    const { sing, at } = started();
+    at(1);
+    sing.repeat({ from: 10, to: 14 }, 1);
+    expect(at(1).t).toBeCloseTo(10, 3);
+    expect(at(4.9).t).toBeCloseTo(13.9, 3);
+    const round = at(5.1);
+    expect(round.t).toBeLessThan(10.2);
+    expect(round.section).toEqual({ from: 10, to: 14 });
+    expect(round.ended).toBe(false);
+  });
+
+  test("a stretch drawn backwards or too short is put right", () => {
+    const { sing, at } = started();
+    sing.repeat({ from: 20, to: 12 }, 0);
+    expect(at(0).section).toEqual({ from: 12, to: 20 });
+    sing.repeat({ from: 30, to: 30.2 }, 0);
+    expect(at(0).section).toEqual({ from: 30, to: 31 });
+    sing.repeat({ from: 59.8, to: 70 }, 0);
+    expect(at(0).section).toEqual({ from: 59, to: 60 });
+  });
+
+  test("the song never ends while a stretch repeats, and goes on once it stops", () => {
+    const { sing, at } = started();
+    sing.repeat({ from: 55, to: 60 }, 0);
+    expect(at(30).ended).toBe(false);
+    sing.repeat(null, 30);
+    expect(at(30).section).toBeNull();
+  });
+
+  test("a phrase loop and a stretch never run together", () => {
+    const { sing, at } = started();
+    sing.loop(0, 0);
+    sing.repeat({ from: 10, to: 14 }, 0);
+    expect(at(0).loop).toBeNull();
+    sing.loop(0, 0);
+    expect(at(0).section).toBeNull();
+  });
+});

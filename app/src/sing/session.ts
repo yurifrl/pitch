@@ -84,6 +84,8 @@ export interface Frame {
   rate: number;
   /** The phrase going round, or null. */
   loop: number | null;
+  /** The stretch of the song going round, in song seconds, or null. */
+  section: Section | null;
   /** How the voice compares with the note under it now; null in silence. */
   judgement: Judgement | null;
   /** The score so far, 0 to 100; null before a syllable is over. */
@@ -94,6 +96,15 @@ export interface Frame {
   whole: boolean;
 }
 
+/** A stretch of the song to go round: from `from` to `to`, song seconds. */
+export interface Section {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** A section is never shorter than this: a slip of the finger is not a loop. */
+export const MIN_SECTION_SECONDS = 1;
+
 export class SingSession {
   readonly chart: Pick<SongChart, "phrases">;
   readonly scoring: SongScoring;
@@ -101,6 +112,7 @@ export class SingSession {
   private readonly clock = new SongClock();
   private readonly end: number;
   private looping: number | null = null;
+  private section: Section | null = null;
   private judgement: { at: number; value: Judgement } | null = null;
   private readonly readings: SungReading[] = [];
   private finished = false;
@@ -125,7 +137,11 @@ export class SingSession {
       t = this.clock.now;
     }
     const playerDone = this.player.duration > 0 && t >= this.player.duration - 0.05 && !this.player.playing;
-    if (this.looping === null && (t >= this.end || playerDone)) this.finished = true;
+    if (this.section !== null && (t >= this.section.to || playerDone)) {
+      this.again(this.section, wall, playerDone);
+      t = this.clock.now;
+    }
+    if (this.looping === null && this.section === null && (t >= this.end || playerDone)) this.finished = true;
     const fresh = this.judgement !== null && Math.abs(t - this.judgement.at) <= JUDGEMENT_FRESH_SECONDS;
     return {
       t,
@@ -133,6 +149,7 @@ export class SingSession {
       playing: this.player.playing,
       rate: this.player.rate,
       loop: this.looping,
+      section: this.section,
       judgement: fresh ? this.judgement!.value : null,
       score: this.scoring.live(),
       ended: this.finished,
@@ -200,7 +217,28 @@ export class SingSession {
   /** Go round one phrase until `loop(null)`; each round is judged afresh. */
   loop(phrase: number | null, wall: number): void {
     this.looping = phrase;
-    if (phrase !== null) this.restart(phrase, wall);
+    if (phrase !== null) {
+      this.section = null;
+      this.restart(phrase, wall);
+    }
+  }
+
+  /**
+   * Go round a stretch of the song until `repeat(null)`; each round is judged
+   * afresh. The stretch is kept inside the song and at least
+   * MIN_SECTION_SECONDS long, and the song goes to its start at once.
+   */
+  repeat(section: Section | null, wall: number): void {
+    if (section === null) {
+      this.section = null;
+      return;
+    }
+    const length = this.player.duration > 0 ? this.player.duration : this.end;
+    const from = Math.min(Math.max(0, Math.min(section.from, section.to)), Math.max(0, length - MIN_SECTION_SECONDS));
+    const to = Math.min(length, Math.max(from + MIN_SECTION_SECONDS, Math.max(section.from, section.to)));
+    this.looping = null;
+    this.section = { from, to };
+    this.again(this.section, wall, false);
   }
 
   /** The final score; closes the song. */
@@ -212,6 +250,13 @@ export class SingSession {
   private restart(phrase: number, wall: number): void {
     this.move(Math.max(0, this.chart.phrases[phrase]!.start - LOOP_LEAD_SECONDS), wall);
     this.scoring.resetPhrase(phrase);
+  }
+
+  /** Back to the section's start, everything in it judged again; a song that ran out is set going. */
+  private again(section: Section, wall: number, stopped: boolean): void {
+    this.scoring.resetFrom(section.from);
+    this.move(section.from, wall);
+    if (stopped) this.player.play();
   }
 
   private move(target: number, wall: number): void {
