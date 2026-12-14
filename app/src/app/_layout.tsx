@@ -16,6 +16,7 @@ export default function RootLayout() {
         <Stack.Screen name="settings" />
         <Stack.Screen name="meter" />
         <Stack.Screen name="sing/[id]" />
+        <Stack.Screen name="results/[id]" />
       </Stack>
       <StatusBar style="light" />
     </ServicesProvider>

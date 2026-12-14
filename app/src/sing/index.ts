@@ -21,3 +21,6 @@ export type SingParams = { readonly id: string };
 
 /** The plain pitch meter, with no song. */
 export const METER_ROUTE = "/meter" as const;
+
+/** The results after a song; the run itself is handed over in memory (`sing/results.ts`). */
+export const RESULTS_ROUTE = "/results/[id]" as const;
