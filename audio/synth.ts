@@ -119,7 +119,7 @@ export function voiceStream(
 
 /**
  * A contour through `points` (`[seconds, midi | null]`, in time order): the
- * note moves in a straight line from one point to the next, and a null point
+ * note eases from one point to the next (smoothstep, as a voice glides), and a null point
  * is silence until the next point. Before the first and after the last, the
  * end values hold.
  */
@@ -132,7 +132,8 @@ export function contour(points: ReadonlyArray<readonly [number, number | null]>)
       if (t > t1) continue;
       const [t0, m0] = points[i - 1]!;
       if (m0 === null || m1 === null) return m0;
-      return m0 + ((m1 - m0) * (t - t0)) / (t1 - t0);
+      const u = (t - t0) / (t1 - t0);
+      return m0 + (m1 - m0) * u * u * (3 - 2 * u);
     }
     return points.at(-1)![1];
   };

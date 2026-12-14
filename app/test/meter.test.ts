@@ -71,14 +71,24 @@ describe("meter session", () => {
 });
 
 describe("stage", () => {
-  test("rows hold still while the note stays inside them and follow when it leaves", () => {
+  test("rows hold still while the voice stays inside them and follow when it leaves", () => {
     const top = stageTop(null, 57);
     expect(top).toBe(62);
     expect(stageTop(top, 59.4)).toBe(top);
-    expect(stageTop(top, 53)).toBe(top);
-    expect(stageTop(top, 52)).toBe(57);
-    expect(stageTop(top, 62)).toBe(67);
+    expect(stageTop(top, 52.4)).toBe(top);
+    expect(stageTop(top, 62.3)).toBe(top);
+    expect(stageTop(top, 51.4)).toBe(56);
+    expect(stageTop(top, 63)).toBe(68);
     expect(stageTop(top, null)).toBe(top);
+  });
+
+  test("rows fit the whole trail when they can, as the mock shows G3 to E4", () => {
+    const trail = [...sing(0, 1, 55.1), ...sing(1, 2, 64.2)];
+    expect(stageTop(null, 57.08, trail)).toBe(65);
+    // Too wide to fit: the rows follow the note on show.
+    const wide = [...sing(0, 1, 48), ...sing(1, 2, 72)];
+    expect(stageTop(null, 60, wide)).toBe(65);
+    expect(stageTop(65, 61, wide)).toBe(65);
   });
 
   test("names notes with the mocks' sharp sign", () => {

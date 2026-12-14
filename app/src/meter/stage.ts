@@ -11,14 +11,22 @@ import { TRAIL_GAP_SECONDS } from "./session";
 export const STAGE_ROWS = 11;
 
 /**
- * The top row (MIDI) to show `midi` on, keeping `previous` while the note is
- * at least one row in from either edge, so the rows hold still under a
- * wavering voice and move only when the singer leaves them.
+ * The top row (MIDI) for a stage that should show the notes of `trail` and the
+ * note on show, `midi`. The rows hold still (`previous`) while all of those
+ * fit; when they stop fitting, the rows move to centre them, and when they
+ * cannot all fit, to centre the note on show. So a wavering voice never makes
+ * the rows jitter, and a melody stays on screen whole when it can.
  */
-export function stageTop(previous: number | null, midi: number | null, rows: number = STAGE_ROWS): number {
-  if (midi === null) return previous ?? 57 + Math.floor(rows / 2);
-  const note = Math.round(midi);
-  if (previous !== null && note <= previous - 1 && note >= previous - rows + 2) return previous;
+export function stageTop(previous: number | null, midi: number | null, trail: readonly MicReading[] = [], rows: number = STAGE_ROWS): number {
+  const notes = trail.flatMap((reading) => (reading.midi === null ? [] : [Math.round(reading.midi)]));
+  if (midi !== null) notes.push(Math.round(midi));
+  if (notes.length === 0) return previous ?? 57 + Math.floor(rows / 2);
+  const low = Math.min(...notes);
+  const high = Math.max(...notes);
+  if (previous !== null && high <= previous && low > previous - rows) return previous;
+  if (high - low + 1 <= rows) return high + Math.ceil((rows - (high - low + 1)) / 2);
+  const note = Math.round(midi ?? high);
+  if (previous !== null && note < previous && note > previous - rows + 1) return previous;
   return note + Math.floor(rows / 2);
 }
 

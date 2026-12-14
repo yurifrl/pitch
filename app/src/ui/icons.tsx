@@ -137,6 +137,41 @@ export const AlertIcon = (p: IconProps) => (
   </Line>
 );
 
+export const ResetIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="M4.5 9.5a8 8 0 1 1 .2 5.5" />
+    <Path d="M3.5 4.5v5h5" />
+  </Line>
+);
+
+export const BluetoothIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="m7 7 10 10-5 4V3l5 4L7 17" />
+  </Line>
+);
+
+export const HeadphonesIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="M4 15v-3a8 8 0 0 1 16 0v3" />
+    <Rect x="3" y="14" width="4.5" height="7" rx="2" />
+    <Rect x="16.5" y="14" width="4.5" height="7" rx="2" />
+  </Line>
+);
+
+/** The mock s6 pause button's two bars, filled. */
+export const PauseIcon = ({ size = 22, color = palette.onCur }: { size?: number; color?: string }) => (
+  <Svg width={(size * 20) / 22} height={size} viewBox="0 0 20 22">
+    <Rect x="2" y="1" width="5.5" height="20" rx="2" fill={color} />
+    <Rect x="12.5" y="1" width="5.5" height="20" rx="2" fill={color} />
+  </Svg>
+);
+
+export const PlayIcon = ({ size = 22, color = palette.onCur }: { size?: number; color?: string }) => (
+  <Svg width={size} height={size} viewBox="0 0 22 22">
+    <Path d="M6 2.8v16.4a1.2 1.2 0 0 0 1.8 1l13-8.2a1.2 1.2 0 0 0 0-2L7.8 1.8A1.2 1.2 0 0 0 6 2.8Z" fill={color} />
+  </Svg>
+);
+
 /** The mocks' spinner: a faint ring with a quarter arc that turns. */
 export function Spinner({ size = 22, color = palette.voice }: { size?: number; color?: string }) {
   const turn = useRef(new Animated.Value(0)).current;
