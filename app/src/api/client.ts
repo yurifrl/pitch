@@ -11,6 +11,7 @@ import {
   KEY_HEADER,
   SECRET_HEADER,
   isErrorCode,
+  isJobId,
   type ErrorCode,
   type JobView,
   JOB_STATUSES,
@@ -266,7 +267,7 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
       }
       const answer = await json(await call("/songs", { method: "POST", headers, body }));
       const id = typeof answer === "object" && answer !== null ? (answer as { id?: unknown }).id : undefined;
-      if (typeof id !== "string" || id === "") throw new ApiError("bad_answer", 202, "the server gave no job id");
+      if (!isJobId(id)) throw new ApiError("bad_answer", 202, "the server gave no job id of the right shape");
       return id;
     },
 

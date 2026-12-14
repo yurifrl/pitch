@@ -14,6 +14,7 @@
 
 import { isUnsure, type SongChart } from "../shared/chart";
 import type { Download } from "../api/client";
+import { isJobId } from "../shared/contract";
 import type { SongFs } from "./fs";
 
 export const SONG_FILES = {
@@ -134,6 +135,11 @@ function byDateDesc(a: string | null, b: string | null): number {
 }
 
 export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): Library {
+  /** The song folders: named by a job id, and only that shape. Anything else under the root is not read. */
+  async function songFolders(): Promise<string[]> {
+    return (await fs.folders()).filter((name) => isJobId(name));
+  }
+
   async function meta(id: string): Promise<SongMeta> {
     return parseJson<SongMeta>(await fs.read(id, SONG_FILES.meta), "meta");
   }
@@ -145,7 +151,7 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
   return {
     async list() {
       const songs: LibrarySong[] = [];
-      for (const id of await fs.folders()) {
+      for (const id of await songFolders()) {
         const files = await fs.files(id);
         const names = new Set(files.map((file) => file.name));
         const bytes = files.reduce((sum, file) => sum + file.size, 0);
@@ -230,7 +236,7 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
     async usage() {
       let bytes = 0;
       let songs = 0;
-      for (const id of await fs.folders()) {
+      for (const id of await songFolders()) {
         const files = await fs.files(id);
         bytes += files.reduce((sum, file) => sum + file.size, 0);
         if (files.some((file) => file.name === SONG_FILES.chart)) songs += 1;

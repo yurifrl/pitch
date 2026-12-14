@@ -9,16 +9,14 @@
 
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { isJobId } from "./contract";
 import { STORE_FILES, type ByteRange, type FileStore, type ResultName, type StoreFile } from "./jobs";
-
-/** The ids this service hands out: `crypto.randomUUID()`, nothing else. */
-const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function diskStore(root: string): FileStore {
   const base = resolve(root);
 
   function dir(id: string): string {
-    if (!ID.test(id)) throw new Error(`not a job id: ${JSON.stringify(id)}`);
+    if (!isJobId(id)) throw new Error(`not a job id: ${JSON.stringify(id)}`);
     return join(base, id);
   }
 
@@ -57,7 +55,7 @@ export function diskStore(root: string): FileStore {
     // this service's to delete.
     async clear() {
       const entries = await readdir(base, { withFileTypes: true });
-      const folders = entries.filter((entry) => entry.isDirectory() && ID.test(entry.name));
+      const folders = entries.filter((entry) => entry.isDirectory() && isJobId(entry.name));
       await Promise.all(folders.map((entry) => rm(join(base, entry.name), { recursive: true, force: true })));
       return folders.length;
     },

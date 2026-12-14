@@ -14,6 +14,13 @@ export const SECRET_HEADER = "X-Pitch-Secret";
 /** The caller's ElevenLabs key, on the one request that needs it. */
 export const KEY_HEADER = "X-ElevenLabs-Key";
 
+/** The only shape a job id has: `crypto.randomUUID()`, lowercase. */
+const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function isJobId(value: unknown): value is string {
+  return typeof value === "string" && JOB_ID.test(value);
+}
+
 /**
  * The upload cap, in the unit both sides say it in: the server's
  * `MAX_UPLOAD_MB` counts mebibytes, and the phone writes the same number.

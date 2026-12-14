@@ -5,7 +5,7 @@ import { createAddJobs } from "../src/add/jobs";
 import { progressOf, statusLine, stepsOf } from "../src/add/steps";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
-import { BASE, KEY, SECRET, fakeServer, instantSleep, job } from "./fakes";
+import { BASE, JOB, KEY, SECRET, fakeServer, instantSleep, job } from "./fakes";
 
 const request: NewSongRequest = {
   source: { kind: "youtube", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
@@ -35,7 +35,7 @@ describe("adding a song", () => {
     const phases: AddPhase[] = [];
     const end = await addSong(deps, start, new AbortController().signal, (phase) => phases.push(phase));
 
-    expect(end).toEqual({ kind: "done", id: "job-1", title: "Domingo lento" });
+    expect(end).toEqual({ kind: "done", id: JOB, title: "Domingo lento" });
     expect(phases.map((phase) => (phase.kind === "processing" ? phase.job.status : phase.kind))).toEqual([
       "sending",
       "queued",
@@ -47,9 +47,9 @@ describe("adding a song", () => {
       "done",
     ]);
     expect(waits.every((ms) => ms === POLL_MS)).toBe(true);
-    expect([...fs.data.get("job-1")!.keys()]).toContain(SONG_FILES.chart);
-    expect(fs.data.get("job-1")!.has(SONG_FILES.job)).toBe(false);
-    expect(server.deleted).toEqual(["job-1"]);
+    expect([...fs.data.get(JOB)!.keys()]).toContain(SONG_FILES.chart);
+    expect(fs.data.get(JOB)!.has(SONG_FILES.job)).toBe(false);
+    expect(server.deleted).toEqual([JOB]);
   });
 
   test("a failed job leaves nothing on the phone and carries the server's code", async () => {
@@ -58,7 +58,7 @@ describe("adding a song", () => {
     const end = await addSong(deps, start, new AbortController().signal, () => {});
     expect(end).toMatchObject({ kind: "failed", failure: "youtube_blocked" });
     expect(fs.data.size).toBe(0);
-    expect(server.deleted).toEqual(["job-1"]);
+    expect(server.deleted).toEqual([JOB]);
   });
 
   test("a cancel stops the poll, deletes the job on the server and the folder", async () => {
@@ -68,7 +68,7 @@ describe("adding a song", () => {
     const end = await addSong(deps, start, controller.signal, () => {});
     expect(end).toEqual({ kind: "cancelled" });
     expect(fs.data.size).toBe(0);
-    expect(server.deleted).toEqual(["job-1"]);
+    expect(server.deleted).toEqual([JOB]);
   });
 
   test("a refused create leaves nothing anywhere", async () => {
@@ -117,10 +117,10 @@ describe("adding a song", () => {
   test("picks a job up again by its id", async () => {
     const { server, deps, library } = setup();
     server.states = [job("pitch"), job("done")];
-    await library.begin({ id: "job-1", title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z" });
-    const end = await addSong(deps, { kind: "resume", id: "job-1" }, new AbortController().signal, () => {});
+    await library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z" });
+    const end = await addSong(deps, { kind: "resume", id: JOB }, new AbortController().signal, () => {});
     expect(end.kind).toBe("done");
-    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: "job-1" });
+    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB });
   });
 });
 
@@ -133,7 +133,7 @@ describe("the songs being added", () => {
     jobs.subscribe(() => seen.push(jobs.get("new-1")!.phase.kind));
     const key = jobs.start({ request, title: "Domingo lento" });
     while (jobs.get(key)!.phase.kind !== "done") await new Promise((resolve) => setTimeout(resolve, 1));
-    expect(jobs.byId("job-1")!.key).toBe(key);
+    expect(jobs.byId(JOB)!.key).toBe(key);
     expect(seen).toContain("saving");
     expect(stepsOf(jobs.get(key)!.phase, jobs.get(key)!.seen).every((step) => step.state === "done")).toBe(true);
 
