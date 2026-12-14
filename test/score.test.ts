@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SingingScorer, centsFromTarget, colourFor, type ScorerOptions } from "../audio/score";
+import { SingingScorer, centsFromTarget, colourFor, graceFor, type ScorerOptions } from "../audio/score";
 import { PitchDetector } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
 import { frames, tone, VOICE_HARMONICS } from "./synth";
@@ -116,6 +116,25 @@ describe("SingingScorer", () => {
     // Readings 10 ms apart: each syllable is right to within one reading.
     for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(Math.abs(scorer.syllableState(p, s).red - 0.1)).toBeLessThan(0.011);
     expect(Math.abs(scorer.final().score - (100 * 0.28) / 0.38)).toBeLessThan(1.5);
+  });
+
+  test("short notes: the grace is a third of the note, and the 50 ms minimum counts the grace", () => {
+    expect(graceFor(0.5)).toBe(0.12);
+    expect(graceFor(0.15)).toBeCloseTo(0.05, 9);
+    // Four 150 ms syllables, sung on pitch.
+    const quick: ChartPhrase[] = [
+      { start: 0, end: 0.6, line: 0, syllables: [60, 62, 64, 65].map((m, i) => syllable("ta", i * 0.15, (i + 1) * 0.15, [m])) },
+    ];
+    const scorer = perform(onPitch(0, quick), {}, quick, 0.7);
+    expect(scorer.final().score).toBeCloseTo(100, 6);
+    for (let s = 0; s < 4; s++) expect(scorer.syllableState(0, s)).toMatchObject({ scored: true, colour: "green" });
+    // Sung for the first 70 ms only: 50 of them are grace, yet it was sung.
+    const brief = perform((t) => (t % 0.15 < 0.07 ? onPitch(0, quick)(t) : null), {}, quick, 0.7);
+    for (let s = 0; s < 4; s++) {
+      const state = brief.syllableState(0, s);
+      expect(state.voiced).toBeGreaterThanOrEqual(0.05);
+      expect(state.colour).toBe("green");
+    }
   });
 
   test("a spoken syllable is never scored", () => {

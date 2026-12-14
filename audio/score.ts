@@ -6,15 +6,16 @@
  * - the singer's pitch is moved by whole octaves to the octave nearest the
  *   target note before comparing, so any octave counts;
  * - green is under 33 cents from the note, amber 33 to under 100, red 100 or more;
- * - the first 120 ms of each note are not judged;
- * - a syllable's colour is the colour it spent most of its voiced time in, and
- *   a syllable with under 50 ms of voiced time is red;
+ * - the first 120 ms of each note are not judged, or its first third when
+ *   that is shorter, so a short note still has time to judge;
+ * - a syllable's colour is the colour it spent most of its judged voiced time
+ *   in, and a syllable with under 50 ms of voiced time over its whole length,
+ *   grace included, is red;
  * - score = 100 x the mean over scored syllables of (green share + 0.5 x amber
  *   share), shares of the syllable's voiced time; a red-for-silence syllable
  *   adds 0;
  * - a phrase is missed when less than half of it, by judged time, was green;
- * - `spoken` syllables, syllables with no note, and syllables whose notes are
- *   all inside the 120 ms grace are never scored;
+ * - `spoken` syllables and syllables with no note are never scored;
  * - the headphone delay is taken off each reading's time before judging.
  *
  * Time: a reading holds until the next one arrives (for at most
@@ -30,10 +31,17 @@ export type Colour = "green" | "amber" | "red";
 export const GREEN_CENTS = 33;
 /** This many cents or more is red; between the two is amber. */
 export const RED_CENTS = 100;
-/** The first part of each note that is not judged. */
+/** The first part of each note that is not judged, at most. */
 export const GRACE_SECONDS = 0.12;
-/** A syllable with less voiced time than this is red. */
+/** The grace never takes more than this share of a note. */
+export const GRACE_SHARE = 1 / 3;
+/** A syllable with less voiced time than this, grace included, is red. */
 export const MIN_VOICED_SECONDS = 0.05;
+
+/** The unjudged start of a note lasting `seconds`: 120 ms, or a third of a shorter note. */
+export function graceFor(seconds: number): number {
+  return Math.min(GRACE_SECONDS, GRACE_SHARE * Math.max(0, seconds));
+}
 
 /** What the scorer needs from a reading: the singer's (fractional) MIDI note. */
 export interface SungPitch {
@@ -71,12 +79,12 @@ export interface Judgement {
   /** Signed cents from the target. */
   cents: number;
   colour: Colour;
-  /** False inside the note's first 120 ms, which do not count. */
+  /** False inside the note's grace (see `graceFor`), which does not count. */
   judged: boolean;
 }
 
 export interface SyllableState {
-  /** False for syllables that are never scored (spoken, no note, all grace). */
+  /** False for syllables that are never scored (spoken, or no note with any length). */
   scored: boolean;
   /** True once the song has passed the syllable's last note. */
   done: boolean;
@@ -85,10 +93,11 @@ export interface SyllableState {
    * syllable is not done. Red once done with under 50 ms of voiced time.
    */
   colour: Colour | null;
-  /** Voiced judged seconds in each colour, and their total. */
+  /** Voiced judged seconds in each colour. */
   green: number;
   amber: number;
   red: number;
+  /** Voiced seconds over the syllable's notes, grace included. */
   voiced: number;
   /** Green share + 0.5 x amber share, 0..1; null when not scored. */
   score: number | null;
@@ -121,11 +130,10 @@ interface Tally {
   weight: number;
   /** End of the syllable's last note. */
   end: number;
-  green: number;
-  amber: number;
-  red: number;
+  notes: TargetNote[];
 }
 
+/** One target note and what has been heard over it. */
 interface TargetNote {
   midi: number;
   start: number;
@@ -133,7 +141,12 @@ interface TargetNote {
   end: number;
   phrase: number;
   syllable: number;
-  tally: Tally;
+  /** Voiced seconds over the whole note, grace included. */
+  heard: number;
+  /** Voiced judged seconds in each colour. */
+  green: number;
+  amber: number;
+  red: number;
 }
 
 export class SingingScorer {
@@ -155,13 +168,15 @@ export class SingingScorer {
     this.notes = [];
     this.tallies = chart.phrases.map((phrase, p) =>
       phrase.syllables.map((syllable, s) => {
-        const tally: Tally = { scored: false, weight: 0, end: syllable.end, green: 0, amber: 0, red: 0 };
+        const tally: Tally = { scored: false, weight: 0, end: syllable.end, notes: [] };
         if (syllable.kind === "spoken") return tally;
         for (const note of syllable.notes) {
-          const judgeFrom = note.start + GRACE_SECONDS;
+          const judgeFrom = note.start + graceFor(note.end - note.start);
           tally.weight += Math.max(0, note.end - judgeFrom);
           tally.end = Math.max(tally.end, note.end);
-          this.notes.push({ midi: note.midi, start: note.start, judgeFrom, end: note.end, phrase: p, syllable: s, tally });
+          const target: TargetNote = { midi: note.midi, start: note.start, judgeFrom, end: note.end, phrase: p, syllable: s, heard: 0, green: 0, amber: 0, red: 0 };
+          tally.notes.push(target);
+          this.notes.push(target);
         }
         tally.scored = tally.weight > 0;
         return tally;
@@ -195,14 +210,24 @@ export class SingingScorer {
   syllableState(phrase: number, syllable: number): SyllableState {
     const tally = this.tallies[phrase]?.[syllable];
     if (!tally) throw new RangeError(`no syllable ${phrase}:${syllable}`);
-    const voiced = tally.green + tally.amber + tally.red;
+    let green = 0;
+    let amber = 0;
+    let red = 0;
+    let voiced = 0;
+    for (const note of tally.notes) {
+      green += note.green;
+      amber += note.amber;
+      red += note.red;
+      voiced += note.heard;
+    }
+    const judged = green + amber + red;
     const done = this.finished || this.now >= tally.end;
     let colour: Colour | null = null;
     if (done && voiced < MIN_VOICED_SECONDS) colour = "red";
-    else if (voiced > 0) colour = tally.green >= tally.amber && tally.green >= tally.red ? "green" : tally.amber >= tally.red ? "amber" : "red";
+    else if (judged > 0) colour = green >= amber && green >= red ? "green" : amber >= red ? "amber" : "red";
     let score: number | null = null;
-    if (tally.scored) score = voiced < MIN_VOICED_SECONDS ? 0 : (tally.green + 0.5 * tally.amber) / voiced;
-    return { scored: tally.scored, done, colour, green: tally.green, amber: tally.amber, red: tally.red, voiced, score };
+    if (tally.scored) score = voiced < MIN_VOICED_SECONDS || judged === 0 ? 0 : (green + 0.5 * amber) / judged;
+    return { scored: tally.scored, done, colour, green, amber, red, voiced, score };
   }
 
   phraseResult(index: number): PhraseResult {
@@ -250,15 +275,17 @@ export class SingingScorer {
     return { score: count > 0 ? (100 * total) / count : 0, phrases, missed: phrases.filter((r) => r.missed) };
   }
 
-  /** Add [from, to) sung at `midi` to every note's judged time it overlaps. */
+  /** Add [from, to) sung at `midi` to every note it overlaps: all of it as heard, the judged part by colour. */
   private credit(from: number, to: number, midi: number): void {
     const notes = this.notes;
     while (this.cursor < notes.length && notes[this.cursor]!.end <= from) this.cursor++;
     for (let i = this.cursor; i < notes.length && notes[i]!.start < to; i++) {
       const note = notes[i]!;
-      const overlap = Math.min(to, note.end) - Math.max(from, note.judgeFrom);
-      if (overlap <= 0) continue;
-      note.tally[colourFor(centsFromTarget(midi, note.midi))] += overlap;
+      const heard = Math.min(to, note.end) - Math.max(from, note.start);
+      if (heard <= 0) continue;
+      note.heard += heard;
+      const judged = Math.min(to, note.end) - Math.max(from, note.judgeFrom);
+      if (judged > 0) note[colourFor(centsFromTarget(midi, note.midi))] += judged;
     }
   }
 
