@@ -19,6 +19,22 @@ export const JOB_STATUSES = ["queued", "fetching", "timing", "pitch", "building"
 
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
+/** The steps a job walks, in order: also the scale its `progress` is measured on. */
+const PROGRESS_STEPS = ["queued", "fetching", "timing", "pitch", "building", "done"] as const satisfies readonly JobStatus[];
+
+export type ProgressStep = (typeof PROGRESS_STEPS)[number];
+
+/** What `progress` says for a job that has reached `step`: queued 0, each step 1/5 more, done 1. */
+export function jobProgress(step: ProgressStep): number {
+  return PROGRESS_STEPS.indexOf(step) / (PROGRESS_STEPS.length - 1);
+}
+
+/** The furthest step a `progress` stands for, the inverse of `jobProgress`: where a failed job stopped. */
+export function stepAtProgress(progress: number): ProgressStep {
+  const at = Math.round(Math.max(0, Math.min(1, progress)) * (PROGRESS_STEPS.length - 1));
+  return PROGRESS_STEPS[at] ?? "queued";
+}
+
 /**
  * The codes the phone shows. The set is closed: a job's failure carries one of
  * the first eight, and the server answers the requests it refuses with

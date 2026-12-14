@@ -4,7 +4,7 @@
  * seen in, nothing else.
  */
 
-import type { JobStatus, JobView } from "../shared/contract";
+import { stepAtProgress, type JobStatus, type JobView } from "../shared/contract";
 import type { AddPhase } from "./add-song";
 
 export type StepState = "done" | "active" | "waiting" | "failed";
@@ -33,8 +33,10 @@ function stepIndex(job: JobView): number {
   if (job.status === "queued") return -1;
   if (job.status === "done") return STEPS.length;
   if (job.status === "failed") {
-    // `progress` keeps the furthest step reached: queued is 0, building 4/5.
-    return Math.max(0, Math.min(STEPS.length - 1, Math.round(job.progress * 5) - 1));
+    // `progress` keeps the furthest step reached; a failure before the first step stops on it.
+    const reached = stepAtProgress(job.progress);
+    if (reached === "done") return STEPS.length - 1;
+    return Math.max(0, STEPS.findIndex((step) => step.status === reached));
   }
   return STEPS.findIndex((step) => step.status === job.status);
 }

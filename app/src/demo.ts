@@ -12,7 +12,7 @@
 
 import type { FetchLike } from "./api/client";
 import type { SongChart } from "./shared/chart";
-import { SECRET_HEADER, type JobStatus, type JobView } from "./shared/contract";
+import { SECRET_HEADER, jobProgress, type JobView, type ProgressStep } from "./shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
 import { SETTING_KEYS, type SecretStore } from "./settings/settings";
@@ -23,7 +23,7 @@ export function isDemo(): boolean {
 
 const DEMO_SECRET = "demo-server-password";
 const STEP_MS = 4000;
-const STEPS: JobStatus[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
+const STEPS: ProgressStep[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
 
 function chartOf(title: string, duration: number): SongChart {
   return {
@@ -90,7 +90,7 @@ export function demoFetch(): FetchLike {
       const failed: JobView = {
         id,
         status: "failed",
-        progress: 0.2,
+        progress: jobProgress("fetching"),
         title: job.title,
         duration: null,
         error: { code: "youtube_blocked", message: "YouTube refused the download from this address" },
@@ -101,7 +101,7 @@ export function demoFetch(): FetchLike {
     const view: JobView = {
       id,
       status,
-      progress: at / (STEPS.length - 1),
+      progress: jobProgress(status),
       title: job.title,
       duration: 200,
       ...(status === "done" ? { files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` } } : {}),

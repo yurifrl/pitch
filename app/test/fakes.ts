@@ -2,7 +2,7 @@
 
 import type { FetchLike } from "../src/api/client";
 import type { SongChart } from "../src/shared/chart";
-import type { JobView } from "../src/shared/contract";
+import { jobProgress, type JobView } from "../src/shared/contract";
 
 export const SECRET = "server-pass-0001";
 export const KEY = "sk_live_elevenlabs_0123456789abcdef";
@@ -66,12 +66,10 @@ const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 export function job(status: JobView["status"], extra: Partial<JobView> = {}): JobView {
-  const steps = ["queued", "fetching", "timing", "pitch", "building", "done"];
-  const at = Math.max(0, steps.indexOf(status));
   return {
     id: "job-1",
     status,
-    progress: at / 5,
+    progress: status === "failed" ? 0 : jobProgress(status),
     title: "Domingo lento",
     duration: 228,
     ...(status === "done" ? { files: { video: "/songs/job-1/video", chart: "/songs/job-1/chart" } } : {}),
