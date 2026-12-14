@@ -8,11 +8,14 @@
  *                it, my octave shift, and a summary of the chart so the list
  *                never parses one
  *   chart.json   written last, so a folder with a chart is a complete song
+ *   chart.draft.json
+ *                the editor's changes not yet confirmed with "Pronto"; opening
+ *                the editor again resumes from it
  *
  * Pure apart from the `SongFs` port it is given.
  */
 
-import { isUnsure, type SongChart } from "../shared/chart";
+import { assertValidChart, chartProblems, needsLook, type SongChart } from "../shared/chart";
 import type { Download } from "../api/client";
 import type { SongFs } from "./fs";
 
@@ -23,6 +26,8 @@ export const SONG_FILES = {
   chart: "chart.json",
   /** The chart as it arrives, before it is checked and written as `chart.json`. */
   chartPart: "chart.part",
+  /** The editor's work in progress, beside the chart it will replace. */
+  draft: "chart.draft.json",
 } as const;
 
 /** A song still being made on the server. */
@@ -79,6 +84,15 @@ export interface Library {
   /** Deletes a song, or a pending one's leftovers. */
   remove(id: string): Promise<void>;
   chart(id: string): Promise<SongChart>;
+  /** The editor's unfinished changes, or null when there are none or they cannot be read. */
+  draft(id: string): Promise<SongChart | null>;
+  /** Keeps the editor's changes so far, without touching `chart.json`. */
+  saveDraft(id: string, chart: SongChart): Promise<void>;
+  /**
+   * The edited chart becomes the song's: checked, the summary in `meta.json`
+   * updated, `chart.json` replaced whole and last of the two, then the draft gone.
+   */
+  saveChart(id: string, chart: SongChart): Promise<SongMeta>;
   meta(id: string): Promise<SongMeta>;
   /** Where the player opens the song's video. */
   videoUri(id: string): string;
@@ -93,7 +107,7 @@ export function summarize(chart: SongChart): Pick<SongMeta, "title" | "duration"
   let unsure = 0;
   for (const phrase of chart.phrases) {
     for (const syllable of phrase.syllables) {
-      if (syllable.kind === "sung" && !syllable.edited && isUnsure(syllable)) unsure += 1;
+      if (needsLook(syllable)) unsure += 1;
     }
   }
   return { title: chart.source.title, duration: chart.source.duration, language: chart.language, unsure };
@@ -206,6 +220,34 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
       const text = await fs.read(id, SONG_FILES.chart);
       if (text === null) throw new LibraryError("no chart for that song");
       return parseChart(text);
+    },
+
+    async draft(id) {
+      const text = await fs.read(id, SONG_FILES.draft);
+      if (text === null) return null;
+      try {
+        const chart = parseChart(text);
+        // A draft is only ever written whole, but one that fails the checks is
+        // not worth resuming: the chart it came from is still there.
+        return chartProblems(chart).length === 0 ? chart : null;
+      } catch {
+        return null;
+      }
+    },
+
+    async saveDraft(id, chart) {
+      await fs.replace(id, SONG_FILES.draft, JSON.stringify(chart));
+    },
+
+    async saveChart(id, chart) {
+      assertValidChart(chart);
+      const current = await meta(id);
+      const summary = summarize(chart);
+      const saved: SongMeta = { ...current, unsure: summary.unsure, duration: summary.duration };
+      await writeMeta(id, saved);
+      await fs.replace(id, SONG_FILES.chart, JSON.stringify(chart));
+      await fs.remove(id, SONG_FILES.draft);
+      return saved;
     },
 
     meta,
