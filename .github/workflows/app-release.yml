@@ -1,0 +1,70 @@
+# iOS app release to TestFlight: EAS builds the app and submits it, the way
+# food-tracker and budget do it.
+#
+# Triggers:
+#   push of a tag `app-v*` (e.g. `git tag app-v0.1.0 && git push origin app-v0.1.0`)
+#   workflow_dispatch: build and submit main as it is.
+# The build number is EAS's own counter (`autoIncrement`, remote), so a rerun
+# never collides with an earlier upload.
+#
+# Needs, once:
+#   repo secret EXPO_TOKEN — a personal access token from
+#     https://expo.dev/settings/access-tokens
+#     (`gh secret set EXPO_TOKEN --repo yurifrl/pitch`);
+#   `ascAppId` in app/eas.json — the app's id in App Store Connect; the app has
+#     to exist there, and the first interactive `eas submit` creates it.
+# Apple signing and the App Store Connect key live in EAS credentials.
+name: App release
+
+on:
+  push:
+    tags:
+      - 'app-v*'
+  workflow_dispatch:
+
+concurrency:
+  group: app-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: EAS build and submit (iOS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify EXPO_TOKEN secret exists
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Secret EXPO_TOKEN is not set. Create a token at https://expo.dev/settings/access-tokens, then: gh secret set EXPO_TOKEN --repo $GITHUB_REPOSITORY"
+            exit 1
+          fi
+
+      - uses: oven-sh/setup-bun@v2
+
+      # Every eas command evaluates app.config.ts on the runner.
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Test
+        run: bun test
+
+      - uses: expo/expo-github-action@v9
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Build production iOS in EAS (waits for completion)
+        run: eas build --platform ios --profile production --non-interactive
+
+      - name: Submit the build to TestFlight
+        run: eas submit --platform ios --latest --profile production --non-interactive
