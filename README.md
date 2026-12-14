@@ -298,13 +298,14 @@ The contract is six endpoints and two headers:
 | `GET /health` | `{ status: "ok" }`, and it is the one route that carries no secret, because the probe has none. |
 
 Every other request needs `X-Pitch-Secret: $API_SECRET` — there is no open mode: unset and the
-process refuses to start, missing or wrong and it is `401`. `POST /songs` also carries
-`X-ElevenLabs-Key`, the caller's own key: it is spent on that one song's alignment, never stored,
+process refuses to start, missing or wrong and it is `401`. The ElevenLabs key is the server's own,
+`ELEVENLABS_API_KEY` from its environment (required: unset and the process refuses to start). No
+request carries it and no answer returns it; it is sent to ElevenLabs and nowhere else, never stored,
 never in a job's state and never in a log line (the app logs the method, the path and the status;
 the pipeline logs the step).
 
 The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture and
-probes the length, ElevenLabs aligns the lyrics with the caller's key, `timing/lyrics.ts` folds the
+probes the length, ElevenLabs aligns the lyrics with the server's key, `timing/lyrics.ts` folds the
 answer into syllables, the pitch service measures the line, and `chart/build.ts` turns the two into
 the chart. Anything that stops it becomes one of a closed set of codes the phone can act on:
 `youtube_blocked`, `youtube_unavailable`, `too_long`, `unsupported_media`, `elevenlabs_key_refused`
@@ -440,8 +441,10 @@ a fetcher, a timer and a pitch client that answer from `fixtures/pitch`, and the
 whole run (the chart's notes are the fixture's two, a perfect fifth apart), the error path a `401`
 from the aligner takes, the queue refusing the fifth song with `429`, a stale song leaving the disk
 on `prune`, and — through the real HTTP app — the gate, the `202`, the `206` range, a rejected link,
-an over-long song, a delete mid-download, and that the caller's key reaches the timer exactly once
-and no log line or file at all. `test/song-media.test.ts` covers the pure builders: the link guard
+an over-long song, a delete mid-download, and — with the real ElevenLabs client posting to a stub —
+that the server's key goes to ElevenLabs exactly once and into no answer, log line or file at all.
+`test/song-server-config.test.ts` starts `server/api/main.ts` without `ELEVENLABS_API_KEY` and
+checks that it refuses to start. `test/song-media.test.ts` covers the pure builders: the link guard
 against poisoned hosts, encoded ids and junk after the id, and the yt-dlp and ffmpeg argument lists,
 which are arrays and never a shell line.
 

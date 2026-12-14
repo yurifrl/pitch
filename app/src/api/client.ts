@@ -9,7 +9,6 @@
 
 import {
   JOB_ID_HEADER,
-  KEY_HEADER,
   SECRET_HEADER,
   isErrorCode,
   isJobId,
@@ -90,8 +89,8 @@ export interface PitchApi {
    * the secret was accepted; `unauthorized` that it was not.
    */
   checkSecret(): Promise<void>;
-  /** `POST /songs`; resolves to the job id. The key travels here and nowhere else. */
-  createSong(request: NewSongRequest, elevenLabsKey: string, options?: CreateOptions): Promise<string>;
+  /** `POST /songs`; resolves to the job id. */
+  createSong(request: NewSongRequest, options?: CreateOptions): Promise<string>;
   job(id: string): Promise<JobView>;
   /** Cancels a running job or deletes a finished one; an unknown id is not an error. */
   cancel(id: string): Promise<void>;
@@ -157,8 +156,8 @@ export const PROBE_ID = "00000000-0000-0000-0000-000000000000";
 
 /**
  * The redirect guard, in two layers, as syscd-app's provider calls have it. A
- * followed redirect replays the request's headers, the server password and the
- * ElevenLabs key included, to wherever it points.
+ * followed redirect replays the request's headers, the server password
+ * included, to wherever it points.
  *
  * First layer: `redirect: "error"` on every request, so runtimes that honour it
  * (browsers, Bun) refuse the redirect before it is followed. React Native
@@ -270,8 +269,8 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
       throw new ApiError("bad_answer", 200, "the server knows a job it cannot have");
     },
 
-    async createSong(request, elevenLabsKey, options = {}) {
-      const headers: Record<string, string> = { ...auth, [KEY_HEADER]: elevenLabsKey };
+    async createSong(request, options = {}) {
+      const headers: Record<string, string> = { ...auth };
       if (options.id !== undefined) headers[JOB_ID_HEADER] = options.id;
       const fields: Record<string, string> = {
         lyrics: request.lyrics,

@@ -11,9 +11,6 @@
 /** The shared secret that gates every request but `/health`. */
 export const SECRET_HEADER = "X-Pitch-Secret";
 
-/** The caller's ElevenLabs key, on the one request that needs it. */
-export const KEY_HEADER = "X-ElevenLabs-Key";
-
 /**
  * The job id the phone proposes on `POST /songs`, so it knows the id before
  * the answer arrives: a song killed mid-upload can still be found and

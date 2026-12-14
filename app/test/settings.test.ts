@@ -5,26 +5,24 @@ import { formatBytes, formatDuration, lastSungLabel, lyricLines, songCount } fro
 import { checkServer, checkTitle } from "../src/settings/check";
 import { DEFAULT_SERVER_URL, MemorySecretStore, SETTING_KEYS, createSettings, mask } from "../src/settings/settings";
 import { DEFAULT_MAX_UPLOAD_BYTES, ERROR_CODES, uploadMegabytes } from "../src/shared/contract";
-import { BASE, KEY, SECRET, fakeServer } from "./fakes";
+import { BASE, SECRET, fakeServer } from "./fakes";
 
 describe("settings", () => {
   test("default to the owner's server, with no secrets", async () => {
     expect(await createSettings(new MemorySecretStore()).load()).toEqual({
       serverUrl: DEFAULT_SERVER_URL,
       secret: null,
-      elevenLabsKey: null,
     });
     expect(DEFAULT_SERVER_URL).toBe("https://pitch-api.syscd.space");
   });
 
-  test("keep both secrets in the secure store, trimmed, and clear them when emptied", async () => {
+  test("keep the password in the secure store, trimmed, and clear it when emptied", async () => {
     const store = new MemorySecretStore();
     const settings = createSettings(store);
     await settings.save("secret", `  ${SECRET} `);
-    await settings.save("elevenLabsKey", KEY);
     await settings.save("serverUrl", "http://10.0.0.2:3000/");
     expect(await store.getSecret(SETTING_KEYS.secret)).toBe(SECRET);
-    expect(await settings.load()).toEqual({ serverUrl: "http://10.0.0.2:3000", secret: SECRET, elevenLabsKey: KEY });
+    expect(await settings.load()).toEqual({ serverUrl: "http://10.0.0.2:3000", secret: SECRET });
 
     await settings.save("secret", "");
     await settings.save("serverUrl", "");
@@ -35,8 +33,9 @@ describe("settings", () => {
   });
 
   test("show a secret as dots, and only a long one's last four", () => {
-    expect(mask(KEY)).toBe("••••••••cdef");
-    expect(mask(KEY)).not.toContain(KEY.slice(0, -4));
+    const long = "pass-0123456789abcdef-cdef";
+    expect(mask(long)).toBe("••••••••cdef");
+    expect(mask(long)).not.toContain(long.slice(0, -4));
     // Under 24 characters nothing of it shows: 4 of 16 would be a quarter of the password.
     expect(mask(SECRET)).toBe("••••••••");
     expect(mask("x".repeat(23))).toBe("••••••••");
@@ -53,12 +52,11 @@ describe("the server check", () => {
     expect(checkTitle({ kind: "ok" }).good).toBe(true);
   });
 
-  test("tells a down server from a wrong password, and never sends the key", async () => {
+  test("tells a down server from a wrong password", async () => {
     const server = fakeServer();
     const wrong = createPitchApi({ baseUrl: BASE, secret: "nope" }, server.fetch);
     expect(await checkServer(wrong, true)).toEqual({ kind: "failed", step: "secret", failure: "unauthorized" });
     expect(await checkServer(wrong, false)).toEqual({ kind: "no_secret" });
-    for (const call of server.seen) expect(call.headers["X-ElevenLabs-Key"]).toBeUndefined();
 
     server.offline = true;
     const result = await checkServer(wrong, true);

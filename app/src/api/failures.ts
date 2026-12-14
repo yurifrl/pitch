@@ -17,7 +17,7 @@ const SENTENCES: Record<AppFailure, string> = {
     "Esse vídeo não está disponível: confira o link. Vídeos privados, removidos, ao vivo, de outra região ou com restrição de idade não funcionam.",
   too_long: "A música passa do tamanho que o servidor aceita. Tente uma versão mais curta.",
   unsupported_media: "O servidor não conseguiu ler esse arquivo. Escolha um arquivo de áudio ou vídeo com som.",
-  elevenlabs_key_refused: "A ElevenLabs recusou a sua chave. Confira a chave em Ajustes.",
+  elevenlabs_key_refused: "A ElevenLabs recusou a chave do servidor. Quem cuida do servidor precisa trocar a chave.",
   elevenlabs_failed: "A ElevenLabs não conseguiu alinhar a letra agora. Tente de novo em alguns minutos.",
   pitch_failed: "O servidor não conseguiu encontrar as notas desta música. Tente de novo mais tarde.",
   internal: "O servidor teve um problema e não terminou a música. Tente de novo.",
@@ -28,7 +28,7 @@ const SENTENCES: Record<AppFailure, string> = {
   network: "Não deu para falar com o servidor. Confira a internet e o endereço em Ajustes.",
   bad_answer: "O servidor respondeu algo que o app não entende. Confira o endereço em Ajustes.",
   storage: "Não deu para guardar a música no aparelho. Confira se há espaço livre.",
-  missing_settings: "Falta a senha do servidor ou a chave da ElevenLabs. Preencha em Ajustes.",
+  missing_settings: "Falta a senha do servidor. Preencha em Ajustes.",
   app_outdated: "A música ficou pronta num formato que esta versão do app não lê. Atualize o app: ela continua guardada no servidor.",
 };
 
@@ -40,7 +40,6 @@ export function failureSentence(failure: AppFailure): string {
 export function isSettingsFailure(failure: AppFailure): boolean {
   return (
     failure === "unauthorized" ||
-    failure === "elevenlabs_key_refused" ||
     failure === "missing_settings" ||
     failure === "network" ||
     failure === "bad_answer"

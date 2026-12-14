@@ -1,8 +1,8 @@
 /**
- * The three things Ajustes keeps: where the server is, its password, and the
- * person's ElevenLabs key.
+ * The two things Ajustes keeps: where the server is, and its password. The
+ * ElevenLabs key is the server's own, not the app's.
  *
- * The two secrets live in the phone's secure storage (`secure-store.ts`) and
+ * The password lives in the phone's secure storage (`secure-store.ts`) and
  * nowhere else; the address is not a secret but is kept the same way, so the
  * app has one small store instead of two. Nothing here logs a value, and the
  * screen only ever shows `mask(secret)`.
@@ -46,13 +46,11 @@ export class MemorySecretStore implements SecretStore {
 export const SETTING_KEYS = {
   serverUrl: "pitch.serverUrl",
   secret: "pitch.serverSecret",
-  elevenLabsKey: "pitch.elevenLabsKey",
 } as const;
 
 export interface Settings {
   readonly serverUrl: string;
   readonly secret: string | null;
-  readonly elevenLabsKey: string | null;
 }
 
 export type SettingName = keyof typeof SETTING_KEYS;
@@ -77,15 +75,13 @@ export class SettingsError extends Error {
 export function createSettings(store: SecretStore, defaultServerUrl: string = DEFAULT_SERVER_URL): SettingsStore {
   return {
     async load() {
-      const [serverUrl, secret, elevenLabsKey] = await Promise.all([
+      const [serverUrl, secret] = await Promise.all([
         store.getSecret(SETTING_KEYS.serverUrl),
         store.getSecret(SETTING_KEYS.secret),
-        store.getSecret(SETTING_KEYS.elevenLabsKey),
       ]);
       return {
         serverUrl: serverUrl ?? defaultServerUrl,
         secret: secret === "" ? null : secret,
-        elevenLabsKey: elevenLabsKey === "" ? null : elevenLabsKey,
       };
     },
 

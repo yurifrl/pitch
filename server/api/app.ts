@@ -3,19 +3,17 @@
  *
  * Three shapes of request: a song goes in as JSON (a link) or as a multipart
  * upload, a job's state and files come out, and a delete stops one. The phone
- * never sends its ElevenLabs key in a URL: it arrives in `X-ElevenLabs-Key` on
- * the create call and nowhere else, the shared secret that gates the service
- * arrives in `X-Pitch-Secret` (the header the pitch service already uses), and
- * the request log holds the method, the path and the status — never a header.
+ * sends no ElevenLabs key: the server spends its own, from its environment. The
+ * shared secret that gates the service arrives in `X-Pitch-Secret` (the header
+ * the pitch service already uses), and the request log holds the method, the
+ * path and the status — never a header.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { JOB_ID_HEADER, KEY_HEADER, SECRET_HEADER, isJobId, uploadMegabytes } from "./contract";
+import { JOB_ID_HEADER, SECRET_HEADER, isJobId, uploadMegabytes } from "./contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
-
-export { KEY_HEADER };
 
 /**
  * Room over the upload cap for the form's own overhead: the server refuses a
@@ -23,8 +21,8 @@ export { KEY_HEADER };
  */
 export const UPLOAD_SLACK_BYTES = 1_048_576;
 
-/** The longest ElevenLabs key that could be real. */
-const KEY_LIMIT = 512;
+/** The longest secret that could be real. */
+const SECRET_LIMIT = 512;
 /** Lyrics longer than this are not a song's lyrics. */
 const LYRICS_LIMIT = 20_000;
 
@@ -136,7 +134,7 @@ export function createApp(deps: AppDeps): Hono {
 
   app.use("*", async (c, next) => {
     const given = c.req.header(SECRET_HEADER);
-    if (given === undefined || given.length > KEY_LIMIT || !sameSecret(given, deps.secret)) {
+    if (given === undefined || given.length > SECRET_LIMIT || !sameSecret(given, deps.secret)) {
       return c.json({ error: { code: "unauthorized", message: "the request did not carry the service secret" } }, 401);
     }
     await next();
@@ -200,14 +198,6 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   app.post("/songs", async (c) => {
-    const key = c.req.header(KEY_HEADER)?.trim();
-    if (key === undefined || key === "") {
-      return c.json({ error: { code: "elevenlabs_key_refused", message: `send the caller's key in ${KEY_HEADER}` } }, 400);
-    }
-    if (key.length > KEY_LIMIT) {
-      return c.json({ error: { code: "elevenlabs_key_refused", message: "that key is too long to be one" } }, 400);
-    }
-
     // The id is fixed here so an upload is written into the folder the job will
     // work in: the fetcher only ever finds its own files. The phone may propose
     // it, so it can cancel a job whose answer it never saw; only a fresh UUID.
@@ -219,7 +209,7 @@ export function createApp(deps: AppDeps): Hono {
     const multipart = (c.req.header("content-type") ?? "").toLowerCase().startsWith("multipart/form-data");
     const song = multipart ? await receiveUpload(c, id) : songFrom(await jsonBody(c));
     try {
-      deps.jobs.create(id, song, key);
+      deps.jobs.create(id, song);
     } catch (error) {
       await deps.store.remove(id).catch(() => {});
       throw error;

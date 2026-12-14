@@ -5,7 +5,6 @@ import type { SongChart } from "../src/shared/chart";
 import { jobProgress, type JobView } from "../src/shared/contract";
 
 export const SECRET = "server-pass-0001";
-export const KEY = "sk_live_elevenlabs_0123456789abcdef";
 export const BASE = "https://pitch.example";
 /** The job the fake server hands out: a UUID, the only shape the app accepts. */
 export const JOB = "4b1c6a52-0d7e-4c8a-9a51-2f7e3c1d9b20";

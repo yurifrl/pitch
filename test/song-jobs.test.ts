@@ -1,14 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { QueueFullError } from "../server/api/jobs";
+import { elevenLabsTimer } from "../timing/elevenlabs";
 import { TimingError } from "../timing/errors";
 import type { LyricTimer, TimerInput, TimingResult } from "../timing/types";
 import type { PitchAnswer } from "../pitch/client";
-import { KEY, LIMITS, SONG_URL, chartOf, harness, laTiming, timerThat } from "./song-fakes";
+import { KEY, LIMITS, SONG_URL, chartOf, harness, laAlignment, laTiming, timerThat } from "./song-fakes";
 
 describe("a full run against fakes", () => {
   test("builds the fixture's chart, note for note", async () => {
     const { jobs, store } = await harness();
-    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla", title: "La" }, KEY);
+    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla", title: "La" });
     await jobs.idle();
 
     const view = jobs.get("j1");
@@ -28,24 +32,42 @@ describe("a full run against fakes", () => {
     ]);
   });
 
-  test("the caller's key reaches the timer and nowhere else", async () => {
-    const { jobs, keys, logs, store } = await harness();
-    jobs.create("j2", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
-    await jobs.idle();
+  test("the server's key goes to ElevenLabs and nowhere else", async () => {
+    // The real ElevenLabs client, holding the key the way main.ts builds it,
+    // posting to a stub that answers like the service: a full run end to end.
+    const dir = await mkdtemp(join(tmpdir(), "pitch-key-"));
+    try {
+      const audioPath = join(dir, "audio.m4a");
+      await Bun.write(audioPath, new Uint8Array([1, 2, 3]));
+      const sent: Headers[] = [];
+      const { jobs, logs, store } = await harness({
+        timer: elevenLabsTimer({ apiKey: KEY, url: "https://elevenlabs.test/v1/forced-alignment" }),
+        fetchSong: async () => ({ audioPath, title: "Fixture song", duration: 2 }),
+        http: async (_url, init) => {
+          sent.push(new Headers(init?.headers));
+          return Response.json(laAlignment());
+        },
+      });
+      jobs.create("j2", { youtubeUrl: SONG_URL, lyrics: "la\nla", language: "pt" });
+      await jobs.idle();
 
-    expect(keys).toEqual([KEY]);
-    const written = [...store.files.values()].map((bytes) => new TextDecoder().decode(bytes));
-    expect([...logs, ...written].join("\n")).not.toContain(KEY);
+      expect(jobs.get("j2")).toMatchObject({ status: "done" });
+      expect(sent.map((headers) => headers.get("xi-api-key"))).toEqual([KEY]);
+      const written = [...store.files.values()].map((bytes) => new TextDecoder().decode(bytes));
+      expect([...logs, ...written, JSON.stringify(jobs.get("j2"))].join("\n")).not.toContain(KEY);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("a key the service refuses fails with the code the phone shows", async () => {
     const { jobs, logs, store } = await harness({
-      timerFor: () =>
+      timer:
         timerThat(() =>
           Promise.reject(new TimingError("elevenlabs", "HTTP 401 Unauthorized", "invalid api key", 401)),
         ),
     });
-    jobs.create("j3", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    jobs.create("j3", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
 
     const view = jobs.get("j3");
@@ -63,7 +85,7 @@ describe("a full run against fakes", () => {
     const { jobs, store } = await harness({
       fetchSong: async () => ({ audioPath: "audio.m4a", title: "Long", duration: 601 }),
     });
-    jobs.create("j4", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    jobs.create("j4", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
 
     const view = jobs.get("j4");
@@ -87,9 +109,9 @@ describe("the queue", () => {
       limits: { ...LIMITS, maxQueued: 1 },
     });
 
-    jobs.create("a", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
-    jobs.create("b", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
-    expect(() => jobs.create("c", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY)).toThrow(QueueFullError);
+    jobs.create("a", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    jobs.create("b", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    expect(() => jobs.create("c", { youtubeUrl: SONG_URL, lyrics: "la\nla" })).toThrow(QueueFullError);
 
     release();
     await jobs.idle();
@@ -99,7 +121,7 @@ describe("the queue", () => {
 
   test("a finished song expires on the clock, files and all", async () => {
     const { jobs, store, at, deps } = await harness();
-    jobs.create("j5", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    jobs.create("j5", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
     expect(store.files.size).toBe(1);
 
@@ -129,9 +151,9 @@ describe("a call that never comes back", () => {
     const seen: { signal?: AbortSignal } = {};
     const { jobs } = await harness({
       limits: { ...LIMITS, timingBudgetMs: 5 },
-      timerFor: () => timerOnAbort(seen),
+      timer: timerOnAbort(seen),
     });
-    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
 
     expect(seen.signal?.aborted).toBe(true);
@@ -153,7 +175,7 @@ describe("a call that never comes back", () => {
         },
       },
     });
-    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
 
     expect(seen.signal?.aborted).toBe(true);
@@ -166,7 +188,7 @@ describe("a call that never comes back", () => {
       limits: { ...LIMITS, fetchBudgetMs: 5, timingBudgetMs: 5, pitchBudgetMs: 5 },
       // The first song's timer never answers and ignores its signal; the second
       // one is a normal run, which is what proves the slot came free.
-      timerFor: () => ({
+      timer: ({
         name: "elevenlabs",
         model: "forced-alignment",
         time: (): Promise<TimingResult> => {
@@ -175,8 +197,8 @@ describe("a call that never comes back", () => {
         },
       }),
     });
-    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
-    jobs.create("j2", { youtubeUrl: SONG_URL, lyrics: "la\nla" }, KEY);
+    jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    jobs.create("j2", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
 
     const wedged = jobs.get("j1");

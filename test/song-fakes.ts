@@ -29,7 +29,7 @@ export const ROOT = resolve(import.meta.dir, "..");
 
 export const PITCH_FIXTURE = `${ROOT}/fixtures/pitch/pitch.raw.json`;
 
-/** The value the phone sends as its key; nothing but the timer may ever see it. */
+/** The server's own ElevenLabs key; nothing but the call to ElevenLabs may ever see it. */
 export const KEY = "sk-live-6a1d-not-to-be-logged";
 
 export const SONG_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
@@ -60,6 +60,28 @@ export function laTiming(): TimingResult {
     costUsd: 0.0001,
     costNote: "fixture",
     raw: {},
+  };
+}
+
+/**
+ * The same words as ElevenLabs' forced alignment answers them for "la\nla": a
+ * row per character, the line break included.
+ */
+export function laAlignment(): unknown {
+  return {
+    characters: [
+      { text: "l", start: 0.2, end: 0.4 },
+      { text: "a", start: 0.4, end: 0.6 },
+      { text: "\n", start: 0.6, end: 1 },
+      { text: "l", start: 1, end: 1.2 },
+      { text: "a", start: 1.2, end: 1.4 },
+    ],
+    words: [
+      { text: "la", start: 0.2, end: 0.6, loss: 0 },
+      { text: "\n", start: 0.6, end: 1, loss: 0 },
+      { text: "la", start: 1, end: 1.4, loss: 0 },
+    ],
+    loss: 0,
   };
 }
 
@@ -129,7 +151,6 @@ export interface Harness {
   readonly jobs: Jobs;
   readonly store: MemoryStore;
   readonly logs: string[];
-  readonly keys: string[];
   /** Move the clock, so a job can age without waiting a day. */
   at(milliseconds: number): void;
 }
@@ -137,16 +158,12 @@ export interface Harness {
 export async function harness(overrides: Partial<JobDeps> = {}): Promise<Harness> {
   const store = memoryStore();
   const logs: string[] = [];
-  const keys: string[] = [];
   const pitch = await fixturePitch();
   let clock = 1_000;
   const fetchSong: SongFetcher = async () => ({ audioPath: "audio.m4a", title: "Fixture song", duration: 2 });
   const deps: JobDeps = {
     fetchSong,
-    timerFor: (key) => {
-      keys.push(key);
-      return timerThat(() => Promise.resolve(laTiming()));
-    },
+    timer: timerThat(() => Promise.resolve(laTiming())),
     pitch,
     store,
     now: () => clock,
@@ -162,7 +179,6 @@ export async function harness(overrides: Partial<JobDeps> = {}): Promise<Harness
     jobs: createJobs(deps),
     store,
     logs,
-    keys,
     at: (milliseconds) => {
       clock = milliseconds;
     },

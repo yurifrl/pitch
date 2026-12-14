@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ApiError, PROBE_ID, checkServerUrl, createPitchApi, isPlainHttp, normalizeServerUrl } from "../src/api/client";
 import { ERROR_CODES } from "../src/shared/contract";
 import { DownloadError, memoryFs } from "../src/storage/fs";
-import { BASE, JOB, KEY, SECRET, fakeServer } from "./fakes";
+import { BASE, JOB, SECRET, fakeServer } from "./fakes";
 
 describe("normalizeServerUrl", () => {
   test("keeps an http(s) address and drops the trailing slash", () => {
@@ -50,23 +50,21 @@ describe("the API client", () => {
     await expect(wrong).rejects.toMatchObject({ code: "unauthorized", status: 401 });
   });
 
-  test("sends a link as JSON, with the key only on the create call", async () => {
+  test("sends a link as JSON, and never an ElevenLabs key", async () => {
     const server = fakeServer();
     const api = createPitchApi({ baseUrl: BASE, secret: SECRET }, server.fetch);
     const id = await api.createSong(
       { source: { kind: "youtube", url: "https://youtu.be/dQw4w9WgXcQ" }, lyrics: "a\nb", language: "pt", title: "  " },
-      KEY,
     );
     expect(id).toBe(JOB);
     const create = server.seen[0]!;
     expect(create.method).toBe("POST");
-    expect(create.headers["X-ElevenLabs-Key"]).toBe(KEY);
     expect(create.headers["X-Pitch-Secret"]).toBe(SECRET);
     expect(JSON.parse(String(create.body))).toEqual({ youtubeUrl: "https://youtu.be/dQw4w9WgXcQ", lyrics: "a\nb", language: "pt" });
 
     await api.job(id);
     await api.cancel(id);
-    for (const call of server.seen.slice(1)) expect(call.headers["X-ElevenLabs-Key"]).toBeUndefined();
+    for (const call of server.seen) expect(Object.keys(call.headers).map((name) => name.toLowerCase())).not.toContain("xi-api-key");
   });
 
   test("uploads a file as multipart, without setting the boundary itself", async () => {
@@ -75,7 +73,6 @@ describe("the API client", () => {
     const part = new Blob([new Uint8Array(10)], { type: "audio/mpeg" });
     await api.createSong(
       { source: { kind: "file", file: { name: "song.mp3", size: 10, part } }, lyrics: "la", language: "en", title: "Mine" },
-      KEY,
     );
     const create = server.seen[0]!;
     expect(create.headers["content-type"]).toBeUndefined();
@@ -106,21 +103,20 @@ describe("the API client", () => {
     expect(error.status).toBeNull();
   });
 
-  test("never puts a secret or the key in an error", async () => {
+  test("never puts the secret in an error", async () => {
     const leaky = async () => {
-      throw new TypeError(`could not reach with ${SECRET} and ${KEY}`);
+      throw new TypeError(`could not reach with ${SECRET}`);
     };
     const api = createPitchApi({ baseUrl: BASE, secret: SECRET }, leaky);
     const errors = await Promise.all([
       api.health().catch((e: unknown) => e),
       api.checkSecret().catch((e: unknown) => e),
-      api.createSong({ source: { kind: "youtube", url: "u" }, lyrics: "l", language: "pt" }, KEY).catch((e: unknown) => e),
+      api.createSong({ source: { kind: "youtube", url: "u" }, lyrics: "l", language: "pt" }).catch((e: unknown) => e),
       api.job("x").catch((e: unknown) => e),
     ]);
     for (const error of errors) {
       const text = `${String(error)} ${JSON.stringify(error)} ${(error as Error).stack ?? ""}`;
       expect(text).not.toContain(SECRET);
-      expect(text).not.toContain(KEY);
     }
   });
 
@@ -159,7 +155,7 @@ describe("the redirect guard", () => {
     });
     await api.health();
     await api.checkSecret();
-    await api.createSong({ source: { kind: "youtube", url: "https://youtu.be/dQw4w9WgXcQ" }, lyrics: "l", language: "pt" }, KEY).catch(() => {});
+    await api.createSong({ source: { kind: "youtube", url: "https://youtu.be/dQw4w9WgXcQ" }, lyrics: "l", language: "pt" }).catch(() => {});
     await api.job(JOB).catch(() => {});
     await api.cancel(JOB);
     expect(seen.length).toBe(5);
@@ -187,7 +183,7 @@ describe("the job id", () => {
   test("is taken from the server only as a UUID", async () => {
     for (const id of ["job-1", "../../etc", "", 42, JOB.toUpperCase(), `${JOB}/video`]) {
       const api = createPitchApi({ baseUrl: BASE, secret: SECRET }, async () => Response.json({ id }, { status: 202 }));
-      const made = api.createSong({ source: { kind: "youtube", url: "https://youtu.be/dQw4w9WgXcQ" }, lyrics: "l", language: "pt" }, KEY);
+      const made = api.createSong({ source: { kind: "youtube", url: "https://youtu.be/dQw4w9WgXcQ" }, lyrics: "l", language: "pt" });
       await expect(made).rejects.toMatchObject({ code: "bad_answer" });
     }
   });

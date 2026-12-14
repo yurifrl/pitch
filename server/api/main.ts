@@ -3,7 +3,7 @@
  * The song server, wired up: this is the only file that reads the environment.
  *
  * A song arrives, yt-dlp fetches it, ElevenLabs times the lyrics with the
- * caller's own key, the pitch service measures the line, and the chart comes out
+ * server's own key, the pitch service measures the line, and the chart comes out
  * beside a small mp4. The files live on the volume the deployment mounts, and a
  * restart drops them all: the queue's map is the truth, so boot sweeps the
  * volume instead of adopting songs no process remembers.
@@ -11,6 +11,8 @@
  * Settings, all of them required unless a default is shown:
  *
  *   API_SECRET          the shared secret every request must present
+ *   ELEVENLABS_API_KEY  the key every song's lyric timing is paid with; never
+ *                       logged, never sent anywhere but ElevenLabs
  *   PITCH_SECRET        the pitch service's own secret, sent as X-Pitch-Secret
  *   PITCH_URL     e.g. https://pitch.syscd.space
  *   ELEVENLABS_URL      default https://api.elevenlabs.io/v1/forced-alignment
@@ -82,6 +84,7 @@ async function main(): Promise<void> {
   const secret = required("API_SECRET");
   const pitchSecret = required("PITCH_SECRET");
   const pitchUrl = required("PITCH_URL");
+  const elevenLabsKey = required("ELEVENLABS_API_KEY");
   const dataDir = process.env["DATA_DIR"]?.trim() || "data";
   const port = number("PORT", 8080);
   const limits: Limits = {
@@ -118,7 +121,7 @@ async function main(): Promise<void> {
       maxHeight: number("VIDEO_MAX_HEIGHT", 240),
       log,
     }),
-    timerFor: (key) => elevenLabsTimer({ apiKey: key, ...(elevenLabsUrl === undefined ? {} : { url: elevenLabsUrl }) }),
+    timer: elevenLabsTimer({ apiKey: elevenLabsKey, ...(elevenLabsUrl === undefined ? {} : { url: elevenLabsUrl }) }),
     pitch: pitchClient({ baseUrl: pitchUrl, secret: pitchSecret }),
     store,
     now: () => Date.now(),

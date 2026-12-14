@@ -7,9 +7,8 @@
  * against fakes, and the wiring that does reach the world lives in `media.ts`
  * and `main.ts`.
  *
- * The caller's ElevenLabs key never reaches a job record: it is held in the
- * queue entry, used to build the timer for the timing step, and dropped when the
- * run returns.
+ * The ElevenLabs key is the server's own, inside the timer `main.ts` builds from
+ * the environment: no job, request or log line ever holds it.
  */
 
 import { buildSongChart } from "../../chart/build";
@@ -118,8 +117,8 @@ export interface Limits {
 
 export interface JobDeps {
   readonly fetchSong: SongFetcher;
-  /** The timing service, built per job so the caller's key never outlives it. */
-  readonly timerFor: (elevenLabsKey: string) => LyricTimer;
+  /** The timing service, holding the server's own ElevenLabs key. */
+  readonly timer: LyricTimer;
   readonly pitch: PitchClient;
   readonly store: FileStore;
   /** Milliseconds since the epoch. */
@@ -143,7 +142,7 @@ export interface NewSong {
 
 export interface Jobs {
   /** Queues a song. Throws `QueueFullError` when the queue is already full. */
-  create(id: string, song: NewSong, elevenLabsKey: string): void;
+  create(id: string, song: NewSong): void;
   get(id: string): JobView | null;
   stat(id: string, name: ResultName): Promise<{ size: number } | null>;
   read(id: string, name: ResultName, range?: ByteRange): Promise<Uint8Array | null>;
@@ -171,11 +170,10 @@ interface Job {
   cancelled: boolean;
 }
 
-/** A queued song plus the key it will use; both live only while it runs. */
+/** A queued song, as the request described it; it lives only while it runs. */
 interface Work {
   readonly job: Job;
   readonly song: NewSong;
-  readonly key: string;
 }
 
 export function createJobs(deps: JobDeps): Jobs {
@@ -262,7 +260,7 @@ export function createJobs(deps: JobDeps): Jobs {
   }
 
   async function run(work: Work): Promise<void> {
-    const { job, song, key } = work;
+    const { job, song } = work;
 
     function step(status: ProgressStep): void {
       job.status = status;
@@ -298,7 +296,7 @@ export function createJobs(deps: JobDeps): Jobs {
 
       step("timing");
       deps.log(`job ${job.id}: timing the lyrics`);
-      const timer = deps.timerFor(key);
+      const timer = deps.timer;
       const result = await timer.time({
         audio: { path: fetched.audioPath },
         lyrics: song.lyrics,
@@ -358,7 +356,7 @@ export function createJobs(deps: JobDeps): Jobs {
   }
 
   return {
-    create(id, song, elevenLabsKey) {
+    create(id, song) {
       if (pending.length >= deps.limits.maxQueued) {
         throw new QueueFullError(`the queue already holds ${deps.limits.maxQueued} songs`);
       }
@@ -374,7 +372,7 @@ export function createJobs(deps: JobDeps): Jobs {
         cancelled: false,
       };
       jobs.set(id, job);
-      pending.push({ job, song, key: elevenLabsKey });
+      pending.push({ job, song });
       pump();
     },
 

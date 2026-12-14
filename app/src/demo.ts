@@ -68,7 +68,6 @@ export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> 
   const pending: PendingJob = { id: DOMINGO, title: "Domingo lento", startedAt: new Date().toISOString() };
   await fs.write(pending.id, SONG_FILES.job, JSON.stringify(pending));
   await secrets.setSecret(SETTING_KEYS.secret, DEMO_SECRET);
-  await secrets.setSecret(SETTING_KEYS.elevenLabsKey, "sk_demo0000000000000000003f9c");
 }
 
 /** A song server in the page: each job walks the steps, `domingo` starting two steps in. */

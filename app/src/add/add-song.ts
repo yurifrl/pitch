@@ -43,7 +43,7 @@ export type AddPhase =
  * cancel that could not reach the server before).
  */
 export type AddStart =
-  | { readonly kind: "new"; readonly request: NewSongRequest; readonly elevenLabsKey: string; readonly title: string }
+  | { readonly kind: "new"; readonly request: NewSongRequest; readonly title: string }
   | { readonly kind: "resume"; readonly id: string }
   | { readonly kind: "abandon"; readonly id: string };
 
@@ -148,7 +148,7 @@ export async function addSong(
       const source = start.request.source;
       let given: string;
       try {
-        given = await deps.api.createSong(start.request, start.elevenLabsKey, { id, signal });
+        given = await deps.api.createSong(start.request, { id, signal });
       } catch (error) {
         await discard(id);
         return end(signal.aborted ? { kind: "cancelled" } : { kind: "failed", failure: failureOf(error), job: null });

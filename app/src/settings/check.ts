@@ -3,8 +3,8 @@
  *
  * Two calls: `GET /health`, which needs nothing, then a request for a job that
  * cannot exist, which needs the password and answers `not_found` when it is
- * right. The ElevenLabs key is not sent: the server only ever spends it on a
- * song, and a check that cost the person money would be a bad check.
+ * right. Neither costs anything: the server spends its ElevenLabs key only on a
+ * song.
  */
 
 import { ApiError, type PitchApi } from "../api/client";

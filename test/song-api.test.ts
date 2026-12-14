@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
 import { SECRET_HEADER } from "../pitch/client";
-import { KEY_HEADER, createApp, parseRange } from "../server/api/app";
+import { createApp, parseRange } from "../server/api/app";
 import { DEFAULT_MAX_UPLOAD_BYTES, JOB_ID_HEADER, uploadMegabytes } from "../server/api/contract";
 import { STORE_FILES, type FileStore, type JobDeps } from "../server/api/jobs";
-import { KEY, LIMITS, SONG_URL, chartOf, harness, type Harness } from "./song-fakes";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { elevenLabsTimer } from "../timing/elevenlabs";
+import { KEY, LIMITS, SONG_URL, chartOf, harness, laAlignment, type Harness } from "./song-fakes";
 
 const SECRET = "service-secret";
 
@@ -27,7 +31,7 @@ interface AppUnderTest {
   readonly fake: Harness;
   /** An authorised request to the app, without leaving the process. */
   send(path: string, init?: RequestInit): Promise<Response>;
-  /** The same, carrying the caller's key, as the phone does on a create. */
+  /** A JSON create, as the phone sends a link. */
   create(body: unknown): Promise<Response>;
 }
 
@@ -51,7 +55,6 @@ async function appUnderTest(overrides: Partial<JobDeps> = {}): Promise<AppUnderT
         method: "POST",
         headers: {
           [SECRET_HEADER]: SECRET,
-          [KEY_HEADER]: KEY,
           "content-type": "application/json",
         },
         body: JSON.stringify(body),
@@ -97,7 +100,7 @@ describe("a song through the app", () => {
     const create = (id: string) =>
       under.app.request("/songs", {
         method: "POST",
-        headers: { [SECRET_HEADER]: SECRET, [KEY_HEADER]: KEY, [JOB_ID_HEADER]: id, "content-type": "application/json" },
+        headers: { [SECRET_HEADER]: SECRET, [JOB_ID_HEADER]: id, "content-type": "application/json" },
         body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la" }),
       });
     const first = await create(proposed);
@@ -196,12 +199,41 @@ describe("a song through the app", () => {
     expect(under.fake.jobs.get(id)).toBeNull();
   });
 
-  test("the caller's key never reaches the log", async () => {
-    const under = await appUnderTest();
-    await queued(under);
-    await under.send("/songs/nope");
-    expect(under.fake.keys).toEqual([KEY]);
-    expect(under.fake.logs.join("\n")).not.toContain(KEY);
+  test("no answer and no log line carries the server's key, after a whole run", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pitch-key-"));
+    try {
+      const audioPath = join(dir, "audio.m4a");
+      await Bun.write(audioPath, new Uint8Array([1, 2, 3]));
+      let keySent: string | null = null;
+      const under = await appUnderTest({
+        timer: elevenLabsTimer({ apiKey: KEY, url: "https://elevenlabs.test/v1/forced-alignment" }),
+        fetchSong: async () => ({ audioPath, title: "Fixture song", duration: 2 }),
+        http: async (_url, init) => {
+          keySent = new Headers(init?.headers).get("xi-api-key");
+          return Response.json(laAlignment());
+        },
+      });
+      const created = await under.create({ youtubeUrl: SONG_URL, lyrics: "la\nla", language: "pt" });
+      const id = jobId(await created.clone().json());
+      await under.fake.jobs.idle();
+      expect(keySent === KEY).toBe(true);
+
+      const answers = [
+        created,
+        await under.send("/health"),
+        await under.send(`/songs/${id}`),
+        await under.send(`/songs/${id}/chart`),
+        await under.send(`/songs/${id}/video`, { headers: { range: "bytes=0-" } }),
+        await under.send("/songs/nope"),
+        await under.send("/nowhere"),
+      ];
+      expect(answers[2]!.status).toBe(200);
+      const bodies = await Promise.all(answers.map(async (answer) => `${JSON.stringify([...answer.headers])}${await answer.text()}`));
+      expect(bodies.join("\n")).not.toContain(KEY);
+      expect(under.fake.logs.join("\n")).not.toContain(KEY);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -257,7 +289,6 @@ describe("a request the app can refuse", () => {
       method: "POST",
       headers: {
         [SECRET_HEADER]: SECRET,
-        [KEY_HEADER]: KEY,
         "content-length": String(under.fake.deps.limits.maxUploadBytes + 2_000_000),
       },
       body: form,
@@ -294,7 +325,6 @@ describe("a request the app can refuse", () => {
       method: "POST",
       headers: {
         [SECRET_HEADER]: SECRET,
-        [KEY_HEADER]: KEY,
         "content-type": `multipart/form-data; boundary=${boundary}`,
       },
       body,
@@ -337,7 +367,7 @@ describe("a request the app can refuse", () => {
       form.set("file", new File([new Uint8Array(8)], "song.mp3", { type: "audio/mpeg" }));
       return await app.request("/songs", {
         method: "POST",
-        headers: { [SECRET_HEADER]: SECRET, [KEY_HEADER]: KEY },
+        headers: { [SECRET_HEADER]: SECRET },
         body: form,
       });
     };
@@ -353,22 +383,15 @@ describe("a request the app can refuse", () => {
     await fake.jobs.idle();
   });
 
-  test("refuses a create with no key, and a body that is not JSON", async () => {
+  test("refuses a body that is not JSON", async () => {
     const under = await appUnderTest();
-    const noKey = await under.app.request("/songs", {
-      method: "POST",
-      headers: { [SECRET_HEADER]: SECRET, "content-type": "application/json" },
-      body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la" }),
-    });
-    expect(noKey.status).toBe(400);
-    expect(errorCode(await noKey.json())).toBe("elevenlabs_key_refused");
-
     const notJson = await under.app.request("/songs", {
       method: "POST",
-      headers: { [SECRET_HEADER]: SECRET, [KEY_HEADER]: KEY, "content-type": "application/json" },
+      headers: { [SECRET_HEADER]: SECRET, "content-type": "application/json" },
       body: "not json at all",
     });
     expect(notJson.status).toBe(400);
+    expect(errorCode(await notJson.json())).toBe("bad_request");
   });
 });
 

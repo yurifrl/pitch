@@ -1,6 +1,6 @@
 /**
- * Ajustes (mock s7): the server's address and password, the ElevenLabs key,
- * a test, the headphones and their delay, and the space the songs take. Secrets are shown masked and typed
+ * Ajustes (mock s7): the server's address and password, which service times
+ * the lyrics (the server's own ElevenLabs key, not the app's), a test, the headphones and their delay, and the space the songs take. Secrets are shown masked and typed
  * into a hidden field; they are read from secure storage and never logged.
  *
  * The mock's "Oitava padrão" row is gone (the plan dropped it: the octave is
@@ -20,7 +20,7 @@ import { DELAY_ROUTE } from "../sing";
 import { checkServer, checkTitle, type CheckResult } from "../settings/check";
 import { DEFAULT_SERVER_URL, mask, SettingsError, type SettingName } from "../settings/settings";
 import type { Usage } from "../storage/library";
-import { AlertIcon, BackIcon, BluetoothIcon, CheckIcon, ClockIcon, DiskIcon, HeadphonesIcon, KeyIcon, LockIcon, ResetIcon, ServerIcon, SparkIcon, Spinner } from "../ui/icons";
+import { AlertIcon, BackIcon, BluetoothIcon, CheckIcon, ClockIcon, DiskIcon, HeadphonesIcon, LockIcon, ResetIcon, ServerIcon, SparkIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, SmallButton, Tag, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
 
@@ -96,7 +96,7 @@ export default function SettingsScreen() {
         {settings !== null && isPlainHttp(settings.serverUrl) ? (
           <View style={styles.warn} accessibilityRole="alert">
             <AlertIcon size={16} weight={2.7} color={color.near} />
-            <Text style={styles.warnText}>Sem https: a senha e a chave passam sem proteção. Use só em uma rede em que você confia.</Text>
+            <Text style={styles.warnText}>Sem https: a senha passa sem proteção. Use só em uma rede em que você confia.</Text>
           </View>
         ) : null}
         <Text style={styles.foot}>O servidor baixa a música, alinha a letra e encontra as notas. Depois o aparelho guarda tudo.</Text>
@@ -105,26 +105,12 @@ export default function SettingsScreen() {
       <View style={styles.group}>
         <Eyebrow style={styles.gl}>Serviço de letra</Eyebrow>
         <Card>
-          <Item icon={<SparkIcon size={16} weight={2.7} color={color.voice} />} title="Serviço" detail="alinha a letra com o canto">
+          <Item last icon={<SparkIcon size={16} weight={2.7} color={color.voice} />} title="Serviço" detail="alinha a letra com o canto">
             <Text style={styles.value}>ElevenLabs</Text>
           </Item>
-          {editing === "elevenLabsKey" ? (
-            <Editor name="elevenLabsKey" label="Chave da ElevenLabs" secret onDone={saved} />
-          ) : (
-            <Item
-              last
-              icon={<KeyIcon size={16} weight={2.7} />}
-              title="Chave da API"
-              detail={settings?.elevenLabsKey ? mask(settings.elevenLabsKey) : "não preenchida"}
-              mono={!!settings?.elevenLabsKey}
-              warn={settings !== null && settings.elevenLabsKey === null}
-            >
-              <SmallButton title={settings?.elevenLabsKey ? "Trocar" : "Colar"} onPress={() => setEditing("elevenLabsKey")} />
-            </Item>
-          )}
         </Card>
         <Text style={styles.foot}>
-          Cada música custa alguns centavos na sua chave. Ela vai junto com cada música; o servidor a usa só para alinhar a letra e não a guarda.
+          O servidor usa a própria chave da ElevenLabs: cada música custa alguns centavos a quem cuida dele. O app não guarda chave nenhuma.
         </Text>
       </View>
 

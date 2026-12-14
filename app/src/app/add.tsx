@@ -55,7 +55,7 @@ export default function AddSong() {
   const watch = youtubeWatchUrl(url);
   const tooBig = file !== null && file.size !== null && file.size > DEFAULT_MAX_UPLOAD_BYTES;
   const sourceReady = mode === "youtube" ? watch !== null : file !== null && !tooBig;
-  const missing = settings !== null && (settings.secret === null || settings.elevenLabsKey === null);
+  const missing = settings !== null && settings.secret === null;
   const canStart = sourceReady && lyrics.trim() !== "" && !missing;
 
   const start = () => {
@@ -285,7 +285,7 @@ export default function AddSong() {
         <View style={styles.cost}>
           <ClockIcon size={16} color={color.ink2} weight={2.7} />
           <Text style={styles.costText}>
-            O servidor pega a música, alinha a letra com a sua chave da ElevenLabs e encontra as notas. Leva uns{" "}
+            O servidor pega a música, alinha a letra com a ElevenLabs e encontra as notas. Leva uns{" "}
             <Text style={styles.costStrong}>2 min</Text>.
           </Text>
         </View>

@@ -6,7 +6,7 @@ import { progressOf, statusLine, stepsOf } from "../src/add/steps";
 import { isJobId } from "../src/shared/contract";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
-import { BASE, JOB, KEY, SECRET, fakeServer, instantSleep, job, sampleChart } from "./fakes";
+import { BASE, JOB, SECRET, fakeServer, instantSleep, job, sampleChart } from "./fakes";
 
 const request: NewSongRequest = {
   source: { kind: "youtube", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
@@ -28,7 +28,7 @@ function setup(sleep: AddDeps["sleep"] = instantSleep) {
   return { server, fs, library, deps };
 }
 
-const start = { kind: "new", request, elevenLabsKey: KEY, title: "Domingo lento" } as const;
+const start = { kind: "new", request, title: "Domingo lento" } as const;
 const never = () => new AbortController().signal;
 
 /** Waits until `ready` holds, giving the runs in the background their turns. */
@@ -184,10 +184,10 @@ describe("adding a song", () => {
     const controller = new AbortController();
     const seen: { abandon: unknown; id: unknown; signal: unknown }[] = [];
     const createSong = deps.api.createSong;
-    deps.api.createSong = async (req, key, options) => {
+    deps.api.createSong = async (req, options) => {
       const [marked] = await library.list();
       seen.push({ abandon: marked?.kind === "pending" ? marked.abandon : undefined, id: options?.id, signal: options?.signal });
-      return createSong(req, key, options);
+      return createSong(req, options);
     };
     await addSong(deps, start, controller.signal, () => {});
     expect(seen).toEqual([{ abandon: true, id: JOB, signal: controller.signal }]);
@@ -246,7 +246,7 @@ describe("adding a song", () => {
 describe("the songs being added", () => {
   function jobsWith(ctx: ReturnType<typeof setup>, ready: { value: boolean }): AddJobs {
     let clock = 0;
-    return createAddJobs(ctx.library, async () => (ready.value ? { deps: ctx.deps, elevenLabsKey: KEY } : null), () => (clock += 1000));
+    return createAddJobs(ctx.library, async () => (ready.value ? ctx.deps : null), () => (clock += 1000));
   }
 
   test("survive the screen: a listener sees every phase", async () => {

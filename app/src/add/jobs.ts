@@ -58,12 +58,12 @@ export interface AddJobs {
 
 /**
  * Everything a run needs, read fresh for each run so a changed setting applies
- * to the next one. Null when the server password or the key is missing.
+ * to the next one. Null when the server password is missing.
  */
-export type DepsFor = () => Promise<{ deps: AddDeps; elevenLabsKey: string } | null>;
+export type DepsFor = () => Promise<AddDeps | null>;
 
 /** How a key's next run starts; once the server gave an id, a resume of it. */
-type StartFor = (elevenLabsKey: string) => AddStart;
+type StartFor = () => AddStart;
 
 export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => number = Date.now): AddJobs {
   const entries = new Map<string, AddEntry>();
@@ -111,14 +111,14 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
           update(key, { phase: { kind: "paused", failure: "missing_settings", job } });
           return;
         }
-        const start = startFor(ready.elevenLabsKey);
+        const start = startFor();
         if (controller.signal.aborted && start.kind === "new") {
           // Cancelled before anything was sent: nothing to undo anywhere.
           update(key, { phase: { kind: "cancelled" } });
           return;
         }
         await addSong(
-          ready.deps,
+          ready,
           start,
           controller.signal,
           (phase) => update(key, { phase }),
@@ -147,7 +147,7 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
       counter += 1;
       const key = `new-${counter}`;
       entries.set(key, { key, id: null, title: song.title, phase: { kind: "sending" }, seen: { queued: clock() } });
-      run(key, (elevenLabsKey) => ({ kind: "new", request: song.request, elevenLabsKey, title: song.title }));
+      run(key, () => ({ kind: "new", request: song.request, title: song.title }));
       notify();
       return key;
     },

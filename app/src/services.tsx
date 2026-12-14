@@ -139,11 +139,8 @@ export function createServices(): Services {
 
   const jobs = createAddJobs(library, async () => {
     const current = await stored.load();
-    if (current.secret === null || current.elevenLabsKey === null) return null;
-    return {
-      deps: { api: apiFor(current), library, now: () => new Date(), sleep: abortableSleep, newId: newJobId },
-      elevenLabsKey: current.elevenLabsKey,
-    };
+    if (current.secret === null) return null;
+    return { api: apiFor(current), library, now: () => new Date(), sleep: abortableSleep, newId: newJobId };
   });
 
   // A saved setting may be what a paused song was waiting for.
