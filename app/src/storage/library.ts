@@ -2,12 +2,17 @@
  * The songs on the phone: one folder per song, named by the server's job id.
  *
  *   job.json     only while the song is being added: what the screen needs to
- *                pick the job up again after the app was closed
+ *                pick the job up again after the app was closed, or, marked
+ *                `abandon`, a job whose server copy is still to be deleted
  *   video.mp4    the song itself
  *   meta.json    what is mine and not the song's: best score, when I last sang
  *                it, my octave shift, and a summary of the chart so the list
  *                never parses one
  *   chart.json   written last, so a folder with a chart is a complete song
+ *
+ * Every file is written whole or not at all (the `SongFs` port's promise), and
+ * one damaged folder never hides the others: `list` reads each on its own,
+ * rebuilds what it can and skips what it cannot.
  *
  * Pure apart from the `SongFs` port it is given.
  */
@@ -33,6 +38,12 @@ export interface PendingJob {
   readonly title: string;
   /** ISO 8601. */
   readonly startedAt: string;
+  /**
+   * Set while the server copy is to be deleted and this folder with it: written
+   * before the request is sent (so a song killed mid-upload is found and
+   * cancelled at the next start) and when a cancel could not reach the server.
+   */
+  readonly abandon?: true;
 }
 
 /** What the app keeps beside a song's chart. */
@@ -70,13 +81,26 @@ export class LibraryError extends Error {
   }
 }
 
+/** A chart of a version this app does not read: the app needs an update, the song is fine. */
+export class ChartVersionError extends LibraryError {
+  constructor(version: unknown) {
+    super(`chart version ${String(version)} is not one this app reads`);
+    this.name = "ChartVersionError";
+  }
+}
+
 export interface Library {
   /** Pending songs first, newest first; then ready songs, last sung or added first. */
   list(): Promise<LibrarySong[]>;
   /** Marks a job as being added, so it survives the app closing. */
   begin(job: PendingJob): Promise<void>;
-  /** Downloads a finished job's files into its folder, `chart.json` last. */
-  save(id: string, files: { readonly video: Download; readonly chart: Download }): Promise<SongMeta>;
+  /** Marks a job's server copy and folder as to be deleted, so a cancel that could not finish is finished later. */
+  abandon(id: string): Promise<void>;
+  /**
+   * Downloads a finished job's files into its folder, `chart.json` last. When
+   * `signal` aborts it stops, before the folder stops being a pending job.
+   */
+  save(id: string, files: { readonly video: Download; readonly chart: Download }, signal?: AbortSignal): Promise<SongMeta>;
   /** Deletes a song, or a pending one's leftovers. */
   remove(id: string): Promise<void>;
   chart(id: string): Promise<SongChart>;
@@ -110,7 +134,7 @@ export function parseChart(text: string): SongChart {
   }
   if (typeof value !== "object" || value === null) throw new LibraryError("the chart is not an object");
   const chart = value as Partial<SongChart>;
-  if (chart.version !== 1) throw new LibraryError(`chart version ${String(chart.version)} is not one this app reads`);
+  if (chart.version !== 1) throw new ChartVersionError(chart.version);
   if (!Array.isArray(chart.phrases) || typeof chart.source !== "object" || chart.source === null) {
     throw new LibraryError("the chart has no phrases or no source");
   }
@@ -126,12 +150,53 @@ function parseJson<T>(text: string | null, what: string): T {
   }
 }
 
+const isText = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+/** The meta's text as a `SongMeta`, or null when it is damaged. */
+function readMeta(text: string | null): SongMeta | null {
+  let value: Partial<Record<keyof SongMeta, unknown>>;
+  try {
+    value = parseJson(text, "meta");
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || value.version !== 1) return null;
+  const ok =
+    isText(value.title) &&
+    isNumber(value.duration) &&
+    isText(value.language) &&
+    isNumber(value.unsure) &&
+    isText(value.addedAt) &&
+    (value.bestScore === null || isNumber(value.bestScore)) &&
+    (value.lastSungAt === null || isText(value.lastSungAt)) &&
+    isNumber(value.octaveShift);
+  return ok ? (value as SongMeta) : null;
+}
+
+/** The job's text as a `PendingJob` for folder `id`, or null when it is damaged. */
+function readJob(id: string, text: string | null): PendingJob | null {
+  let value: Partial<Record<keyof PendingJob, unknown>>;
+  try {
+    value = parseJson(text, "job");
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || !isText(value.title) || !isText(value.startedAt)) return null;
+  return { id, title: value.title, startedAt: value.startedAt, ...(value.abandon === true ? { abandon: true } : {}) };
+}
+
 /** Newest of two ISO dates first; null last. */
 function byDateDesc(a: string | null, b: string | null): number {
   if (a === b) return 0;
   if (a === null) return 1;
   if (b === null) return -1;
   return a < b ? 1 : -1;
+}
+
+/** Thrown when a save is cancelled; the caller sees its signal aborted. */
+function stopIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) throw new LibraryError("the save was cancelled");
 }
 
 export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): Library {
@@ -141,28 +206,69 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
   }
 
   async function meta(id: string): Promise<SongMeta> {
-    return parseJson<SongMeta>(await fs.read(id, SONG_FILES.meta), "meta");
+    const found = readMeta(await fs.read(id, SONG_FILES.meta));
+    if (found === null) throw new LibraryError("the song's meta is missing or damaged");
+    return found;
   }
 
   async function writeMeta(id: string, value: SongMeta): Promise<void> {
     await fs.write(id, SONG_FILES.meta, JSON.stringify(value));
   }
 
+  /** A fresh meta for a chart, the person's own fields at their starting values. */
+  function freshMeta(chart: SongChart, fallbackTitle: string | null): SongMeta {
+    const summary = summarize(chart);
+    return {
+      version: 1,
+      ...summary,
+      title: summary.title.trim() !== "" ? summary.title : (fallbackTitle ?? "Sem título"),
+      addedAt: now().toISOString(),
+      bestScore: null,
+      lastSungAt: null,
+      octaveShift: 0,
+    };
+  }
+
+  /**
+   * One folder as the list shows it, or null for one it skips. A damaged
+   * meta.json beside a readable chart is rebuilt from the chart (the best score
+   * is lost, the song is not); a damaged job.json still names its job by the
+   * folder, so the job is picked up again. Anything else damaged is skipped and
+   * left on disk, never deleted on a guess.
+   */
+  async function entry(id: string): Promise<LibrarySong | null> {
+    const files = await fs.files(id);
+    const names = new Set(files.map((file) => file.name));
+    const bytes = files.reduce((sum, file) => sum + file.size, 0);
+    const job = names.has(SONG_FILES.job)
+      ? (readJob(id, await fs.read(id, SONG_FILES.job)) ?? { id, title: "Música sendo preparada", startedAt: new Date(0).toISOString() })
+      : null;
+    if (job?.abandon === true) return { kind: "pending", bytes, ...job };
+    if (names.has(SONG_FILES.chart)) {
+      const found = readMeta(await fs.read(id, SONG_FILES.meta));
+      if (found !== null) return { kind: "ready", id, bytes, ...found };
+      const chartText = await fs.read(id, SONG_FILES.chart);
+      if (chartText !== null) {
+        const rebuilt = freshMeta(parseChart(chartText), job?.title ?? null);
+        await writeMeta(id, rebuilt);
+        return { kind: "ready", id, bytes, ...rebuilt };
+      }
+    }
+    if (job !== null) return { kind: "pending", bytes, ...job };
+    // Neither a song nor a job: what a crash mid-save leaves. Nothing reads it.
+    await fs.remove(id);
+    return null;
+  }
+
   return {
     async list() {
       const songs: LibrarySong[] = [];
       for (const id of await songFolders()) {
-        const files = await fs.files(id);
-        const names = new Set(files.map((file) => file.name));
-        const bytes = files.reduce((sum, file) => sum + file.size, 0);
-        if (names.has(SONG_FILES.chart) && names.has(SONG_FILES.meta)) {
-          songs.push({ kind: "ready", id, bytes, ...(await meta(id)) });
-        } else if (names.has(SONG_FILES.job)) {
-          const job = parseJson<PendingJob>(await fs.read(id, SONG_FILES.job), "job");
-          songs.push({ kind: "pending", bytes, ...job, id });
-        } else {
-          // Neither a song nor a job: what a crash mid-save leaves. Nothing reads it.
-          await fs.remove(id);
+        try {
+          const song = await entry(id);
+          if (song !== null) songs.push(song);
+        } catch {
+          // One damaged folder costs that song, never the list.
         }
       }
       return songs.sort((a, b) => {
@@ -176,30 +282,31 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
     },
 
     async begin(job) {
-      await fs.write(job.id, SONG_FILES.job, JSON.stringify(job));
+      const { id, title, startedAt, abandon } = job;
+      await fs.write(id, SONG_FILES.job, JSON.stringify({ id, title, startedAt, ...(abandon === true ? { abandon } : {}) }));
     },
 
-    async save(id, files) {
-      await fs.download(id, SONG_FILES.video, files.video.url, files.video.headers);
-      await fs.download(id, SONG_FILES.chartPart, files.chart.url, files.chart.headers);
+    async abandon(id) {
+      const found = readJob(id, await fs.read(id, SONG_FILES.job));
+      const job: PendingJob = { id, title: found?.title ?? "Música cancelada", startedAt: found?.startedAt ?? now().toISOString(), abandon: true };
+      await fs.write(id, SONG_FILES.job, JSON.stringify(job));
+    },
+
+    async save(id, files, signal) {
+      await fs.download(id, SONG_FILES.video, files.video.url, files.video.headers, signal);
+      stopIfAborted(signal);
+      await fs.download(id, SONG_FILES.chartPart, files.chart.url, files.chart.headers, signal);
+      stopIfAborted(signal);
       const text = await fs.read(id, SONG_FILES.chartPart);
       if (text === null) throw new LibraryError("the chart did not arrive");
       const chart = parseChart(text);
-      const pending = await fs.read(id, SONG_FILES.job);
-      const started = pending === null ? null : parseJson<PendingJob>(pending, "job");
-      const summary = summarize(chart);
-      const saved: SongMeta = {
-        version: 1,
-        ...summary,
-        title: summary.title.trim() !== "" ? summary.title : (started?.title ?? "Sem título"),
-        addedAt: now().toISOString(),
-        bestScore: null,
-        lastSungAt: null,
-        octaveShift: 0,
-      };
+      const started = readJob(id, await fs.read(id, SONG_FILES.job));
+      const saved = freshMeta(chart, started?.title ?? null);
       await writeMeta(id, saved);
       await fs.write(id, SONG_FILES.chart, text);
       await fs.remove(id, SONG_FILES.chartPart);
+      // The last moment a cancel can land: past this the folder is a song, not a job.
+      stopIfAborted(signal);
       await fs.remove(id, SONG_FILES.job);
       return saved;
     },
@@ -237,9 +344,13 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
       let bytes = 0;
       let songs = 0;
       for (const id of await songFolders()) {
-        const files = await fs.files(id);
-        bytes += files.reduce((sum, file) => sum + file.size, 0);
-        if (files.some((file) => file.name === SONG_FILES.chart)) songs += 1;
+        try {
+          const files = await fs.files(id);
+          bytes += files.reduce((sum, file) => sum + file.size, 0);
+          if (files.some((file) => file.name === SONG_FILES.chart)) songs += 1;
+        } catch {
+          // A folder that cannot be listed adds nothing it could be wrong about.
+        }
       }
       return { bytes, songs };
     },
