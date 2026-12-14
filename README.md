@@ -122,7 +122,7 @@ list.
 
 ## The pitch model service
 
-`server/pitch-model/` is a small Python service that turns a song into a pitch line with RMVPE,
+`server/pitch/` is a small Python service that turns a song into a pitch line with RMVPE,
 the vocal-pitch model from *RMVPE: A Robust Model for Vocal Pitch Estimation in Polyphonic Music*
 (<https://arxiv.org/abs/2306.15412>). ElevenLabs says *when* each syllable is sung; this says *at
 what note*. It runs on the full mix — no voice separation — because the model was trained to
@@ -147,7 +147,7 @@ the client sends — mp3, m4a, wav, the audio track of a video.
 | Environment | Default | What it does |
 | --- | --- | --- |
 | `PITCH_SECRET` | — | required; the shared secret above |
-| `PITCH_MODEL_PATH` | `/models/rmvpe.pt` | the checkpoint |
+| `PITCH_WEIGHTS_PATH` | `/models/rmvpe.pt` | the checkpoint |
 | `PITCH_DEVICE` | `cuda` if a card is visible, else `cpu`; the image sets `cpu` | where the model runs |
 | `PITCH_MAX_UPLOAD_MB` | `64` | upload size cap |
 | `PITCH_MAX_AUDIO_SECONDS` | `900` | decoded length cap, i.e. fifteen minutes |
@@ -164,7 +164,7 @@ export PITCH_SECRET=...            # the same value the service was started with
 bun scripts/pitch-test.ts \
   --audio song.mp3 \
   --timing out/song/elevenlabs.timing.json \
-  --server https://pitch-model.syscd.space \
+  --server https://pitch.syscd.space \
   --out out/song
 
 # replay the committed sample: no network, no secret, no GPU
@@ -238,8 +238,8 @@ itself, and `scripts/preview-run.ts` is the command's work.
 
 ## The image and the cluster
 
-`.github/workflows/pitch-model.yml` runs the pytest suite first and only then builds and pushes
-`ghcr.io/yurifrl/pitch-model` on pushes to `main` that touch `server/pitch-model/**`, tagging
+`.github/workflows/pitch.yml` runs the pytest suite first and only then builds and pushes
+`ghcr.io/yurifrl/pitch` on pushes to `main` that touch `server/pitch/**`, tagging
 `latest`, the commit SHA and `v<version>` read from `pyproject.toml`. The image is multi-arch
 (linux/amd64 and linux/arm64) because the service is CPU-only. It uses only `GITHUB_TOKEN` with
 `packages: write`.
@@ -255,15 +255,15 @@ which runs `uv sync` without `--frozen` — and `pyproject.toml` names the three
 are supported (linux/x86_64, linux/aarch64, darwin/arm64). A lock resolved on the owner's Mac is
 what made the image build fail with "torch has no wheel for the current platform".
 
-`deploy/home-systems/pitch-model.yaml` is the ArgoCD Application for the cluster repo: the support
+`deploy/home-systems/pitch.yaml` is the ArgoCD Application for the cluster repo: the support
 chart with one Deployment, one ExternalSecret, one Service and one VirtualService. The support
 chart attaches every VirtualService to all three gateways, so the one host name answers on four
-domains and the gateway decides who can reach it. `pitch-model.syscd.live` and
-`pitch-model.syscd.xyz` are served by the `cloudflare` gateway, whose external-dns annotation
+domains and the gateway decides who can reach it. `pitch.syscd.live` and
+`pitch.syscd.xyz` are served by the `cloudflare` gateway, whose external-dns annotation
 points at a Cloudflare Tunnel (`*.cfargotunnel.com`) — that is the internet-facing path.
-`pitch-model.syscd.space` is served by the `tailscale` gateway; `*.syscd.space` resolves to the
+`pitch.syscd.space` is served by the `tailscale` gateway; `*.syscd.space` resolves to the
 gateway's MetalLB VIP `192.168.68.201`, a private address, so it works from the LAN and from the
-tailnet through the subnet router, not from the open internet. `pitch-model.syscd.dev` goes to
+tailnet through the subnet router, not from the open internet. `pitch.syscd.dev` goes to
 the `dev` gateway. Nothing authenticates in front of any of them, so the shared secret is the
 whole of the access control — which is why `.live` deserves a long random value.
 
@@ -273,10 +273,10 @@ never asks for a card even if one is scheduled beside it; and the probes point a
 only answers once the model is in memory. The two caps (`PITCH_MAX_AUDIO_SECONDS`,
 `PITCH_MAX_UPLOAD_MB`) are repeated there too, so changing one is a diff and not a surprise.
 
-What the owner still has to do: create the 1Password item `pitch-model` in the `kubernetes` vault
+What the owner still has to do: create the 1Password item `pitch` in the `kubernetes` vault
 with a field `PITCH_SECRET` (the same value goes in this repo's `.env` for local runs), copy
-`deploy/home-systems/pitch-model.yaml` into the cluster repo's `k8s/applications/`, and make the
-`ghcr.io/yurifrl/pitch-model` package public — the cluster pulls it anonymously.
+`deploy/home-systems/pitch.yaml` into the cluster repo's `k8s/applications/`, and make the
+`ghcr.io/yurifrl/pitch` package public — the cluster pulls it anonymously.
 
 ## The song server
 
@@ -352,7 +352,7 @@ VirtualService, one ExternalSecret (`pitch-api` in the `kubernetes` vault, holdi
 `PITCH_SECRET`), a 5Gi-capped `emptyDir` for `/data` — the cap evicts the pod rather than filling the
 node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. Nothing
 survives a restart: boot deletes every job folder, because the queue's map is the only record of
-which folders are real. `PITCH_MODEL_URL` points at the in-cluster
+which folders are real. `PITCH_URL` points at the in-cluster
 Service, and the public host goes through the `tailscale` gateway like the model's, so a `.live`
 host would be the only thing exposed to the open internet — and it would be reachable by anyone with
 the shared secret, spending their own ElevenLabs key.
@@ -364,7 +364,7 @@ awkward one.
 
 | What | Licence | Where |
 | --- | --- | --- |
-| Model code (`DeepUnet`, `E2E`, the mel front end), vendored as one module in `server/pitch-model/pitch_model/rmvpe.py` with `LICENSE-RMVPE` beside it | **Apache-2.0** | <https://github.com/Dream-High/RMVPE/blob/main/LICENSE> |
+| Model code (`DeepUnet`, `E2E`, the mel front end), vendored as one module in `server/pitch/pitch/rmvpe.py` with `LICENSE-RMVPE` beside it | **Apache-2.0** | <https://github.com/Dream-High/RMVPE/blob/main/LICENSE> |
 | Weights `rmvpe.pt` | **MIT text plus a research-use clause** — see below | <https://huggingface.co/lj1995/VoiceConversionWebUI> |
 
 **The weights are the unclear part, and it matters.** `rmvpe.pt` is not published by the paper's
@@ -397,18 +397,18 @@ reads cleanly.
 chart/       pitch math, the SongChart document, the chart builder, guide track, click track,
              layout.ts (a phrase on the singing screen) and excerpt.ts (a window of a chart)
 timing/      the LyricTimer interface, the ElevenLabs client, syllable rules, prices
-pitch/       the pitch-model client: multipart upload in, PitchFrame[] out
+pitch/       the pitch client: multipart upload in, PitchFrame[] out
 scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts (preview
              entry), cli.ts and pitch-run.ts (the two pipelines), options.ts (the flag, out-folder
              and fixtures rules every command shares), preview-run.ts (the preview's work),
              preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs), report.ts,
              wav.ts
-server/      pitch-model/: FastAPI app, vendored RMVPE, Dockerfile, pytest suite
+server/      pitch/: FastAPI app, vendored RMVPE, Dockerfile, pytest suite
              api/: the song server — main.ts (the only file that reads the environment), app.ts
              (the HTTP contract), jobs.ts (the pipeline and its queue), media.ts (yt-dlp and
              ffmpeg, with the argument builders as pure functions), files.ts (the volume), and
              its Dockerfile
-deploy/      home-systems/pitch-model.yaml and pitch-api.yaml, the two ArgoCD Applications
+deploy/      home-systems/pitch.yaml and pitch-api.yaml, the two ArgoCD Applications
 fixtures/    committed samples, so --from runs with no key, network or bill
 test/
 ```
@@ -448,7 +448,7 @@ which are arrays and never a shell line.
 The service has its own suite:
 
 ```sh
-cd server/pitch-model && uv sync && uv run pytest
+cd server/pitch && uv sync && uv run pytest
 ```
 
 ffmpeg must be on the `PATH` (the audio tests decode real bytes). `uv sync` resolves for this
@@ -456,7 +456,7 @@ platform and writes `uv.lock` here, untracked, which is intended: see the note a
 lock is not committed.
 
 The suite covers the settings, the audio caps and the decode timeout, the HTTP contract with a stub
-model, the salience decoding arithmetic, and — when a checkpoint is present at `PITCH_MODEL_PATH` or
-`~/.cache/pitch-model/rmvpe.pt` — the real network on synthetic tones: 220 Hz, 440 Hz and 660 Hz
+model, the salience decoding arithmetic, and — when a checkpoint is present at `PITCH_WEIGHTS_PATH` or
+`~/.cache/pitch/rmvpe.pt` — the real network on synthetic tones: 220 Hz, 440 Hz and 660 Hz
 come back within 2% and silence comes back unvoiced. That last test is the one that proves the
 port is faithful; it is skipped when the weights are absent, because they are not in this repo.

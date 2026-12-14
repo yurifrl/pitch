@@ -8,8 +8,8 @@ import wave
 import numpy as np
 import pytest
 
-from pitch_model import audio
-from pitch_model.audio import AudioError, AudioTooLong, decode_to_pcm
+from pitch import audio
+from pitch.audio import AudioError, AudioTooLong, decode_to_pcm
 
 
 def wav_bytes(seconds: float, rate: int = 16000) -> bytes:

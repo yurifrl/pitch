@@ -3,7 +3,7 @@
  * Step 0 of the pitch plan (plan: build order row 0): the song's pitch line.
  *
  * `bun scripts/pitch-test.ts --audio song.mp3 --timing out/song/elevenlabs.timing.json \
- *   --server https://pitch-model.syscd.space [--out out/song]`
+ *   --server https://pitch.syscd.space [--out out/song]`
  *
  * Prints every syllable with the note it was sung at, and writes the chart, the
  * guide track and the guide mix. `--from out/song` replays a saved answer with

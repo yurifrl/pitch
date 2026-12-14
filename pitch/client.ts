@@ -60,7 +60,7 @@ export interface PitchClient {
 }
 
 export interface PitchClientOptions {
-  /** e.g. `https://pitch-model.syscd.space`; a trailing slash is allowed. */
+  /** e.g. `https://pitch.syscd.space`; a trailing slash is allowed. */
   baseUrl: string;
   /** Sent as `X-Pitch-Secret`. The service refuses a request without it. */
   secret: string;

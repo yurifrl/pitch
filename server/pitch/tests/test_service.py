@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from pitch_model.config import Settings
-from pitch_model.service import create_app, load_estimator
+from pitch.config import Settings
+from pitch.service import create_app, load_estimator
 
 
 def settings(**overrides: object) -> Settings:

@@ -2,7 +2,7 @@
 
 Skipped unless the weights are on the machine, because they are 180 MB and are
 never committed. The image bakes them in, so this runs there; locally, point
-`PITCH_MODEL_PATH` at a copy (see the README) to run it too.
+`PITCH_WEIGHTS_PATH` at a copy (see the README) to run it too.
 """
 
 from __future__ import annotations
@@ -14,13 +14,13 @@ import numpy as np
 import pytest
 import torch
 
-from pitch_model.rmvpe import SAMPLE_RATE, Estimator
+from pitch.rmvpe import SAMPLE_RATE, Estimator
 
-DEFAULT_CACHE = Path.home() / ".cache" / "pitch-model" / "rmvpe.pt"
+DEFAULT_CACHE = Path.home() / ".cache" / "pitch" / "rmvpe.pt"
 
 
 def checkpoint() -> Path | None:
-    candidate = Path(os.environ.get("PITCH_MODEL_PATH") or DEFAULT_CACHE)
+    candidate = Path(os.environ.get("PITCH_WEIGHTS_PATH") or DEFAULT_CACHE)
     return candidate if candidate.is_file() else None
 
 

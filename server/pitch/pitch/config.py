@@ -68,7 +68,7 @@ class Settings:
         max_upload_mb = _positive_int(source, "PITCH_MAX_UPLOAD_MB", 64)
         return Settings(
             secret=secret,
-            model_path=source.get("PITCH_MODEL_PATH", "/models/rmvpe.pt"),
+            model_path=source.get("PITCH_WEIGHTS_PATH", "/models/rmvpe.pt"),
             device=_device(source),
             max_upload_bytes=max_upload_mb * 1024 * 1024,
             # A song longer than fifteen minutes is not a song this app sings.

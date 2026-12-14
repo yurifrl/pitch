@@ -1,4 +1,4 @@
-"""`python -m pitch_model`: load the model, then serve.
+"""`python -m pitch`: load the model, then serve.
 
 The model is loaded before the socket opens, so the first request lands on a
 service that can answer it, and a missing checkpoint fails loudly at startup
@@ -19,12 +19,12 @@ def main() -> int:
     try:
         settings = Settings.load()
     except ConfigError as error:
-        print(f"pitch-model: {error}", file=sys.stderr)
+        print(f"pitch: {error}", file=sys.stderr)
         return 2
     estimator = load_estimator(settings)
     app = create_app(settings, estimator)
     print(
-        f"pitch-model: {type(estimator).__name__} on {estimator.device}"
+        f"pitch: {type(estimator).__name__} on {estimator.device}"
         + (" (fake: returns no pitch)" if settings.fake_model else ""),
         file=sys.stderr,
     )

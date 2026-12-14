@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from pitch_model.rmvpe import (
+from pitch.rmvpe import (
     CENTS_OFFSET,
     E2E,
     N_CLASS,

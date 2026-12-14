@@ -12,7 +12,7 @@
  *
  *   API_SECRET          the shared secret every request must present
  *   PITCH_SECRET        the pitch service's own secret, sent as X-Pitch-Secret
- *   PITCH_MODEL_URL     e.g. https://pitch-model.syscd.space
+ *   PITCH_URL     e.g. https://pitch.syscd.space
  *   ELEVENLABS_URL      default https://api.elevenlabs.io/v1/forced-alignment
  *   PORT                default 8080
  *   DATA_DIR            default ./data
@@ -80,7 +80,7 @@ function oversizedBody(error: unknown): boolean {
 async function main(): Promise<void> {
   const secret = required("API_SECRET");
   const pitchSecret = required("PITCH_SECRET");
-  const pitchModelUrl = required("PITCH_MODEL_URL");
+  const pitchUrl = required("PITCH_URL");
   const dataDir = process.env["DATA_DIR"]?.trim() || "data";
   const port = number("PORT", 8080);
   const limits: Limits = {
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
       log,
     }),
     timerFor: (key) => elevenLabsTimer({ apiKey: key, ...(elevenLabsUrl === undefined ? {} : { url: elevenLabsUrl }) }),
-    pitch: pitchClient({ baseUrl: pitchModelUrl, secret: pitchSecret }),
+    pitch: pitchClient({ baseUrl: pitchUrl, secret: pitchSecret }),
     store,
     now: () => Date.now(),
     log,

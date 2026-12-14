@@ -1,19 +1,19 @@
-# Tests, then builds and pushes the pitch-model image.
+# Tests, then builds and pushes the pitch image.
 #
 # Only the service triggers it: the timing half of this repository ships no
 # image. The suite runs first and the image job needs it, so a broken service
 # never reaches the registry.
-name: pitch-model
+name: pitch
 
 on:
   push:
     branches:
       - main
     paths:
-      - 'server/pitch-model/**'
+      - 'server/pitch/**'
 
 concurrency:
-  group: pitch-model-image
+  group: pitch-image
   cancel-in-progress: true
 
 permissions:
@@ -22,7 +22,7 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/pitch-model
+  IMAGE_NAME: ${{ github.repository_owner }}/pitch
   # The uv version the Dockerfile uses, so CI and the image resolve alike.
   UV_VERSION: 0.13.9
 
@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: server/pitch-model
+        working-directory: server/pitch
 
     steps:
       - name: Checkout
@@ -58,7 +58,7 @@ jobs:
         run: uv run pytest -q
 
   image:
-    name: Build and push ghcr.io/${{ github.repository_owner }}/pitch-model
+    name: Build and push ghcr.io/${{ github.repository_owner }}/pitch
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -82,7 +82,7 @@ jobs:
       - name: Read the service version
         id: version
         run: |
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' server/pitch-model/pyproject.toml | head -1)"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' server/pitch/pyproject.toml | head -1)"
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -99,7 +99,7 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          context: server/pitch-model
+          context: server/pitch
           # CPU torch ships for both, so the same image runs on the cluster and
           # on an Apple-silicon machine running containers locally.
           platforms: linux/amd64,linux/arm64

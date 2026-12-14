@@ -9,7 +9,7 @@ data/
 .git/
 .agents/
 fixtures/
-server/pitch-model/
+server/pitch/
 scripts/
 providers/
 test/

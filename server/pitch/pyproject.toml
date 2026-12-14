@@ -1,5 +1,5 @@
 [project]
-name = "pitch-model"
+name = "pitch"
 version = "0.1.0"
 description = "RMVPE pitch line for a song, behind HTTP"
 # Capped where the pinned torch stops publishing wheels (cp312, cp313): a newer
@@ -46,7 +46,7 @@ explicit = true
 torch = { index = "pytorch-cpu" }
 
 [tool.hatch.build.targets.wheel]
-packages = ["pitch_model"]
+packages = ["pitch"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

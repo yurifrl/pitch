@@ -1,4 +1,4 @@
-# pitch-model: the RMVPE pitch line for a song, behind HTTP.
+# pitch: the RMVPE pitch line for a song, behind HTTP.
 #
 # Ordinary CPU. The model is 180 MB and a song's pitch line takes a few seconds
 # on a couple of cores, so the image carries torch's CPU wheel: no CUDA base, no
@@ -18,7 +18,7 @@ ENV PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
-    PITCH_MODEL_PATH=/models/rmvpe.pt \
+    PITCH_WEIGHTS_PATH=/models/rmvpe.pt \
     PITCH_DEVICE=cpu
 
 RUN apt-get update \
@@ -40,7 +40,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 RUN uv sync --no-dev --no-install-project
 
-COPY pitch_model ./pitch_model
+COPY pitch ./pitch
 RUN uv sync --no-dev
 
 RUN mkdir -p /models \
@@ -53,4 +53,4 @@ USER 1000
 
 EXPOSE 8000
 # The secret is required, so the container refuses to start without one.
-CMD ["python", "-m", "pitch_model"]
+CMD ["python", "-m", "pitch"]

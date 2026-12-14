@@ -67,7 +67,7 @@ def load_estimator(settings: Settings) -> EstimatorLike:
 
 def create_app(settings: Settings, estimator: EstimatorLike | None = None) -> FastAPI:
     """The app, with `estimator` served when one is given."""
-    app = FastAPI(title="pitch-model", version="1")
+    app = FastAPI(title="pitch", version="1")
     app.state.estimator = estimator
 
     @app.exception_handler(_Refused)

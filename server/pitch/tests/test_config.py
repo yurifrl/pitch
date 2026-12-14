@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from pitch_model.config import ConfigError, Settings
+from pitch.config import ConfigError, Settings
 
 
 def test_refuses_to_start_without_a_secret() -> None:
