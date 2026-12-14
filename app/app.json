@@ -11,7 +11,8 @@
       "bundleIdentifier": "space.syscd.pitch",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
-      }
+      },
+      "buildNumber": "1"
     },
     "android": {
       "package": "space.syscd.pitch",
@@ -37,6 +38,18 @@
     "experiments": {
       "typedRoutes": true
     },
-    "icon": "./assets/icon.png"
+    "icon": "./assets/icon.png",
+    "version": "0.1.0",
+    "owner": "yurifrl",
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "dbc7c06f-ee37-42f8-b2f4-7aae566ec69c"
+      }
+    }
   }
 }
