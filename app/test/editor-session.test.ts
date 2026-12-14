@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { openSession } from "../src/editor/session";
+import { songTime } from "../src/editor/time";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
 import { BASE, SECRET, fakeServer, sampleChart } from "./fakes";
@@ -146,5 +147,14 @@ describe("the editor's draft", () => {
     await session.flush();
     expect(session.error()).toBeNull();
     expect((await read(fs, SONG_FILES.draft)).phrases[0].syllables[1].notes[0].midi).toBe(64);
+  });
+});
+
+describe("songTime", () => {
+  test("says a song time to the hundredth, with a comma", () => {
+    expect(songTime(74.62)).toBe("1:14,62");
+    expect(songTime(75.05)).toBe("1:15,05");
+    expect(songTime(0)).toBe("0:00,00");
+    expect(songTime(59.999)).toBe("1:00,00");
   });
 });
