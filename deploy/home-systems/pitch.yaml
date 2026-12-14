@@ -1,26 +1,21 @@
-# ArgoCD Application for the pitch service.
+# ArgoCD Application for pitch: the web page and the note service.
 #
 # Copy to home-systems/k8s/applications/pitch.yaml and let ArgoCD pick it
-# up. The image is built by .github/workflows/pitch.yml in this repo and
-# pushed to ghcr.io/yurifrl/pitch, multi-arch (linux/amd64 and
-# linux/arm64): the service runs on the CPU, so no node class or GPU runtime is
-# involved and the same image runs on a laptop with Apple containers.
+# up. Two images, both built in this repo and pushed multi-arch (linux/amd64
+# and linux/arm64): ghcr.io/yurifrl/pitch, the note service
+# (.github/workflows/pitch.yml), and ghcr.io/yurifrl/pitch-web, the app's web
+# build (.github/workflows/pitch-web.yml). The note service runs on the CPU, so
+# no node class or GPU runtime is involved.
 #
-# The tag below is pinned to the service version in
+# The note service's tag is pinned to the version in
 # server/pitch/pyproject.toml. `latest` and the commit SHA are published
 # alongside it; bump both places together to roll the cluster.
 #
-# The support chart attaches every VirtualService to all three gateways, so the
-# one host name answers on four domains and the gateway decides who reaches it:
-#   pitch.syscd.live / .syscd.xyz  -> istio-system/cloudflare, whose
-#       external-dns annotation points at a Cloudflare Tunnel (cfargotunnel.com),
-#       i.e. reachable from the internet;
-#   pitch.syscd.space              -> istio-system/tailscale; *.syscd.space
-#       resolves to the gateway's MetalLB VIP 192.168.68.201, a private address,
-#       so it works from the LAN and from the tailnet via the subnet router;
-#   pitch.syscd.dev                -> istio-system/dev.
-# Nothing authenticates in front of any of them, so X-Pitch-Secret is the whole
-# of the access control: give it a long random value.
+# pitch.syscd.space is the web page. The support chart attaches every
+# VirtualService to all three gateways; only the `tailscale` one gets a route
+# (the LAN and the tailnet), so the same host on the cloudflare and dev
+# gateways answers 404. The note service has no outside address at all: the
+# song server calls it inside the cluster, with X-Pitch-Secret.
 #
 # The secret: an ExternalSecret reads 1Password item `pitch` (vault
 # `kubernetes`, the onepassword ClusterSecretStore) and takes the field
@@ -117,12 +112,58 @@ spec:
                 limits:
                   cpu: "2"
                   memory: 2Gi
+            # The app's web build: the Expo export behind nginx, built by
+            # .github/workflows/pitch-web.yml. No secret and no state; the tag
+            # is the commit, bump it to roll out.
+            - name: web
+              replicas: 1
+              image:
+                repository: ghcr.io/yurifrl/pitch-web
+                tag: 2218a2e640ef4027cdac17a775574f43d0195ea1
+                pullPolicy: IfNotPresent
+              containerPort: 8080
+              # nginx-unprivileged runs as uid 101.
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 101
+                runAsGroup: 101
+              readinessProbe:
+                httpGet:
+                  path: /health
+                  port: http
+                periodSeconds: 10
+              livenessProbe:
+                httpGet:
+                  path: /health
+                  port: http
+                periodSeconds: 30
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
           services:
             - name: pitch
               port: 8000
+            - name: web
+              port: 8080
+          # pitch.syscd.space is the web page, and only on the `tailscale`
+          # gateway (the LAN and the tailnet), like the song server it calls.
+          # The note service has no outside address: the song server reaches it
+          # inside the cluster.
           virtualServices:
             - name: pitch
               service:
-                name: pitch
+                name: web
                 namespace: pitch
-                port: 8000
+                port: 8080
+              http:
+                - match:
+                    - gateways:
+                        - istio-system/tailscale
+                  route:
+                    - destination:
+                        host: web.pitch.svc.cluster.local
+                        port:
+                          number: 8080

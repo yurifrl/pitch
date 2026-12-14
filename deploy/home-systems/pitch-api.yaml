@@ -115,9 +115,9 @@ spec:
                 - name: DATA_DIR
                   value: /data
                 # The one browser page allowed to call the service: the web
-                # build (pitch-web.yaml). The phone app sends no Origin.
+                # build (pitch.yaml). The phone app sends no Origin.
                 - name: CORS_ORIGINS
-                  value: https://pitch-web.syscd.space
+                  value: https://pitch.syscd.space
                 - name: PORT
                   value: "8080"
                 # The defaults, spelled out so a change is a diff and not a
