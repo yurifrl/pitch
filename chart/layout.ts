@@ -669,3 +669,54 @@ export function screenWords(phrase: ChartPhrase, screen: Screen): Array<[string,
   }
   return words;
 }
+
+/** The line drawn past a syllable's text: a held note's stretch, or a melisma's steps. */
+export interface SyllableLine {
+  kind: "stretch" | "melisma";
+  /** Where the line starts (past the text and its "?") and ends. */
+  lx0: number;
+  lx1: number;
+  /** The row the line starts on. */
+  y: number;
+  /** SVG path of the whole line. */
+  path: string;
+  /** The dots at either end of each melisma step; none for a stretch. */
+  dots: Array<[number, number]>;
+}
+
+/**
+ * The line past a syllable's text, as the mock draws "luz" and "gar": level on
+ * each note's row, then a short curve to the next, each step where its note
+ * starts and kept inside the room so the line never runs back over the word.
+ * Null when the syllable has no line or no room for one.
+ */
+export function syllableLine(screen: Screen, syllable: ScreenSyllable): SyllableLine | null {
+  const reach = syllable.box.x + syllable.box.width;
+  const fromText = syllable.box.x + syllable.textWidth + (syllable.unsure ? syllable.marker : 0) + 4;
+  const first = syllable.notes[0];
+  if (first === undefined) return null;
+  if (syllable.notes.length > 1 && reach - fromText > 12) {
+    const lx0 = fromText;
+    const lx1 = reach - 2;
+    const k = syllable.notes.length - 1;
+    const r = Math.min(14, (lx1 - lx0) / (2 * k + 1));
+    let path = `M${lx0},${first.y}`;
+    const dots: Array<[number, number]> = [];
+    for (let i = 1; i <= k; i += 1) {
+      const lo = lx0 + r + (i - 1) * 2 * r;
+      const hi = Math.max(lo, lx1 - r - (k - i) * 2 * r);
+      const at = Math.min(Math.max(timeToX(screen, syllable.notes[i]!.start), lo), hi);
+      const fromY = syllable.notes[i - 1]!.y;
+      const toY = syllable.notes[i]!.y;
+      const toX = at + (r * 10) / 14;
+      path += ` L${at - r},${fromY} C${at},${fromY} ${at - (r * 4) / 14},${toY} ${toX},${toY}`;
+      dots.push([at - r, fromY], [toX, toY]);
+    }
+    path += ` L${lx1},${syllable.notes.at(-1)!.y}`;
+    return { kind: "melisma", lx0, lx1, y: first.y, path, dots };
+  }
+  if (syllable.connector > 0 && reach - fromText > 8) {
+    return { kind: "stretch", lx0: fromText, lx1: reach, y: first.y, path: `M${fromText},${first.y} L${reach},${first.y}`, dots: [] };
+  }
+  return null;
+}

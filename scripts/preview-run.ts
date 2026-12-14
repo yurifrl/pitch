@@ -12,7 +12,7 @@ import { mkdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { excerptWindow, sliceChart, sliceFrames, type ExcerptWindow } from "../chart/excerpt";
-import { estimateTextWidth, isUnsure, layoutPhrase, lineWords, phraseMarks, pitchPolylines, screenWords } from "../chart/layout";
+import { estimateTextWidth, isUnsure, layoutPhrase, lineWords, phraseMarks, pitchPolylines, screenWords, syllableLine } from "../chart/layout";
 import { UNSURE_CONFIDENCE, type SongChart } from "../chart/types";
 import { framesOf, readAnswer } from "../pitch/client";
 import { cutExcerpt } from "./audio";
@@ -156,6 +156,7 @@ export async function runPreview(run: PreviewRun): Promise<{ result: PreviewAnsw
         x: syllable.box.x,
         width: syllable.box.width,
         baseline: syllable.box.baseline,
+        line: syllableLine(screen, syllable),
       }));
       return {
         start: screen.start,

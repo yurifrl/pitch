@@ -7,6 +7,7 @@ import {
   layoutPhrase,
   lineWords,
   pitchPolylines,
+  syllableLine,
   timeToX,
   type MeasureText,
   type PhraseLayout,
@@ -319,3 +320,43 @@ describe("pitchPolylines", () => {
 function rootName(name: string): string {
   return name.replace("♯", "");
 }
+
+describe("syllableLine", () => {
+  test("a held note stretches level from past its text to the end of its box", () => {
+    const phrase = line([60, 62]);
+    phrase.syllables[0] = word("luz", 0, 60, { seconds: 1.2 });
+    phrase.syllables[1] = word("vai", 1.25, 62);
+    const screen = only(layoutPhrase(phrase, measure));
+    const held = screen.syllables[0]!;
+    const drawn = syllableLine(screen, held)!;
+    expect(drawn.kind).toBe("stretch");
+    expect(drawn.lx0).toBeCloseTo(held.box.x + held.textWidth + 4, 6);
+    expect(drawn.lx1).toBeCloseTo(held.box.x + held.box.width, 6);
+    expect(drawn.y).toBe(held.notes[0]!.y);
+    expect(drawn.dots).toEqual([]);
+    expect(syllableLine(screen, screen.syllables[1]!)).toBeNull();
+  });
+
+  test("a melisma steps from row to row inside its room, a dot at each end of the step", () => {
+    const phrase = line([57]);
+    phrase.syllables[0] = {
+      ...word("gar", 0, 57, { seconds: 0.8 }),
+      notes: [
+        { midi: 57, start: 0, end: 0.4 },
+        { midi: 55, start: 0.4, end: 0.8 },
+      ],
+    };
+    const screen = only(layoutPhrase(phrase, measure));
+    const sung = screen.syllables[0]!;
+    const drawn = syllableLine(screen, sung)!;
+    expect(drawn.kind).toBe("melisma");
+    expect(drawn.dots).toHaveLength(2);
+    expect(drawn.dots[0]![1]).toBe(sung.notes[0]!.y);
+    expect(drawn.dots[1]![1]).toBe(sung.notes[1]!.y);
+    for (const [x] of drawn.dots) {
+      expect(x).toBeGreaterThanOrEqual(drawn.lx0);
+      expect(x).toBeLessThanOrEqual(drawn.lx1);
+    }
+    expect(drawn.path.startsWith(`M${drawn.lx0},${sung.notes[0]!.y}`)).toBe(true);
+  });
+});

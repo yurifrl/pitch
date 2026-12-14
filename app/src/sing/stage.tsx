@@ -12,7 +12,7 @@
 import { memo } from "react";
 import Svg, { Circle, G, Line, Path, Rect, Text as SvgText } from "react-native-svg";
 
-import { MARKER_FONT, MARKER_GAP, STAGE, timeToX, type Screen, type ScreenSyllable } from "../shared/chart";
+import { MARKER_FONT, MARKER_GAP, STAGE, syllableLine, timeToX, type ScreenSyllable } from "../shared/chart";
 import { color, font } from "../ui/theme";
 import { activeSyllable as activeOf, type PhraseView } from "./display";
 import type { Colour } from "./scoring";
@@ -35,42 +35,6 @@ export function smooth(points: readonly Point[]): string {
     d += ` C${p1[0] + (p2[0] - p0[0]) / 6},${p1[1] + (p2[1] - p0[1]) / 6} ${p2[0] - (p3[0] - p1[0]) / 6},${p2[1] - (p3[1] - p1[1]) / 6} ${p2[0]},${p2[1]}`;
   }
   return d;
-}
-
-/**
- * The steps of a melisma in the room past its text: level on each note's row,
- * then a short curve to the next, kept inside the room so the line never runs
- * back over the word. Each step: from x, from y, to x, to y, the step's x.
- */
-function steps(screen: Screen, syllable: ScreenSyllable, lx0: number, lx1: number): Array<[number, number, number, number, number]> {
-  const k = syllable.notes.length - 1;
-  const r = Math.min(14, (lx1 - lx0) / (2 * k + 1));
-  const out: Array<[number, number, number, number, number]> = [];
-  for (let i = 1; i <= k; i += 1) {
-    const lo = lx0 + r + (i - 1) * 2 * r;
-    const hi = Math.max(lo, lx1 - r - (k - i) * 2 * r);
-    const at = Math.min(Math.max(timeToX(screen, syllable.notes[i]!.start), lo), hi);
-    out.push([at - r, syllable.notes[i - 1]!.y, at + (r * 10) / 14, syllable.notes[i]!.y, at]);
-  }
-  return out;
-}
-
-function melismaPath(screen: Screen, syllable: ScreenSyllable, lx0: number, lx1: number): string {
-  const r = Math.min(14, (lx1 - lx0) / (2 * (syllable.notes.length - 1) + 1));
-  let d = `M${lx0},${syllable.notes[0]!.y}`;
-  for (const p of steps(screen, syllable, lx0, lx1)) {
-    d += ` L${p[0]},${p[1]} C${p[4]},${p[1]} ${p[4] - (r * 4) / 14},${p[3]} ${p[2]},${p[3]}`;
-  }
-  return `${d} L${lx1},${syllable.notes.at(-1)!.y}`;
-}
-
-/** Where a syllable's line runs: past its text and its "?", to the end of its box. */
-function lineOf(syllable: ScreenSyllable): { lx0: number; lx1: number; kind: "melisma" | "stretch" } | null {
-  const reach = syllable.box.x + syllable.box.width;
-  const fromText = syllable.box.x + syllable.textWidth + (syllable.unsure ? syllable.marker : 0) + 4;
-  if (syllable.notes.length > 1 && reach - fromText > 12) return { lx0: fromText, lx1: reach - 2, kind: "melisma" };
-  if (syllable.connector > 0 && reach - fromText > 8) return { lx0: fromText, lx1: reach, kind: "stretch" };
-  return null;
 }
 
 /** The rows, the target row and the gutter: what stays put while a phrase is on show. */
@@ -165,9 +129,8 @@ const Words = memo(function Words({ view, screen, paints, active }: { view: Phra
         const paint = list[i] ?? "up";
         const fill = fillOf(paint);
         const size = syllable.onStrip ? stage.stripFont : stage.fontSize;
-        const line = lineOf(syllable);
+        const line = syllableLine(shown, syllable);
         const on = i === active;
-        const centre = syllable.notes[0]?.y ?? syllable.box.baseline;
         return (
           <G key={syllable.index}>
             {/* The preview's dark outline (`paint-order: stroke`), drawn as a copy under the word, so the voice line never crosses a letter. */}
@@ -212,15 +175,14 @@ const Words = memo(function Words({ view, screen, paints, active }: { view: Phra
             ) : null}
             {line?.kind === "melisma" ? (
               <G>
-                <Path d={melismaPath(shown, syllable, line.lx0, line.lx1)} fill="none" stroke={fill} strokeWidth={on ? 3.5 : 2.2} strokeLinecap="round" strokeLinejoin="round" strokeOpacity={0.8} />
-                {steps(shown, syllable, line.lx0, line.lx1).flatMap((p, k) => [
-                  <Circle key={`a${k}`} cx={p[0]} cy={p[1]} r={2.6} fill={fill} />,
-                  <Circle key={`b${k}`} cx={p[2]} cy={p[3]} r={2.6} fill={fill} />,
-                ])}
+                <Path d={line.path} fill="none" stroke={fill} strokeWidth={on ? 3.5 : 2.2} strokeLinecap="round" strokeLinejoin="round" strokeOpacity={0.8} />
+                {line.dots.map(([cx, cy], k) => (
+                  <Circle key={k} cx={cx} cy={cy} r={2.6} fill={fill} />
+                ))}
               </G>
             ) : null}
             {line?.kind === "stretch" ? (
-              <Line x1={line.lx0} x2={line.lx1} y1={centre} y2={centre} stroke={on ? INK_UP : fill} strokeWidth={on ? 3.5 : 2.2} strokeLinecap="round" strokeOpacity={0.75} />
+              <Line x1={line.lx0} x2={line.lx1} y1={line.y} y2={line.y} stroke={on ? INK_UP : fill} strokeWidth={on ? 3.5 : 2.2} strokeLinecap="round" strokeOpacity={0.75} />
             ) : null}
           </G>
         );
@@ -259,7 +221,7 @@ export function Stage({ view, screen, t, colours, voice, voiceY, width }: StageP
   if (sung !== null && voiceY !== null && x < sung.box.x + sung.textWidth) {
     dotX = sung.box.x + sung.textWidth + (sung.unsure ? sung.marker : 0) + 8;
   }
-  const line = sung === null ? null : lineOf(sung);
+  const line = sung === null ? null : syllableLine(shown, sung);
   const sungColour = sung === null ? null : (colours[sung.index] ?? null);
   const glowHeight = Math.min(44, stage.fontSize * 2);
   const centre = sung?.notes[0]?.y ?? null;
