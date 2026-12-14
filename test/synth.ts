@@ -35,9 +35,12 @@ export const VOICE_HARMONICS: readonly number[] = [0.5, 1, 0.6, 0.4, 0.25, 0.15]
 
 /**
  * A periodic tone at `hz`, with optional harmonics and vibrato. Phase is
- * accumulated per sample, so vibrato bends the pitch without clicks.
+ * accumulated per sample, so vibrato bends the pitch without clicks, and so
+ * does a pitch that changes: `hz` may be a function of time in seconds, e.g.
+ * a step from one note to the next.
  */
-export function tone(hz: number, options: ToneOptions): Float32Array {
+export function tone(hz: number | ((t: number) => number), options: ToneOptions): Float32Array {
+  const hzAt = typeof hz === "number" ? () => hz : hz;
   const { sampleRate, seconds, amplitude = 0.5, harmonics = [1], vibratoHz = 0, vibratoCents = 0 } = options;
   const length = Math.round(sampleRate * seconds);
   const out = new Float32Array(length);
@@ -46,7 +49,7 @@ export function tone(hz: number, options: ToneOptions): Float32Array {
   for (let i = 0; i < length; i++) {
     const t = i / sampleRate;
     const bend = vibratoHz > 0 ? 2 ** ((vibratoCents * Math.sin(2 * Math.PI * vibratoHz * t)) / 1200) : 1;
-    phase += (2 * Math.PI * hz * bend) / sampleRate;
+    phase += (2 * Math.PI * hzAt(t) * bend) / sampleRate;
     let sample = 0;
     for (let h = 0; h < harmonics.length; h++) sample += harmonics[h]! * Math.sin((h + 1) * phase);
     out[i] = (amplitude * sample) / total;

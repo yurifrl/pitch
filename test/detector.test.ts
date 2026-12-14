@@ -96,6 +96,46 @@ describe("PitchDetector", () => {
     for (const reading of readAll(signal, sampleRate)) expect(Math.abs(centsFrom(reading!, 262))).toBeLessThan(10);
   });
 
+  test("a note change inside a frame reads as one note or the other, in some octave, never between", () => {
+    // Known and accepted: a frame across a fifth (220 -> 330 Hz) is periodic at
+    // their common subharmonic, 110 Hz, and reads it for up to three frames.
+    // That is the first note an octave down, which the scorer and the
+    // smoother both fold back, so the test asks for the note, not the octave.
+    const pitchClassCents = (reading: PitchReading, hz: number) => {
+      const c = centsFrom(reading, hz);
+      return Math.abs(c - 1200 * Math.round(c / 1200));
+    };
+    for (const sampleRate of RATES) {
+      for (const [from, to] of [
+        [220, 330],
+        [330, 247],
+        [196, 392],
+        [392, 196],
+      ] as const) {
+        const signal = tone((t) => (t < 0.25 ? from : to), { sampleRate, seconds: 0.5, harmonics: VOICE_HARMONICS });
+        const readings = readAll(signal, sampleRate);
+        const frame = frameSizeFor(sampleRate) / sampleRate;
+        readings.forEach((reading, i) => {
+          const start = i * 0.01;
+          const spans = start < 0.25 && start + frame > 0.25;
+          if (!spans) {
+            // Whole frames on one note read it.
+            expect(Math.abs(centsFrom(reading!, start + frame <= 0.25 ? from : to))).toBeLessThan(5);
+            return;
+          }
+          if (reading === null) return; // unvoiced is fine across the change
+          expect(Math.min(pitchClassCents(reading, from), pitchClassCents(reading, to))).toBeLessThan(20);
+          // And never further than an octave below the lower note, or above the higher.
+          expect(reading.hz).toBeGreaterThan(Math.min(from, to) / 2 - 1);
+          expect(reading.hz).toBeLessThan(Math.max(from, to) + 1);
+        });
+        // Not everything across the change is dropped: some frames are read.
+        const across = readings.filter((r, i) => r !== null && i * 0.01 < 0.25 && i * 0.01 + frame > 0.25);
+        expect(across.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
   test("reads through a DC offset, and a DC offset alone is silence", () => {
     for (const sampleRate of RATES) {
       const readings = readAll(sine(220, sampleRate, 0.3, 0.2).map((sample) => sample + 0.05), sampleRate);
