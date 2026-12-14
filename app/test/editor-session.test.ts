@@ -114,6 +114,18 @@ describe("the editor's draft", () => {
     expect(await library.chart("job-1")).toEqual(sampleChart());
   });
 
+  test("an edit made while Pronto saves is refused, so the draft never comes back", async () => {
+    const { fs, library } = await phone();
+    const session = await openSession(library, "job-1");
+    session.apply({ type: "transpose", at: min, note: 0, by: 1 });
+    const done = session.finish();
+    session.apply({ type: "nudge", at: min, edge: "end", steps: -1 });
+    await done;
+    await session.flush();
+    expect(await fs.read("job-1", SONG_FILES.draft)).toBeNull();
+    expect((await library.chart("job-1")).phrases[0]!.syllables[1]!.end).toBe(0.8);
+  });
+
   test("a draft that cannot be read is not resumed", async () => {
     const { fs, library } = await phone();
     await fs.write("job-1", SONG_FILES.draft, "{ half a dra");

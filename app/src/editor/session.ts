@@ -26,7 +26,7 @@ export interface EditorSession {
   error(): Error | null;
   /** Resolves once every change so far is in the draft. */
   flush(): Promise<void>;
-  /** "Pronto": the chart written as the song's, the draft gone. */
+  /** "Pronto": the chart written as the song's, the draft gone. Edits are refused from here on. */
   finish(): Promise<SongMeta | null>;
   /** For `useSyncExternalStore`. */
   subscribe(listener: () => void): () => void;
@@ -69,8 +69,11 @@ export function createSession(library: Library, id: string, saved: SongChart, dr
       });
   };
 
+  /** Set by "Pronto": an edit after it would race the save and bring the draft back. */
+  let closed = false;
+
   const change = (next: History) => {
-    if (next === history) return;
+    if (closed || next === history) return;
     history = next;
     persist();
     notify();
@@ -87,18 +90,28 @@ export function createSession(library: Library, id: string, saved: SongChart, dr
     error: () => failure,
     flush: () => writing,
     async finish() {
-      await writing;
-      // Undone back to the saved chart still leaves a draft to clear away.
-      if (!drafted) return null;
-      const meta = await library.saveChart(id, history.present);
-      saved = history.present;
-      drafted = false;
-      notify();
-      return meta;
+      closed = true;
+      try {
+        return await save();
+      } catch (caught) {
+        closed = false;
+        throw caught;
+      }
     },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
   };
+
+  async function save(): Promise<SongMeta | null> {
+    await writing;
+    // Undone back to the saved chart still leaves a draft to clear away.
+    if (!drafted) return null;
+    const meta = await library.saveChart(id, history.present);
+    saved = history.present;
+    drafted = false;
+    notify();
+    return meta;
+  }
 }

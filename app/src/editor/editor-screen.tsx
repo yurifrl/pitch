@@ -152,7 +152,8 @@ function Editor({ session, title, videoUri }: { session: EditorSession; title: s
   };
 
   const edit = (op: EditOp) => session.apply(op);
-  const can = (op: EditOp) => canEdit(chart, op);
+  // Nothing edits while "Pronto" saves: the session refuses it, and the buttons say so.
+  const can = (op: EditOp) => saving !== "saving" && canEdit(chart, op);
 
   const finish = async () => {
     setSaving("saving");
@@ -314,7 +315,7 @@ function Editor({ session, title, videoUri }: { session: EditorSession; title: s
         <View style={styles.foot}>
           <Pressable
             accessibilityRole="button"
-            disabled={!session.canUndo()}
+            disabled={!session.canUndo() || saving === "saving"}
             onPress={() => session.undo()}
             style={({ pressed }) => [styles.btn, styles.undo, !session.canUndo() && styles.disabled, pressed && styles.pressed]}
           >
