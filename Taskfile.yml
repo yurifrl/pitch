@@ -48,10 +48,5 @@ tasks:
           echo "task release:app needs a clean tree: commit the changes to tracked files first" >&2
           exit 1
         fi
-      - |
-        set -e
-        out="$(mktemp -d)/pitch.ipa"
-        BUN_CONFIG_REGISTRY=https://registry.npmjs.org/ NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ \
-          eas build --platform ios --profile production --local --non-interactive --output "$out"
-        eas submit --platform ios --profile production --non-interactive --path "$out"
-        rm -f "$out"
+      - eas build --platform ios --profile production --local --non-interactive --output pitch.ipa
+      - eas submit --platform ios --profile production --non-interactive --path pitch.ipa

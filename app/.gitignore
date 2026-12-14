@@ -6,3 +6,4 @@ shots/
 ios/
 android/
 expo-env.d.ts
+*.ipa
