@@ -7,8 +7,8 @@
 
 import type { ApiFailure } from "./client";
 
-/** The server's codes, the client's two, and the phone's own. */
-export type AppFailure = ApiFailure | "storage" | "missing_settings";
+/** The server's codes, the client's two, and the phone's own three. */
+export type AppFailure = ApiFailure | "storage" | "missing_settings" | "app_outdated";
 
 const SENTENCES: Record<AppFailure, string> = {
   youtube_blocked:
@@ -29,6 +29,7 @@ const SENTENCES: Record<AppFailure, string> = {
   bad_answer: "O servidor respondeu algo que o app não entende. Confira o endereço em Ajustes.",
   storage: "Não deu para guardar a música no aparelho. Confira se há espaço livre.",
   missing_settings: "Falta a senha do servidor ou a chave da ElevenLabs. Preencha em Ajustes.",
+  app_outdated: "A música ficou pronta num formato que esta versão do app não lê. Atualize o app: ela continua guardada no servidor.",
 };
 
 export function failureSentence(failure: AppFailure): string {

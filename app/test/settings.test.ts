@@ -69,7 +69,7 @@ describe("the server check", () => {
 
 describe("failure sentences", () => {
   test("say every code the server defines in Portuguese", () => {
-    const all: AppFailure[] = [...ERROR_CODES, "network", "bad_answer", "storage", "missing_settings"];
+    const all: AppFailure[] = [...ERROR_CODES, "network", "bad_answer", "storage", "missing_settings", "app_outdated"];
     const sentences = new Set(all.map(failureSentence));
     expect(sentences.size).toBe(all.length);
     for (const sentence of sentences) {
