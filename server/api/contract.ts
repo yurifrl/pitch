@@ -14,10 +14,54 @@ export const SECRET_HEADER = "X-Pitch-Secret";
 /** The caller's ElevenLabs key, on the one request that needs it. */
 export const KEY_HEADER = "X-ElevenLabs-Key";
 
+/**
+ * The job id the phone proposes on `POST /songs`, so it knows the id before
+ * the answer arrives: a song killed mid-upload can still be found and
+ * cancelled. Optional; without it the server mints one. Either way a UUID.
+ */
+export const JOB_ID_HEADER = "X-Pitch-Job-Id";
+
+/** The only shape a job id has: `crypto.randomUUID()`, lowercase. */
+const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function isJobId(value: unknown): value is string {
+  return typeof value === "string" && JOB_ID.test(value);
+}
+
+/**
+ * The upload cap, in the unit both sides say it in: the server's
+ * `MAX_UPLOAD_MB` counts mebibytes, and the phone writes the same number.
+ */
+export const UPLOAD_MB_BYTES = 1_048_576;
+/** `MAX_UPLOAD_MB` when the server is not told otherwise. */
+export const DEFAULT_MAX_UPLOAD_MB = 200;
+export const DEFAULT_MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_MB * UPLOAD_MB_BYTES;
+
+/** Bytes in the upload's unit, "200 MB", the way the server's refusal says it. */
+export function uploadMegabytes(bytes: number): string {
+  return `${Math.max(0, Math.round(bytes / UPLOAD_MB_BYTES))} MB`;
+}
+
 /** Every state a job passes through, in order, then the one it may end in instead. */
 export const JOB_STATUSES = ["queued", "fetching", "timing", "pitch", "building", "done", "failed"] as const;
 
 export type JobStatus = (typeof JOB_STATUSES)[number];
+
+/** The steps a job walks, in order: also the scale its `progress` is measured on. */
+const PROGRESS_STEPS = ["queued", "fetching", "timing", "pitch", "building", "done"] as const satisfies readonly JobStatus[];
+
+export type ProgressStep = (typeof PROGRESS_STEPS)[number];
+
+/** What `progress` says for a job that has reached `step`: queued 0, each step 1/5 more, done 1. */
+export function jobProgress(step: ProgressStep): number {
+  return PROGRESS_STEPS.indexOf(step) / (PROGRESS_STEPS.length - 1);
+}
+
+/** The furthest step a `progress` stands for, the inverse of `jobProgress`: where a failed job stopped. */
+export function stepAtProgress(progress: number): ProgressStep {
+  const at = Math.round(Math.max(0, Math.min(1, progress)) * (PROGRESS_STEPS.length - 1));
+  return PROGRESS_STEPS[at] ?? "queued";
+}
 
 /**
  * The codes the phone shows. The set is closed: a job's failure carries one of

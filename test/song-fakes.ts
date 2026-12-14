@@ -22,6 +22,7 @@ import {
   type SongFetcher,
   type StoreFile,
 } from "../server/api/jobs";
+import { DEFAULT_MAX_UPLOAD_BYTES } from "../server/api/contract";
 import type { LyricTimer, TimingResult } from "../timing/types";
 
 export const ROOT = resolve(import.meta.dir, "..");
@@ -35,7 +36,7 @@ export const SONG_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 
 export const LIMITS: Limits = {
   maxSeconds: 600,
-  maxUploadBytes: 200 * 1024 * 1024,
+  maxUploadBytes: DEFAULT_MAX_UPLOAD_BYTES,
   maxQueued: 3,
   ttlMs: 24 * 60 * 60 * 1000,
   fetchBudgetMs: 15 * 60_000,

@@ -1,6 +1,7 @@
 /**
  * The web preview's stand-in for a phone with songs on it and a server behind
- * it. Only the web build uses it, and only when the page is opened with
+ * it. Only a development web build uses it (`services.tsx` requires it behind
+ * `__DEV__`, so production bundles leave it out), and only when the page is opened with
  * `?demo`: the screenshots compared against the mocks are taken that way, since
  * the web has neither the phone's file system nor its secure storage.
  *
@@ -12,7 +13,7 @@
 
 import type { FetchLike } from "./api/client";
 import type { SongChart } from "./shared/chart";
-import { SECRET_HEADER, type JobStatus, type JobView } from "./shared/contract";
+import { SECRET_HEADER, jobProgress, type JobView, type ProgressStep } from "./shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
 import { SETTING_KEYS, type SecretStore } from "./settings/settings";
@@ -21,9 +22,16 @@ export function isDemo(): boolean {
   return typeof window !== "undefined" && typeof window.location !== "undefined" && /[?&]demo\b/.test(window.location.search);
 }
 
+/** Demo songs are named like real ones, by a UUID: the library reads no other folder. */
+function demoId(n: number): string {
+  return `d0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+}
+
+const DOMINGO = demoId(5);
+
 const DEMO_SECRET = "demo-server-password";
 const STEP_MS = 4000;
-const STEPS: JobStatus[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
+const STEPS: ProgressStep[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
 
 function chartOf(title: string, duration: number): SongChart {
   return {
@@ -36,10 +44,10 @@ function chartOf(title: string, duration: number): SongChart {
 }
 
 const READY: { id: string; meta: Omit<SongMeta, "version" | "language" | "octaveShift">; mb: number }[] = [
-  { id: "sereno", meta: { title: "Sereno de abril", duration: 201, unsure: 4, addedAt: "2026-12-12T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 19 },
-  { id: "vem", meta: { title: "Vem que a luz", duration: 228, unsure: 0, addedAt: "2026-12-01T09:00:00Z", bestScore: 86, lastSungAt: "2026-12-12T21:00:00Z" }, mb: 22 },
-  { id: "cidade", meta: { title: "Cidade de vidro", duration: 252, unsure: 0, addedAt: "2026-11-20T09:00:00Z", bestScore: 72, lastSungAt: "2026-12-10T21:00:00Z" }, mb: 24 },
-  { id: "noite", meta: { title: "Noite comprida", duration: 185, unsure: 0, addedAt: "2026-11-02T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 17 },
+  { id: demoId(1), meta: { title: "Sereno de abril", duration: 201, unsure: 4, addedAt: "2026-12-12T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 19 },
+  { id: demoId(2), meta: { title: "Vem que a luz", duration: 228, unsure: 0, addedAt: "2026-12-01T09:00:00Z", bestScore: 86, lastSungAt: "2026-12-12T21:00:00Z" }, mb: 22 },
+  { id: demoId(3), meta: { title: "Cidade de vidro", duration: 252, unsure: 0, addedAt: "2026-11-20T09:00:00Z", bestScore: 72, lastSungAt: "2026-12-10T21:00:00Z" }, mb: 24 },
+  { id: demoId(4), meta: { title: "Noite comprida", duration: 185, unsure: 0, addedAt: "2026-11-02T09:00:00Z", bestScore: null, lastSungAt: null }, mb: 17 },
 ];
 
 /** Puts four sung songs and one being made on the preview's phone. */
@@ -50,7 +58,7 @@ export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> 
     await fs.write(song.id, SONG_FILES.meta, JSON.stringify(meta));
     await fs.write(song.id, SONG_FILES.chart, JSON.stringify(chartOf(meta.title, meta.duration)));
   }
-  const pending: PendingJob = { id: "domingo", title: "Domingo lento", startedAt: new Date().toISOString() };
+  const pending: PendingJob = { id: DOMINGO, title: "Domingo lento", startedAt: new Date().toISOString() };
   await fs.write(pending.id, SONG_FILES.job, JSON.stringify(pending));
   await secrets.setSecret(SETTING_KEYS.secret, DEMO_SECRET);
   await secrets.setSecret(SETTING_KEYS.elevenLabsKey, "sk_demo0000000000000000003f9c");
@@ -59,7 +67,7 @@ export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> 
 /** A song server in the page: each job walks the steps, `domingo` starting two steps in. */
 export function demoFetch(): FetchLike {
   const started = new Map<string, { at: number; title: string; offset: number; blocked: boolean }>([
-    ["domingo", { at: Date.now(), title: "Domingo lento", offset: 2, blocked: false }],
+    [DOMINGO, { at: Date.now(), title: "Domingo lento", offset: 2, blocked: false }],
   ]);
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   return async (input, init) => {
@@ -69,7 +77,7 @@ export function demoFetch(): FetchLike {
     const headers = new Headers(init?.headers);
     if (headers.get(SECRET_HEADER) !== DEMO_SECRET) return json(401, { error: { code: "unauthorized", message: "wrong secret" } });
     if (init?.method === "POST" && url.pathname === "/songs") {
-      const id = `demo-${started.size}`;
+      const id = demoId(100 + started.size);
       const body = typeof init.body === "string" ? (JSON.parse(init.body) as { title?: string; youtubeUrl?: string }) : {};
       const blocked = body.youtubeUrl?.includes("bloqueado00") ?? false;
       started.set(id, { at: Date.now(), title: body.title ?? "Música do YouTube", offset: 0, blocked });
@@ -90,7 +98,7 @@ export function demoFetch(): FetchLike {
       const failed: JobView = {
         id,
         status: "failed",
-        progress: 0.2,
+        progress: jobProgress("fetching"),
         title: job.title,
         duration: null,
         error: { code: "youtube_blocked", message: "YouTube refused the download from this address" },
@@ -101,7 +109,7 @@ export function demoFetch(): FetchLike {
     const view: JobView = {
       id,
       status,
-      progress: at / (STEPS.length - 1),
+      progress: jobProgress(status),
       title: job.title,
       duration: 200,
       ...(status === "done" ? { files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` } } : {}),

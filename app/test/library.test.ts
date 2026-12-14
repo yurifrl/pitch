@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { createLibrary, parseChart, summarize, SONG_FILES } from "../src/storage/library";
+import { ChartVersionError, createLibrary, parseChart, summarize, SONG_FILES } from "../src/storage/library";
 import { DownloadError, memoryFs } from "../src/storage/fs";
-import { BASE, SECRET, fakeServer, sampleChart } from "./fakes";
+import { BASE, JOB, SECRET, fakeServer, jobId, sampleChart } from "./fakes";
 
 const files = {
-  video: { url: `${BASE}/songs/job-1/video`, headers: { "X-Pitch-Secret": SECRET } },
-  chart: { url: `${BASE}/songs/job-1/chart`, headers: { "X-Pitch-Secret": SECRET } },
+  video: { url: `${BASE}/songs/${JOB}/video`, headers: { "X-Pitch-Secret": SECRET } },
+  chart: { url: `${BASE}/songs/${JOB}/chart`, headers: { "X-Pitch-Secret": SECRET } },
 };
+
+const [A, B, P, HALF] = [1, 2, 3, 4].map(jobId) as [string, string, string, string];
 
 const at = (iso: string) => () => new Date(iso);
 
@@ -21,61 +23,73 @@ describe("the song library", () => {
       return write(folder, name, text);
     };
     const library = createLibrary(fs, at("2026-12-12T10:00:00Z"));
-    await library.begin({ id: "job-1", title: "typed", startedAt: "2026-12-12T09:58:00Z" });
-    const meta = await library.save("job-1", files);
+    await library.begin({ id: JOB, title: "typed", startedAt: "2026-12-12T09:58:00Z" });
+    const meta = await library.save(JOB, files);
 
     expect(writes.at(-1)).toBe(SONG_FILES.chart);
-    expect([...fs.data.get("job-1")!.keys()].sort()).toEqual([SONG_FILES.chart, SONG_FILES.meta, SONG_FILES.video].sort());
+    expect([...fs.data.get(JOB)!.keys()].sort()).toEqual([SONG_FILES.chart, SONG_FILES.meta, SONG_FILES.video].sort());
     expect(meta).toMatchObject({ title: "Domingo lento", duration: 228, unsure: 2, bestScore: null, lastSungAt: null, octaveShift: 0 });
-    expect(await library.chart("job-1")).toEqual(sampleChart());
+    expect(await library.chart(JOB)).toEqual(sampleChart());
   });
 
   test("keeps the score beside the chart, never in it", async () => {
     const fs = memoryFs(fakeServer().fetch);
     const library = createLibrary(fs);
-    await library.save("job-1", files);
-    const chartBefore = await fs.read("job-1", SONG_FILES.chart);
+    await library.save(JOB, files);
+    const chartBefore = await fs.read(JOB, SONG_FILES.chart);
 
-    expect(await library.recordScore("job-1", 71.6, new Date("2026-12-12T20:00:00Z"))).toBe(true);
-    expect(await library.recordScore("job-1", 60, new Date("2026-12-13T20:00:00Z"))).toBe(false);
-    expect(await library.meta("job-1")).toMatchObject({ bestScore: 72, lastSungAt: "2026-12-13T20:00:00.000Z" });
-    await library.setOctaveShift("job-1", -1);
-    expect((await library.meta("job-1")).octaveShift).toBe(-1);
-    expect(await fs.read("job-1", SONG_FILES.chart)).toBe(chartBefore);
+    expect(await library.recordScore(JOB, 71.6, new Date("2026-12-12T20:00:00Z"))).toBe(true);
+    expect(await library.recordScore(JOB, 60, new Date("2026-12-13T20:00:00Z"))).toBe(false);
+    expect(await library.meta(JOB)).toMatchObject({ bestScore: 72, lastSungAt: "2026-12-13T20:00:00.000Z" });
+    await library.setOctaveShift(JOB, -1);
+    expect((await library.meta(JOB)).octaveShift).toBe(-1);
+    expect(await fs.read(JOB, SONG_FILES.chart)).toBe(chartBefore);
   });
 
   test("lists pending songs first, then the last sung", async () => {
     const fs = memoryFs(fakeServer().fetch);
     const library = createLibrary(fs, at("2026-12-01T00:00:00Z"));
-    for (const id of ["a", "b"]) await library.save(id, files);
-    await library.recordScore("a", 50, new Date("2026-12-10T00:00:00Z"));
-    await library.recordScore("b", 50, new Date("2026-12-11T00:00:00Z"));
-    await library.begin({ id: "p", title: "Nova", startedAt: "2026-12-12T00:00:00Z" });
+    for (const id of [A, B]) await library.save(id, files);
+    await library.recordScore(A, 50, new Date("2026-12-10T00:00:00Z"));
+    await library.recordScore(B, 50, new Date("2026-12-11T00:00:00Z"));
+    await library.begin({ id: P, title: "Nova", startedAt: "2026-12-12T00:00:00Z" });
 
     const list = await library.list();
     expect(list.map((song) => [song.kind, song.id])).toEqual([
-      ["pending", "p"],
-      ["ready", "b"],
-      ["ready", "a"],
+      ["pending", P],
+      ["ready", B],
+      ["ready", A],
     ]);
     expect(list[1]!.bytes).toBeGreaterThan(1000);
   });
 
   test("sweeps a folder that is neither a song nor a job", async () => {
     const fs = memoryFs();
-    await fs.write("half", SONG_FILES.chartPart, "{}");
+    await fs.write(HALF, SONG_FILES.chartPart, "{}");
     expect(await createLibrary(fs).list()).toEqual([]);
-    expect(fs.data.has("half")).toBe(false);
+    expect(fs.data.has(HALF)).toBe(false);
+  });
+
+  test("reads only folders named by a job id, and leaves the rest alone", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.save(A, files);
+    await fs.write("not-a-job", SONG_FILES.job, JSON.stringify({ id: "not-a-job", title: "x", startedAt: "2026-12-12T00:00:00Z" }));
+    await fs.write("other", "notes.txt", "mine");
+    expect((await library.list()).map((song) => song.id)).toEqual([A]);
+    expect((await library.usage()).songs).toBe(1);
+    expect(fs.data.has("not-a-job")).toBe(true);
+    expect(fs.data.has("other")).toBe(true);
   });
 
   test("deletes a song and counts the space the rest use", async () => {
     const fs = memoryFs(fakeServer().fetch);
     const library = createLibrary(fs);
-    await library.save("a", files);
-    await library.save("b", files);
+    await library.save(A, files);
+    await library.save(B, files);
     const both = await library.usage();
     expect(both.songs).toBe(2);
-    await library.remove("a");
+    await library.remove(A);
     const one = await library.usage();
     expect(one.songs).toBe(1);
     expect(one.bytes).toBe(both.bytes / 2);
@@ -86,15 +100,103 @@ describe("the song library", () => {
     server.chart = JSON.stringify({ ...sampleChart(), version: 2 });
     const fs = memoryFs(server.fetch);
     const library = createLibrary(fs);
-    await expect(library.save("job-1", files)).rejects.toThrow("chart version 2");
-    expect(await fs.read("job-1", SONG_FILES.chart)).toBeNull();
+    await expect(library.save(JOB, files)).rejects.toThrow("chart version 2");
+    expect(await fs.read(JOB, SONG_FILES.chart)).toBeNull();
   });
 
   test("names a download that failed by its status", async () => {
     const fs = memoryFs(async () => new Response("no", { status: 404 }));
-    const error = await createLibrary(fs).save("job-1", files).catch((caught: unknown) => caught);
+    const error = await createLibrary(fs).save(JOB, files).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DownloadError);
     expect((error as DownloadError).status).toBe(404);
+    expect((error as DownloadError).failure).toBe("not_found");
+  });
+
+  test("names a refused download by the server's own error code when it sends one", async () => {
+    const coded = memoryFs(async () => Response.json({ error: { code: "busy", message: "later" } }, { status: 503 }));
+    const error = (await createLibrary(coded).save(JOB, files).catch((caught: unknown) => caught)) as DownloadError;
+    expect(error.failure).toBe("busy");
+    expect(error.status).toBe(503);
+  });
+});
+
+describe("a damaged library", () => {
+  test("one bad folder costs that song only, never the list", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.save(A, files);
+    await library.save(B, files);
+    await library.begin({ id: P, title: "Nova", startedAt: "2026-12-12T00:00:00Z" });
+    // B's folder cannot even be listed; A's meta and P's job are garbage.
+    const listFiles = fs.files;
+    fs.files = async (folder) => {
+      if (folder === B) throw new Error("I/O error");
+      return listFiles(folder);
+    };
+    await fs.write(A, SONG_FILES.meta, "{ not json");
+    await fs.write(P, SONG_FILES.job, "\u0000\u0000");
+
+    const list = await library.list();
+    expect(list.map((song) => [song.kind, song.id])).toEqual([
+      ["pending", P],
+      ["ready", A],
+    ]);
+    // A's meta is rebuilt from its chart, and kept.
+    expect(list[1]).toMatchObject({ title: "Domingo lento", duration: 228, bestScore: null });
+    expect(await library.meta(A)).toMatchObject({ title: "Domingo lento" });
+    expect(fs.data.has(B)).toBe(true);
+    expect((await library.usage()).songs).toBe(1);
+  });
+
+  test("skips a folder whose chart is damaged too, and leaves it on disk", async () => {
+    const fs = memoryFs();
+    await fs.write(A, SONG_FILES.chart, "garbage");
+    await fs.write(A, SONG_FILES.meta, "garbage");
+    expect(await createLibrary(fs).list()).toEqual([]);
+    expect(fs.data.has(A)).toBe(true);
+  });
+
+  test("marks a job to be abandoned, and lists it as such over a complete song", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z" });
+    await library.abandon(JOB);
+    expect(await library.list()).toEqual([{ kind: "pending", id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z", abandon: true, bytes: expect.any(Number) }]);
+    await library.abandon(A);
+    expect((await library.list()).find((song) => song.id === A)).toMatchObject({ kind: "pending", abandon: true });
+  });
+
+  test("a cancel during the save stops it before the folder stops being a job", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z" });
+    const controller = new AbortController();
+    const remove = fs.remove;
+    fs.remove = async (folder, name) => {
+      // The chart is in place; the cancel lands as the leftovers are cleared.
+      if (name === SONG_FILES.chartPart) controller.abort();
+      return remove(folder, name);
+    };
+    await expect(library.save(JOB, files, controller.signal)).rejects.toThrow("cancelled");
+    expect(await fs.read(JOB, SONG_FILES.job)).not.toBeNull();
+  });
+
+  test("passes the cancel signal to every download", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const signals: (AbortSignal | undefined)[] = [];
+    const download = fs.download;
+    fs.download = async (folder, name, url, headers, signal) => {
+      signals.push(signal);
+      return download(folder, name, url, headers, signal);
+    };
+    const controller = new AbortController();
+    await createLibrary(fs).save(JOB, files, controller.signal);
+    expect(signals).toEqual([controller.signal, controller.signal]);
+  });
+
+  test("names a chart of a newer version as such", () => {
+    expect(() => parseChart(JSON.stringify({ ...sampleChart(), version: 2 }))).toThrow(ChartVersionError);
+    expect(() => parseChart("nope")).not.toThrow(ChartVersionError);
   });
 });
 

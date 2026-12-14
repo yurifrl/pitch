@@ -6,12 +6,11 @@
 
 import Constants from "expo-constants";
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 
-import { abortableSleep } from "./add/add-song";
+import { abortableSleep, newJobId } from "./add/add-song";
 import { createAddJobs, type AddEntry, type AddJobs } from "./add/jobs";
 import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
-import { demoFetch, isDemo, seedDemo } from "./demo";
 import { MemorySecretStore, DEFAULT_SERVER_URL, createSettings, type SecretStore, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";
 import { createLibrary, type Library, type LibrarySong } from "./storage/library";
@@ -26,43 +25,78 @@ export interface Services {
   readonly ready: Promise<void>;
 }
 
-function platformPorts(): { fs: SongFs; secrets: SecretStore; fetch: FetchLike; demo: boolean } {
+interface Ports {
+  readonly fs: SongFs;
+  readonly secrets: SecretStore;
+  readonly fetch: FetchLike;
+  /** Fills the stores before anything reads them: only the development preview's demo has one. */
+  readonly seed?: () => Promise<void>;
+}
+
+function platformPorts(): Ports {
+  const platformFetch = globalThis.fetch.bind(globalThis) as FetchLike;
   if (Platform.OS === "web") {
     // The web build is the preview the screens are checked in: no file system,
-    // no secure storage, and with `?demo` a fake server and songs to show.
-    const demo = isDemo();
-    const fetch = demo ? demoFetch() : (globalThis.fetch.bind(globalThis) as FetchLike);
-    return { fs: memoryFs(fetch), secrets: new MemorySecretStore(), fetch, demo };
+    // no secure storage, and in development, with `?demo`, a fake server and
+    // songs to show. The demo is required behind `__DEV__`, so a production
+    // bundle drops the branch and never includes the module.
+    if (__DEV__) {
+      const demo = require("./demo") as typeof import("./demo");
+      if (demo.isDemo()) {
+        const fetch = demo.demoFetch();
+        const fs = memoryFs(fetch);
+        const secrets = new MemorySecretStore();
+        return { fs, secrets, fetch, seed: () => demo.seedDemo(fs, secrets) };
+      }
+    }
+    return { fs: memoryFs(platformFetch), secrets: new MemorySecretStore(), fetch: platformFetch };
   }
   // Native modules load only on the phone, so the web bundle never asks for them.
   const { expoFs } = require("./storage/expo-fs") as typeof import("./storage/expo-fs");
   const { createSecureStore } = require("./settings/secure-store") as typeof import("./settings/secure-store");
-  return { fs: expoFs(), secrets: createSecureStore(), fetch: globalThis.fetch.bind(globalThis) as FetchLike, demo: false };
+  return { fs: expoFs(), secrets: createSecureStore(), fetch: platformFetch };
 }
 
 export function createServices(): Services {
-  const { fs, secrets, fetch, demo } = platformPorts();
+  const { fs, secrets, fetch, seed } = platformPorts();
   const extra = Constants.expoConfig?.extra as { defaultServerUrl?: unknown } | undefined;
-  const defaultServerUrl = typeof extra?.defaultServerUrl === "string" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
+  const defaultServerUrl = typeof extra?.defaultServerUrl === "string" && extra.defaultServerUrl.trim() !== "" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
   const library = createLibrary(fs);
-  const settings = createSettings(secrets, defaultServerUrl);
+  const stored = createSettings(secrets, defaultServerUrl);
   const apiFor = (current: Settings) => createPitchApi({ baseUrl: current.serverUrl, secret: current.secret ?? "" }, fetch);
 
-  const jobs = createAddJobs(async () => {
-    const current = await settings.load();
+  const jobs = createAddJobs(library, async () => {
+    const current = await stored.load();
     if (current.secret === null || current.elevenLabsKey === null) return null;
     return {
-      deps: { api: apiFor(current), library, now: () => new Date(), sleep: abortableSleep },
+      deps: { api: apiFor(current), library, now: () => new Date(), sleep: abortableSleep, newId: newJobId },
       elevenLabsKey: current.elevenLabsKey,
     };
   });
 
+  // A saved setting may be what a paused song was waiting for.
+  const settings: SettingsStore = {
+    load: () => stored.load(),
+    async save(name, value) {
+      await stored.save(name, value);
+      void jobs.sync();
+    },
+  };
+
+  // Back from the background (iOS may have stopped a download meanwhile): try what paused.
+  AppState.addEventListener("change", (state) => {
+    if (state === "active") void jobs.sync();
+  });
+
   const ready = (async () => {
-    if (demo) await seedDemo(fs, secrets);
-    // A song the app was closed while adding is picked up where the server has it.
-    const pending = (await library.list()).flatMap((song) => (song.kind === "pending" ? [{ id: song.id, title: song.title }] : []));
-    if (pending.length > 0) jobs.resume(pending);
+    try {
+      await seed?.();
+    } catch {
+      // The preview starts empty rather than not at all.
+    }
+    // Songs the app was closed while adding are picked up where the server has them.
+    await jobs.sync();
   })();
 
   return { library, settings, jobs, apiFor, ready };
@@ -94,9 +128,17 @@ export function useLibrary(): { songs: LibrarySong[] | null; refresh: () => void
 
   useEffect(() => {
     let live = true;
-    void ready.then(() => library.list()).then((list) => {
-      if (live) setSongs(list);
-    });
+    void ready
+      .then(() => library.list())
+      .then(
+        (list) => {
+          if (live) setSongs(list);
+        },
+        () => {
+          // The songs folder itself could not be read: keep what is shown, or show none.
+          if (live) setSongs((shown) => shown ?? []);
+        },
+      );
     return () => {
       live = false;
     };
@@ -122,9 +164,13 @@ export function useSettings(): { settings: Settings | null; reload: () => void }
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let live = true;
-    void ready.then(() => store.load()).then((loaded) => {
-      if (live) setSettings(loaded);
-    });
+    void ready
+      .then(() => store.load())
+      .then((loaded) => {
+        if (live) setSettings(loaded);
+      })
+      // Secure storage that cannot be read leaves the screens as they were, not crashed.
+      .catch(() => {});
     return () => {
       live = false;
     };

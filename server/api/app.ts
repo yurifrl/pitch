@@ -11,7 +11,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { KEY_HEADER, SECRET_HEADER } from "./contract";
+import { JOB_ID_HEADER, KEY_HEADER, SECRET_HEADER, isJobId, uploadMegabytes } from "./contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
 
@@ -148,7 +148,7 @@ export function createApp(deps: AppDeps): Hono {
    */
   let uploading = false;
 
-  const uploadLimit = `the upload is larger than ${Math.round(deps.maxUploadBytes / UPLOAD_SLACK_BYTES)} MB`;
+  const uploadLimit = `the upload is larger than ${uploadMegabytes(deps.maxUploadBytes)}`;
 
   async function jsonBody(c: Context): Promise<unknown> {
     try {
@@ -208,9 +208,14 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ error: { code: "elevenlabs_key_refused", message: "that key is too long to be one" } }, 400);
     }
 
-    // The id is minted here so an upload is written into the folder the job will
-    // work in: the fetcher only ever finds its own files.
-    const id = crypto.randomUUID();
+    // The id is fixed here so an upload is written into the folder the job will
+    // work in: the fetcher only ever finds its own files. The phone may propose
+    // it, so it can cancel a job whose answer it never saw; only a fresh UUID.
+    const proposed = c.req.header(JOB_ID_HEADER);
+    if (proposed !== undefined && (!isJobId(proposed) || deps.jobs.get(proposed) !== null)) {
+      throw new RequestError(400, "bad_request", `${JOB_ID_HEADER} must be a new lowercase UUID`);
+    }
+    const id = proposed ?? crypto.randomUUID();
     const multipart = (c.req.header("content-type") ?? "").toLowerCase().startsWith("multipart/form-data");
     const song = multipart ? await receiveUpload(c, id) : songFrom(await jsonBody(c));
     try {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
 import { SECRET_HEADER } from "../pitch/client";
 import { KEY_HEADER, createApp, parseRange } from "../server/api/app";
+import { DEFAULT_MAX_UPLOAD_BYTES, JOB_ID_HEADER, uploadMegabytes } from "../server/api/contract";
 import { STORE_FILES, type FileStore, type JobDeps } from "../server/api/jobs";
 import { KEY, LIMITS, SONG_URL, chartOf, harness, type Harness } from "./song-fakes";
 
@@ -90,6 +91,30 @@ describe("the gate", () => {
 });
 
 describe("a song through the app", () => {
+  test("takes the job id the phone proposes, once, and only a UUID", async () => {
+    const under = await appUnderTest();
+    const proposed = "6f1d0c9e-2a4b-4c3d-8e5f-0a1b2c3d4e5f";
+    const create = (id: string) =>
+      under.app.request("/songs", {
+        method: "POST",
+        headers: { [SECRET_HEADER]: SECRET, [KEY_HEADER]: KEY, [JOB_ID_HEADER]: id, "content-type": "application/json" },
+        body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la" }),
+      });
+    const first = await create(proposed);
+    expect(first.status).toBe(202);
+    expect(jobId(await first.json())).toBe(proposed);
+    // The phone cancels by that id even if it never saw the answer.
+    expect((await under.send(`/songs/${proposed}`, { method: "DELETE" })).status).toBe(204);
+    for (const bad of [proposed.toUpperCase(), "../etc", "job-1"]) {
+      const refused = await create(bad);
+      expect(refused.status).toBe(400);
+      expect(errorCode(await refused.json())).toBe("bad_request");
+    }
+    const again = "7f1d0c9e-2a4b-4c3d-8e5f-0a1b2c3d4e5f";
+    expect((await create(again)).status).toBe(202);
+    expect((await create(again)).status).toBe(400);
+  });
+
   test("creates, finishes, and serves the chart the pipeline built", async () => {
     const under = await appUnderTest();
     const id = await queued(under);
@@ -180,6 +205,31 @@ describe("a song through the app", () => {
   });
 });
 
+describe("redirects", () => {
+  // The phone's native downloader follows a redirect with the secret header on
+  // it and cannot be told not to, so the server must never answer one.
+  test("never answers 3xx, on any path the phone fetches or a near miss of one", async () => {
+    const under = await appUnderTest();
+    const id = await queued(under);
+    for (const path of [
+      `/songs/${id}`,
+      `/songs/${id}/`,
+      `/songs/${id}/video`,
+      `/songs/${id}/video/`,
+      `/songs/${id}/chart`,
+      `/songs/${id}/chart/`,
+      `//songs/${id}/video`,
+      `/songs/${id.toUpperCase()}/chart`,
+      "/health/",
+    ]) {
+      const response = await under.send(path);
+      expect(response.status < 300 || response.status >= 400).toBe(true);
+      expect(response.headers.get("location")).toBeNull();
+    }
+    expect(await Bun.file(new URL("../server/api/app.ts", import.meta.url)).text()).not.toMatch(/\.redirect\(|status: 30\d|, 30\d\)/);
+  });
+});
+
 describe("a request the app can refuse", () => {
   test("refuses a link that is not a YouTube watch link", async () => {
     const under = await appUnderTest();
@@ -213,6 +263,9 @@ describe("a request the app can refuse", () => {
       body: form,
     });
     expect(response.status).toBe(413);
+    // Said in the unit the phone shows the limit in, from the same contract.
+    expect(((await response.json()) as { error: { message: string } }).error.message).toContain(uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES));
+    expect(uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES)).toBe("200 MB");
     expect(under.fake.store.files.size).toBe(0);
   });
 

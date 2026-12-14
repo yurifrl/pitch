@@ -12,6 +12,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...(config as ExpoConfig),
   extra: {
     ...config.extra,
-    defaultServerUrl: process.env.EXPO_PUBLIC_PITCH_SERVER ?? "https://pitch-api.syscd.space",
+    // Unset, the app falls back to `DEFAULT_SERVER_URL` in `src/settings/settings.ts`, the one place it is written.
+    defaultServerUrl: process.env.EXPO_PUBLIC_PITCH_SERVER,
   },
 });

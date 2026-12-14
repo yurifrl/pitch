@@ -2,11 +2,18 @@
 
 import type { FetchLike } from "../src/api/client";
 import type { SongChart } from "../src/shared/chart";
-import type { JobView } from "../src/shared/contract";
+import { jobProgress, type JobView } from "../src/shared/contract";
 
 export const SECRET = "server-pass-0001";
 export const KEY = "sk_live_elevenlabs_0123456789abcdef";
 export const BASE = "https://pitch.example";
+/** The job the fake server hands out: a UUID, the only shape the app accepts. */
+export const JOB = "4b1c6a52-0d7e-4c8a-9a51-2f7e3c1d9b20";
+
+/** A job id of the right shape, distinct per `n`. */
+export function jobId(n: number): string {
+  return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+}
 
 export function sampleChart(title = "Domingo lento"): SongChart {
   const syllable = (text: string, start: number, midi: number | null, confidence: number) => ({
@@ -21,7 +28,7 @@ export function sampleChart(title = "Domingo lento"): SongChart {
   });
   return {
     version: 1,
-    source: { id: "job-1", title, duration: 228 },
+    source: { id: JOB, title, duration: 228 },
     language: "pt",
     provider: { name: "elevenlabs", builtAt: "2026-12-12T10:00:00.000Z" },
     phrases: [
@@ -66,15 +73,13 @@ const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 export function job(status: JobView["status"], extra: Partial<JobView> = {}): JobView {
-  const steps = ["queued", "fetching", "timing", "pitch", "building", "done"];
-  const at = Math.max(0, steps.indexOf(status));
   return {
-    id: "job-1",
+    id: JOB,
     status,
-    progress: at / 5,
+    progress: status === "failed" ? 0 : jobProgress(status),
     title: "Domingo lento",
     duration: 228,
-    ...(status === "done" ? { files: { video: "/songs/job-1/video", chart: "/songs/job-1/chart" } } : {}),
+    ...(status === "done" ? { files: { video: `/songs/${JOB}/video`, chart: `/songs/${JOB}/chart` } } : {}),
     ...extra,
   };
 }
@@ -96,9 +101,9 @@ export function fakeServer(): FakeServer {
       if (headers["X-Pitch-Secret"] !== SECRET) {
         return json(401, { error: { code: "unauthorized", message: "the request did not carry the service secret" } });
       }
-      if (method === "POST" && url.pathname === "/songs") return json(202, { id: "job-1" });
+      if (method === "POST" && url.pathname === "/songs") return json(202, { id: JOB });
       const match = /^\/songs\/([^/]+)(\/video|\/chart)?$/.exec(url.pathname);
-      if (match === null || match[1] !== "job-1") return json(404, { error: { code: "not_found", message: "no such song" } });
+      if (match === null || match[1] !== JOB) return json(404, { error: { code: "not_found", message: "no such song" } });
       if (method === "DELETE") {
         server.deleted.push(match[1]);
         return new Response(null, { status: 204 });

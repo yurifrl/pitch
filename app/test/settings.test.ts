@@ -4,7 +4,7 @@ import { failureSentence, type AppFailure } from "../src/api/failures";
 import { formatBytes, formatDuration, lastSungLabel, lyricLines, songCount } from "../src/format";
 import { checkServer, checkTitle } from "../src/settings/check";
 import { DEFAULT_SERVER_URL, MemorySecretStore, SETTING_KEYS, createSettings, mask } from "../src/settings/settings";
-import { ERROR_CODES } from "../src/shared/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES, ERROR_CODES, uploadMegabytes } from "../src/shared/contract";
 import { BASE, KEY, SECRET, fakeServer } from "./fakes";
 
 describe("settings", () => {
@@ -29,12 +29,18 @@ describe("settings", () => {
     await settings.save("secret", "");
     await settings.save("serverUrl", "");
     expect(await settings.load()).toMatchObject({ serverUrl: DEFAULT_SERVER_URL, secret: null });
-    await expect(settings.save("serverUrl", "not an address")).rejects.toThrow();
+    await expect(settings.save("serverUrl", "not an address")).rejects.toMatchObject({ problem: "invalid" });
+    await expect(settings.save("serverUrl", "http://pitch.example.com")).rejects.toMatchObject({ problem: "insecure" });
+    await expect(settings.save("serverUrl", "https://u:p@pitch.example.com")).rejects.toMatchObject({ problem: "credentials" });
   });
 
-  test("show a secret only by its ends", () => {
-    expect(mask(KEY)).toBe("sk_••••••••••cdef");
-    expect(mask(KEY)).not.toContain(KEY.slice(3, -4));
+  test("show a secret as dots, and only a long one's last four", () => {
+    expect(mask(KEY)).toBe("••••••••cdef");
+    expect(mask(KEY)).not.toContain(KEY.slice(0, -4));
+    // Under 24 characters nothing of it shows: 4 of 16 would be a quarter of the password.
+    expect(mask(SECRET)).toBe("••••••••");
+    expect(mask("x".repeat(23))).toBe("••••••••");
+    expect(mask(`${"x".repeat(20)}abcd`)).toBe("••••••••abcd");
     expect(mask("short")).toBe("••••••••");
     expect(mask(null)).toBe("");
   });
@@ -63,7 +69,7 @@ describe("the server check", () => {
 
 describe("failure sentences", () => {
   test("say every code the server defines in Portuguese", () => {
-    const all: AppFailure[] = [...ERROR_CODES, "network", "bad_answer", "storage", "missing_settings"];
+    const all: AppFailure[] = [...ERROR_CODES, "network", "bad_answer", "storage", "missing_settings", "app_outdated"];
     const sentences = new Set(all.map(failureSentence));
     expect(sentences.size).toBe(all.length);
     for (const sentence of sentences) {
@@ -88,5 +94,7 @@ describe("format", () => {
     expect(songCount(1)).toBe("1 música");
     expect(songCount(5)).toBe("5 músicas");
     expect(lyricLines("a\n\n b \r\nc\n")).toBe(3);
+    // The upload cap in the server's own unit: 200 MiB reads "200 MB", never "210 MB".
+    expect(uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES)).toBe("200 MB");
   });
 });

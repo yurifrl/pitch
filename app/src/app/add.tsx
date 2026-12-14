@@ -8,16 +8,17 @@
  */
 
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { MAX_UPLOAD_BYTES, pickSongFile } from "../add/pick-file";
+import { pickSongFile } from "../add/pick-file";
 import { stepsOf, type StepView } from "../add/steps";
 import type { UploadFile } from "../api/client";
 import { failureSentence, isSettingsFailure } from "../api/failures";
-import { formatBytes, lyricLines } from "../format";
+import { lyricLines } from "../format";
 import { useAddEntry, useServices, useSettings } from "../services";
-import { youtubeWatchUrl } from "../shared/contract";
+import { SING_ROUTE } from "../sing";
+import { DEFAULT_MAX_UPLOAD_BYTES, uploadMegabytes, youtubeWatchUrl } from "../shared/contract";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
@@ -40,6 +41,8 @@ export default function AddSong() {
   const [lyrics, setLyrics] = useState("");
   const [language, setLanguage] = useState<"pt" | "en">("pt");
   const [title, setTitle] = useState("");
+  /** What was sent, for the progress card: the file's name or the link. */
+  const [sent, setSent] = useState<string | null>(null);
 
   const close = () => (router.canGoBack() ? router.back() : router.replace("/"));
 
@@ -50,7 +53,7 @@ export default function AddSong() {
   }, [entry?.phase.kind]);
 
   const watch = youtubeWatchUrl(url);
-  const tooBig = file !== null && file.size !== null && file.size > MAX_UPLOAD_BYTES;
+  const tooBig = file !== null && file.size !== null && file.size > DEFAULT_MAX_UPLOAD_BYTES;
   const sourceReady = mode === "youtube" ? watch !== null : file !== null && !tooBig;
   const missing = settings !== null && (settings.secret === null || settings.elevenLabsKey === null);
   const canStart = sourceReady && lyrics.trim() !== "" && !missing;
@@ -61,17 +64,28 @@ export default function AddSong() {
     const fallback = mode === "file" && file !== null ? file.name.replace(/\.[^.]+$/, "") : "Música do YouTube";
     const name = title.trim() !== "" ? title.trim() : fallback;
     setKey(jobs.start({ request: { source, lyrics, language, ...(title.trim() !== "" ? { title: title.trim() } : {}) }, title: name }));
+    // The run owns the picked file now and deletes its cache copy once sent; a new try picks again.
+    setSent(mode === "file" && file !== null ? file.name : watch !== null ? watch.replace("https://www.", "") : null);
+    setFile(null);
   };
 
   const pick = async () => {
     const picked = await pickSongFile();
-    if (picked !== null) setFile(picked);
+    if (picked === null) return;
+    void file?.release?.().catch(() => {});
+    setFile(picked);
   };
+
+  // A picked file never sent is not kept in the cache when the screen closes.
+  const unsent = useRef<UploadFile | null>(null);
+  unsent.current = file;
+  useEffect(() => () => void unsent.current?.release?.().catch(() => {}), []);
 
   if (key !== null && entry !== undefined) {
     const phase = entry.phase;
     const steps = stepsOf(phase, entry.seen);
     const failed = phase.kind === "failed" ? phase.failure : null;
+    const paused = phase.kind === "paused" ? phase.failure : null;
     const done = phase.kind === "done" ? phase : null;
     const shownTitle = phase.kind === "processing" || phase.kind === "saving" ? (phase.job.title ?? entry.title) : entry.title;
     return (
@@ -80,7 +94,7 @@ export default function AddSong() {
           done !== null ? (
             <View style={styles.footerRow}>
               <Button title="Voltar" onPress={close} style={{ width: 120 }} />
-              <Button title="Cantar agora" kind="primary" style={{ flex: 1 }} onPress={() => router.replace({ pathname: "/sing/[id]", params: { id: done.id } })} />
+              <Button title="Cantar agora" kind="primary" style={{ flex: 1 }} onPress={() => router.replace({ pathname: SING_ROUTE, params: { id: done.id } })} />
             </View>
           ) : failed !== null ? (
             <View style={styles.footerRow}>
@@ -89,6 +103,15 @@ export default function AddSong() {
                 <Button title="Abrir Ajustes" kind="primary" style={{ flex: 1 }} onPress={() => router.push("/settings")} />
               ) : (
                 <Button title="Tentar de novo" kind="primary" style={{ flex: 1 }} onPress={() => setKey(null)} />
+              )}
+            </View>
+          ) : paused !== null ? (
+            <View style={styles.footerRow}>
+              <Button title="Cancelar" kind="danger" onPress={() => jobs.cancel(entry.key)} style={{ width: 120 }} />
+              {isSettingsFailure(paused) && paused !== "network" ? (
+                <Button title="Abrir Ajustes" kind="primary" style={{ flex: 1 }} onPress={() => router.push("/settings")} />
+              ) : (
+                <Button title="Tentar agora" kind="primary" style={{ flex: 1 }} onPress={() => void jobs.sync()} />
               )}
             </View>
           ) : (
@@ -109,7 +132,7 @@ export default function AddSong() {
                 {shownTitle}
               </Text>
               <Text style={text.sub} numberOfLines={1}>
-                {mode === "file" && file !== null ? `${file.name}` : watch !== null ? watch.replace("https://www.", "") : "sendo preparada no servidor"}
+                {sent ?? "sendo preparada no servidor"}
               </Text>
             </View>
           </View>
@@ -131,6 +154,15 @@ export default function AddSong() {
           <View style={styles.failure} accessibilityRole="alert">
             <AlertIcon size={18} color={color.off} />
             <Text style={styles.failureText}>{failureSentence(failed)}</Text>
+          </View>
+        ) : null}
+
+        {paused !== null ? (
+          <View style={[styles.failure, styles.pausedBox]} accessibilityRole="alert">
+            <AlertIcon size={18} color={color.near} />
+            <Text style={styles.failureText}>
+              {failureSentence(paused)} A música não se perdeu: ela continua sozinha quando o app voltar a abrir ou os Ajustes forem salvos.
+            </Text>
           </View>
         ) : null}
 
@@ -198,7 +230,7 @@ export default function AddSong() {
         ) : null}
         {tooBig ? (
           <Text style={[styles.note, { color: color.near }]}>
-            O arquivo tem {formatBytes(file?.size ?? 0)}; o servidor aceita até {formatBytes(MAX_UPLOAD_BYTES)}.
+            O arquivo tem {uploadMegabytes(file?.size ?? 0)}; o servidor aceita até {uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES)}.
           </Text>
         ) : null}
         <View style={styles.titleRow}>
@@ -356,5 +388,6 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,93,93,0.25)",
   },
   failureText: { flex: 1, fontFamily: font.ui, fontWeight: "500", fontSize: 13.5, lineHeight: 19, color: color.ink },
+  pausedBox: { backgroundColor: color.nearSoft, borderColor: "rgba(255,190,90,0.25)" },
   footerRow: { flexDirection: "row", gap: 10 },
 });

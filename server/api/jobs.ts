@@ -18,7 +18,7 @@ import { PitchError, framesOf, type PitchClient } from "../../pitch/client";
 import { TimingError } from "../../timing/errors";
 import { timeLyrics } from "../../timing/lyrics";
 import { flattenPhrases, type FetchLike, type LyricTimer } from "../../timing/types";
-import type { ErrorCode, JobStatus, JobView } from "./contract";
+import { jobProgress, type ErrorCode, type JobStatus, type JobView, type ProgressStep } from "./contract";
 
 export type { ErrorCode, JobStatus, JobView } from "./contract";
 
@@ -155,9 +155,6 @@ export interface Jobs {
   prune(): Promise<void>;
 }
 
-/** The steps in order, which is also the progress scale. */
-const STEPS: readonly JobStatus[] = ["queued", "fetching", "timing", "pitch", "building", "done"];
-
 /** Raised after a cancel arrived, to unwind the step that was running. */
 class Cancelled extends Error {}
 
@@ -165,7 +162,7 @@ interface Job {
   readonly id: string;
   status: JobStatus;
   /** The furthest step reached, so a failure keeps its own progress. */
-  reached: JobStatus;
+  reached: ProgressStep;
   title: string | null;
   duration: number | null;
   error: { code: ErrorCode; message: string } | null;
@@ -187,17 +184,12 @@ export function createJobs(deps: JobDeps): Jobs {
   const waiters: Array<() => void> = [];
   let running: Work | null = null;
 
-  function progressOf(job: Job): number {
-    const at = STEPS.indexOf(job.reached);
-    return at <= 0 ? 0 : at / (STEPS.length - 1);
-  }
-
   function view(job: Job): JobView {
     const files = job.status === "done" ? { video: `/songs/${job.id}/video`, chart: `/songs/${job.id}/chart` } : undefined;
     return {
       id: job.id,
       status: job.status,
-      progress: progressOf(job),
+      progress: jobProgress(job.reached),
       title: job.title,
       duration: job.duration,
       ...(job.error === null ? {} : { error: job.error }),
@@ -272,7 +264,7 @@ export function createJobs(deps: JobDeps): Jobs {
   async function run(work: Work): Promise<void> {
     const { job, song, key } = work;
 
-    function step(status: JobStatus): void {
+    function step(status: ProgressStep): void {
       job.status = status;
       job.reached = status;
     }

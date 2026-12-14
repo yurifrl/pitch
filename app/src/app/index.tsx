@@ -8,6 +8,7 @@ import type { AddEntry } from "../add/jobs";
 import { progressOf, statusLine } from "../add/steps";
 import { formatBytes, formatDuration, lastSungLabel, songCount } from "../format";
 import { useLibrary, useServices, useSettings } from "../services";
+import { METER_ROUTE, SING_ROUTE } from "../sing";
 import type { LibrarySong } from "../storage/library";
 import { GearIcon, PlusIcon, PulseIcon, Spinner } from "../ui/icons";
 import { Card, ConfirmSheet, Eyebrow, IconButton, ProgressBar, Screen, Tag, text } from "../ui/kit";
@@ -17,15 +18,17 @@ import { Thumb } from "../ui/thumb";
 export default function Library() {
   const router = useRouter();
   const { library } = useServices();
-  const { songs, refresh, jobs } = useLibrary();
+  const { songs: all, refresh, jobs } = useLibrary();
   const { settings } = useSettings();
+  // A song being cancelled is on its way out: its folder stays only until the server lets go.
+  const songs = all === null ? null : all.filter((song) => !(song.kind === "pending" && song.abandon === true));
   const [deleting, setDeleting] = useState<LibrarySong | null>(null);
 
   const missing = settings !== null && (settings.secret === null || settings.elevenLabsKey === null);
   const host = settings === null ? "" : settings.serverUrl.replace(/^https?:\/\//, "");
 
   const open = (song: LibrarySong) => {
-    if (song.kind === "ready") router.push({ pathname: "/sing/[id]", params: { id: song.id } });
+    if (song.kind === "ready") router.push({ pathname: SING_ROUTE, params: { id: song.id } });
     else router.push({ pathname: "/add", params: { job: jobs.byId(song.id)?.key ?? song.id } });
   };
 
@@ -33,9 +36,9 @@ export default function Library() {
     if (deleting === null) return;
     const song = deleting;
     setDeleting(null);
-    const running = jobs.byId(song.id);
-    if (song.kind === "pending" && running !== undefined) jobs.cancel(running.key);
-    else await library.remove(song.id);
+    // A pending song is deleted on the server too, running or not; a ready one is only on the phone.
+    if (song.kind === "pending") jobs.cancelId(song.id, song.title);
+    else await library.remove(song.id).catch(() => {});
     refresh();
   };
 
@@ -66,7 +69,7 @@ export default function Library() {
       </Pressable>
 
       <View style={styles.tiles}>
-        <Pressable style={{ flex: 1 }} accessibilityRole="button" onPress={() => router.push("/meter")}>
+        <Pressable style={{ flex: 1 }} accessibilityRole="button" onPress={() => router.push(METER_ROUTE)}>
           <Card style={styles.tile}>
             <View style={styles.tileRow}>
               <Text style={styles.tileTitle}>Afinador</Text>
@@ -150,8 +153,9 @@ function SongRow({
   let sub: string;
   let right: ReactNode;
   if (song.kind === "pending") {
+    const kind = running?.phase.kind;
     sub = statusLine(running?.phase ?? null);
-    right = <Spinner />;
+    right = kind === "paused" ? <Tag tone="near">pausada</Tag> : kind === "failed" ? <Tag tone="off">parou</Tag> : <Spinner />;
   } else if (song.bestScore === null && song.unsure > 0) {
     sub = `pronta · ${song.unsure} ${song.unsure === 1 ? "sílaba" : "sílabas"} para conferir`;
     right = <Tag tone="near">revisar</Tag>;
