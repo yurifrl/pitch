@@ -76,10 +76,24 @@ describe("SingingScorer", () => {
     expect(result.phrases.map((p) => p.greenShare)).toEqual([1, 1]);
   });
 
-  test("singing an octave low, or two high, scores the same", () => {
-    const right = perform(onPitch()).final().score;
-    expect(perform(onPitch(-12)).final().score).toBeCloseTo(right, 9);
-    expect(perform(onPitch(24)).final().score).toBeCloseTo(right, 9);
+  test("detector octave errors cost nothing, even inside the running mean", () => {
+    // Vibrato 20 cents either side, read now and then an octave up or two down,
+    // as a detector does on a weak fundamental. Each reading is folded before it
+    // enters the mean; averaging raw MIDI would put the mean semitones away.
+    const vibrato = (t: number) => {
+      const target = targetAt(PHRASES, t);
+      return target === null ? null : target + 0.2 * Math.sin(2 * Math.PI * 5.5 * t);
+    };
+    const clean = perform(vibrato);
+    let i = 0;
+    const misread = perform((t) => {
+      const midi = vibrato(t);
+      i++;
+      return midi === null ? null : i % 4 === 0 ? midi + 12 : i % 9 === 0 ? midi - 24 : midi;
+    });
+    expect(clean.final().score).toBeCloseTo(100, 6);
+    expect(misread.final().score).toBeCloseTo(100, 6);
+    for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(misread.syllableState(p, s)).toEqual(clean.syllableState(p, s));
   });
 
   test("a constant 50-cent offset is all amber and scores 50", () => {
