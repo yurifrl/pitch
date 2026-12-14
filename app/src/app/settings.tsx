@@ -1,24 +1,25 @@
 /**
  * Ajustes (mock s7): the server's address and password, the ElevenLabs key,
- * a test, and the space the songs take. Secrets are shown masked and typed
+ * a test, the headphones and their delay, and the space the songs take. Secrets are shown masked and typed
  * into a hidden field; they are read from secure storage and never logged.
  *
  * The mock's "Oitava padrão" row is gone (the plan dropped it: the octave is
- * per song), and the headphone rows belong to the singing work.
+ * per song).
  */
 
-import { useRouter } from "expo-router";
-import { useEffect, useState, type ReactNode } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 
 import { failureSentence } from "../api/failures";
+import { useSavedDelay } from "../delay/use-delay";
 import { formatBytes, songCount } from "../format";
 import { useServices, useSettings } from "../services";
 import { checkServer, checkTitle, type CheckResult } from "../settings/check";
 import { mask, SettingsError, type SettingName } from "../settings/settings";
 import type { Usage } from "../storage/library";
-import { BackIcon, CheckIcon, DiskIcon, KeyIcon, LockIcon, ServerIcon, SparkIcon, Spinner, AlertIcon } from "../ui/icons";
-import { Button, Card, Eyebrow, Header, Screen, SmallButton, text } from "../ui/kit";
+import { AlertIcon, BackIcon, BluetoothIcon, CheckIcon, ClockIcon, DiskIcon, HeadphonesIcon, KeyIcon, LockIcon, ResetIcon, ServerIcon, SparkIcon, Spinner } from "../ui/icons";
+import { Button, Card, Eyebrow, Header, Screen, SmallButton, Tag, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
 
 export default function SettingsScreen() {
@@ -119,6 +120,8 @@ export default function SettingsScreen() {
         </Text>
       </View>
 
+      <Headphones onMeasure={() => router.push("/delay")} />
+
       <View style={styles.group}>
         <Eyebrow style={styles.gl}>Armazenamento</Eyebrow>
         <Card>
@@ -132,6 +135,38 @@ export default function SettingsScreen() {
         <Text style={styles.foot}>Para liberar espaço, segure uma música na lista e apague.</Text>
       </View>
     </Screen>
+  );
+}
+
+/** Fones de ouvido (mock s7): the headphones on now, the delay kept for them, and a way to measure it. */
+function Headphones({ onMeasure }: { onMeasure: () => void }) {
+  const { route, saved, reload } = useSavedDelay();
+  // Back from the setup, show what it kept.
+  useFocusEffect(useCallback(() => reload(), [reload]));
+  const measuredOn = saved === null ? null : new Date(saved.measuredAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+  return (
+    <View style={styles.group}>
+      <Eyebrow style={styles.gl}>Fones de ouvido · obrigatórios</Eyebrow>
+      <Card>
+        <Item
+          icon={route?.bluetooth ? <BluetoothIcon size={16} weight={2.7} color={color.voice} /> : <HeadphonesIcon size={16} weight={2.4} color={color.voice} />}
+          title={route?.name ?? "…"}
+          detail="conectado agora"
+        >
+          <Tag tone="ok">ok</Tag>
+        </Item>
+        <Item icon={<ClockIcon size={16} weight={2.7} />} title="Atraso do fone" detail={measuredOn === null ? "ainda não medido para estes fones" : `medido em ${measuredOn} · já descontado`} warn={route !== null && saved === null} tall>
+          <Text style={styles.big}>
+            {saved === null ? "–" : saved.ms}
+            <Text style={styles.bigUnit}> ms</Text>
+          </Text>
+        </Item>
+        <View style={[styles.it, { borderBottomWidth: 0 }]}>
+          <Text style={[text.sub, { flex: 1, fontSize: 13 }]}>Leva uns 10 segundos.</Text>
+          <SmallButton title={saved === null ? "Medir" : "Medir de novo"} icon={<ResetIcon size={13} weight={3.32} />} onPress={onMeasure} />
+        </View>
+      </Card>
+    </View>
   );
 }
 

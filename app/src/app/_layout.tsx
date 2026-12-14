@@ -15,6 +15,7 @@ export default function RootLayout() {
         <Stack.Screen name="add" options={{ presentation: "modal", animation: "slide_from_bottom" }} />
         <Stack.Screen name="settings" />
         <Stack.Screen name="meter" />
+        <Stack.Screen name="delay" />
         <Stack.Screen name="sing/[id]" />
       </Stack>
       <StatusBar style="light" />

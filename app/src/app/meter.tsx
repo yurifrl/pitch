@@ -95,7 +95,7 @@ function BigNote({ midi, paused }: { midi: number | null; paused: boolean }) {
   const { name, octave } = noteLabel(midi);
   const cents = centsOff(midi);
   const tone = colourFor(cents);
-  const word = tone === "green" ? "afinado" : cents > 0 ? "um pouco alto" : "um pouco baixo";
+  const word = paused ? "pausado" : tone === "green" ? "afinado" : cents > 0 ? "um pouco alto" : "um pouco baixo";
   return (
     <View style={styles.big} accessibilityLabel={`${name}${octave}, ${formatCents(cents)}, ${word}`}>
       <Text style={styles.note}>

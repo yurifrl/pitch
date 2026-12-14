@@ -21,3 +21,23 @@ export type SingParams = { readonly id: string };
 
 /** The plain pitch meter, with no song. */
 export const METER_ROUTE = "/meter" as const;
+
+/**
+ * The microphone and the headphone delay, for the singing screen:
+ *
+ *   const mic = useMicPitch((reading) => ...);    // { t, midi, clarity }, 100 a second
+ *   const { route, saved } = useSavedDelay();      // saved?.ms: take it off reading.t
+ *   router.push(DELAY_ROUTE);                      // the delay setup, when none is saved
+ *
+ * `reading.t` is when the sound was at the microphone (input latency already
+ * off); `saved.ms` is from the app sending a sound out to it reaching the
+ * microphone, so `reading.t - saved.ms / 1000` is the song moment it answers.
+ */
+export type { MicReading, PitchSource } from "../mic/pitch-source";
+export { useMicPitch, type MicPitch, type MicStatus } from "../mic/use-mic-pitch";
+export { useSavedDelay } from "../delay/use-delay";
+export type { AudioRoute } from "../delay/rig";
+export type { SavedDelay } from "../delay/store";
+
+/** The headphone delay setup. */
+export const DELAY_ROUTE = "/delay" as const;
