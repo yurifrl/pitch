@@ -61,3 +61,20 @@ def test_frames_come_out_ten_milliseconds_apart(estimator: Estimator) -> None:
     # 1 s of audio, one frame per 10 ms, with the ends padded by the STFT.
     assert abs(len(frames) - 100) <= 1
     assert frames.shape[1] == 2
+
+
+def test_a_song_longer_than_one_window_reads_the_same_note_throughout(
+    estimator: Estimator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Small windows, so a few seconds cross several seams: every frame still says 440 Hz."""
+    import pitch.rmvpe as rmvpe
+
+    monkeypatch.setattr(rmvpe, "WINDOW_FRAMES", 128)
+    monkeypatch.setattr(rmvpe, "CONTEXT_FRAMES", 64)
+    seconds = 5.0
+    frames = estimator.frames(tone(440.0, seconds), threshold=0.03)
+
+    assert frames.shape == (int(seconds * 100) + 1, 2)
+    inner = frames[10:-10, 0]
+    assert np.all(inner > 0.0)
+    assert np.max(np.abs(1200.0 * np.log2(inner / 440.0))) < 20.0

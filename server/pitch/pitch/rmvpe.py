@@ -290,6 +290,12 @@ def salience_to_frames(salience: np.ndarray, threshold: float) -> np.ndarray:
     return frames
 
 
+# How a song is cut for the model: 30.72 s windows, each run with 2.56 s of the
+# song on either side. Both are multiples of 32 frames, the network's stride.
+WINDOW_FRAMES = 3072
+CONTEXT_FRAMES = 256
+
+
 class Estimator:
     """The loaded model, and the two steps that turn samples into frames."""
 
@@ -320,12 +326,34 @@ class Estimator:
         with torch.inference_mode():
             audio = torch.from_numpy(pcm).unsqueeze(0).to(self.device)
             mel = self.model.mel(audio)
+            salience = self._salience(mel)
+            return salience_to_frames(salience.float().cpu().numpy(), threshold)
+
+    def _salience(self, mel: torch.Tensor) -> torch.Tensor:
+        """
+        The model over the song, a window at a time: (frames, classes).
+
+        One pass over a whole song costs memory in proportion to its length
+        (about 5 GB for five minutes), so a song is read in windows of
+        WINDOW_FRAMES. Each window is run with CONTEXT_FRAMES of the song on
+        either side, which the network sees and whose answers are thrown away,
+        so the frames next to a seam are read with the same surroundings as any
+        other. A song that fits in one window is one pass, exactly as before.
+        """
+        total = mel.shape[-1]
+        parts: list[torch.Tensor] = []
+        for start in range(0, total, WINDOW_FRAMES):
+            stop = min(total, start + WINDOW_FRAMES)
+            left = max(0, start - CONTEXT_FRAMES)
+            right = min(total, stop + CONTEXT_FRAMES)
+            window = mel[..., left:right]
             # The convolutions halve the frame axis five times and double it
-            # back, so the last frames are short: pad to a multiple of 32 and
-            # keep exactly the frames the audio produced.
-            frames = mel.shape[-1]
-            padding = (32 - frames % 32) % 32
+            # back: pad to a multiple of 32 and keep the frames that were asked.
+            padding = (32 - window.shape[-1] % 32) % 32
             if padding:
-                mel = torch.nn.functional.pad(mel, (0, padding))
-            salience = self.model(mel)[:, :frames]
-            return salience_to_frames(salience[0].float().cpu().numpy(), threshold)
+                window = torch.nn.functional.pad(window, (0, padding))
+            salience = self.model(window)[0]
+            parts.append(salience[start - left : stop - left])
+        if not parts:
+            return torch.zeros((0, N_CLASS), device=mel.device)
+        return torch.cat(parts, dim=0)
