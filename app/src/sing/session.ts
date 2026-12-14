@@ -112,6 +112,11 @@ export class SingSession {
     return this.readings.filter((reading) => reading.t >= phrase.start - 0.2 && reading.t <= phrase.end + 0.2);
   }
 
+  /** The song time of the last frame or reading. */
+  get now(): number {
+    return this.clock.now;
+  }
+
   play(): void {
     this.player.play();
   }

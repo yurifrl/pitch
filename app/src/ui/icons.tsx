@@ -155,3 +155,59 @@ export function Spinner({ size = 22, color = palette.voice }: { size?: number; c
     </Animated.View>
   );
 }
+
+/** The loop arrow of the singing controls and the results' loop buttons. */
+export const LoopIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="M4.5 9.5a8 8 0 1 1 .2 5.5" />
+    <Path d="M3.5 4.5v5h5" />
+  </Line>
+);
+
+export const EyeOffIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="M3 3l18 18" />
+    <Path d="M10.6 5.2A9.8 9.8 0 0 1 12 5c5 0 9 5 9 7 0 .8-.7 2.2-2 3.6M6.4 6.6C4.3 8 3 10.3 3 12c0 2 4 7 9 7 1.6 0 3.1-.5 4.4-1.2" />
+    <Path d="M9.9 10a3 3 0 0 0 4.1 4.1" />
+  </Line>
+);
+
+export const EyeIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="M3 12c0-2 4-7 9-7s9 5 9 7-4 7-9 7-9-5-9-7Z" />
+    <Circle cx="12" cy="12" r="3" />
+  </Line>
+);
+
+/** Up and down: the octave control. */
+export const OctaveIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="m7 9 5-5 5 5M7 15l5 5 5-5" />
+  </Line>
+);
+
+export const HeadphonesIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Path d="M4 15v-3a8 8 0 0 1 16 0v3" />
+    <Rect x="3.5" y="14" width="4.5" height="6.5" rx="2" />
+    <Rect x="16" y="14" width="4.5" height="6.5" rx="2" />
+  </Line>
+);
+
+/** The cream play button's two faces: filled, in the mock's own boxes. */
+export function PlayIcon({ color = palette.onCur }: { color?: string }) {
+  return (
+    <Svg width={18} height={20} viewBox="0 0 18 20">
+      <Path d="M2 1.5 16.5 10 2 18.5Z" fill={color} />
+    </Svg>
+  );
+}
+
+export function PauseIcon({ color = palette.onCur }: { color?: string }) {
+  return (
+    <Svg width={20} height={22} viewBox="0 0 20 22">
+      <Rect x="2" y="1" width="5.5" height="20" rx="2" fill={color} />
+      <Rect x="12.5" y="1" width="5.5" height="20" rx="2" fill={color} />
+    </Svg>
+  );
+}
