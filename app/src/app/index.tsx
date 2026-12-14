@@ -4,7 +4,7 @@
  * song with syllables to check, opens the note editor.
  */
 
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -24,6 +24,8 @@ export default function Library() {
   const router = useRouter();
   const { library } = useServices();
   const { songs: all, refresh, jobs } = useLibrary();
+  // Back from singing or the editor a best score, the last sung date or the syllables to check may have changed.
+  useFocusEffect(refresh);
   const { settings } = useSettings();
   // A song being cancelled is on its way out: its folder stays only until the server lets go.
   const songs = all === null ? null : all.filter((song) => !(song.kind === "pending" && song.abandon === true));
