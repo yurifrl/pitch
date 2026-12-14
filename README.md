@@ -274,7 +274,8 @@ only answers once the model is in memory. The two caps (`PITCH_MAX_AUDIO_SECONDS
 `PITCH_MAX_UPLOAD_MB`) are repeated there too, so changing one is a diff and not a surprise.
 
 What the owner still has to do: create the 1Password item `pitch` in the `kubernetes` vault
-with a field `PITCH_SECRET` (the same value goes in this repo's `.env` for local runs), copy
+with the fields `PITCH_SECRET` and `ELEVENLABS_API_KEY` (`task envs:op` resolves both into this
+repo's `.env` for local runs), copy
 `deploy/home-systems/pitch.yaml` into the cluster repo's `k8s/applications/`, and make the
 `ghcr.io/yurifrl/pitch` package public — the cluster pulls it anonymously.
 
@@ -365,14 +366,25 @@ pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest` and the commit SHA: the serv
 version of its own, so the commit is the version.
 
 `deploy/home-systems/pitch-api.yaml` is the ArgoCD Application: one Deployment, one Service, one
-VirtualService, one ExternalSecret (`pitch-api` in the `kubernetes` vault, holding `API_SECRET` and
-`PITCH_SECRET`), a 5Gi-capped `emptyDir` for `/data` — the cap evicts the pod rather than filling the
+VirtualService, one ExternalSecret (reading `ELEVENLABS_API_KEY` and `PITCH_SECRET` from the item
+`pitch` in the `kubernetes` vault), a 5Gi-capped `emptyDir` for `/data` — the cap evicts the pod rather than filling the
 node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. Nothing
 survives a restart: boot deletes every job folder, because the queue's map is the only record of
 which folders are real. `PITCH_URL` points at the in-cluster
-Service, and the public host goes through the `tailscale` gateway like the model's, so a `.live`
-host would be the only thing exposed to the open internet — and it would be reachable by anyone with
-the shared secret, spending their own ElevenLabs key.
+Service. The chart binds the VirtualService to all three gateways, so the file gives it a route only
+for what arrives through the `tailscale` gateway: `pitch-api.syscd.space` answers from the LAN and
+the tailnet, and the same host on the cloudflare and dev gateways (`.live`, `.xyz`, `.dev`) answers
+`404`. That is the access control — the service asks no password, and anyone who reached it would
+spend the owner's ElevenLabs credit — so it must never get a public host. No `CORS_ORIGINS` is set
+there: no browser page talks to the deployed service.
+
+Locally, each in its own terminal, after `task envs:op` has written `.env`:
+
+```sh
+task dev:pitch   # the note service on :8000, weights from .cache/rmvpe.pt
+task dev:api     # the song server on :8090, CORS for the Expo web ports 8081 and 8082
+task dev:app     # bunx expo start; a development build talks to http://localhost:8090
+```
 
 ## Licence
 

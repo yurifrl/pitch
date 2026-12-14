@@ -7,3 +7,34 @@ tasks:
       - .env
     cmds:
       - op inject -f --account my.1password.com -i .env.op -o .env
+
+  # Local development: the note service, the song server and the app, each in
+  # its own terminal. The two services read their secrets from .env
+  # (`task envs:op`); the app holds none and talks to http://localhost:8090.
+
+  dev:pitch:
+    desc: Run the note service on :8000 (weights at .cache/rmvpe.pt)
+    dir: server/pitch
+    dotenv: ['{{.ROOT_DIR}}/.env']
+    env:
+      PITCH_WEIGHTS_PATH: '{{.ROOT_DIR}}/.cache/rmvpe.pt'
+      PITCH_PORT: "8000"
+    cmds:
+      - .venv/bin/python -m pitch
+
+  dev:api:
+    desc: Run the song server on :8090, talking to the note service on :8000
+    dotenv: ['.env']
+    env:
+      PITCH_URL: http://localhost:8000
+      DATA_DIR: out/data
+      PORT: "8090"
+      CORS_ORIGINS: http://localhost:8081,http://localhost:8082
+    cmds:
+      - bun server/api/main.ts
+
+  dev:app:
+    desc: Start the Expo dev server for the app
+    dir: app
+    cmds:
+      - bunx expo start

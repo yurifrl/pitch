@@ -17,21 +17,21 @@
 #   pitch-api.syscd.space              -> istio-system/tailscale, a private
 #       address, reachable from the LAN and the tailnet;
 #   pitch-api.syscd.dev                -> istio-system/dev.
-# Nothing authenticates in front of any of them. Two secrets bound what an
-# anonymous request can do:
-#   - API_SECRET gates the whole service; without it every request is a 401, and
-#     the process refuses to start when it is unset;
-#   - the caller's own ElevenLabs key arrives per request and is spent only on
-#     that caller's song, so a request costs the caller, not this cluster.
-# The service still downloads YouTube audio from this cluster's address and
-# holds it on a local volume, so keep API_SECRET long and random.
+# The service asks no credential: the app holds none, and every song is paid
+# with the server's own ElevenLabs key. So the network is the whole of the
+# access control, and anyone who reaches the service spends the owner's
+# ElevenLabs credit and downloads from YouTube on this cluster's address. The
+# VirtualService below therefore routes only what arrives through the
+# `tailscale` gateway (the LAN and the tailnet); the same host on the
+# cloudflare and dev gateways matches no route and answers 404. Keep it that
+# way: never expose this service on a public host.
 #
 # The secrets: an ExternalSecret reads 1Password item `pitch` (vault
-# `kubernetes`, the onepassword ClusterSecretStore) and takes PITCH_SECRET from
-# it, so the service already shares the pitch secret; API_SECRET is a new
-# field on the same item. Add `API_SECRET` to that item, e.g.
-# `openssl rand -hex 32`, and OpenBao/1Password Operator lands it in the
-# `pitch-api` secret. Never put either value in this file.
+# `kubernetes`, the onepassword ClusterSecretStore) and takes two fields:
+# PITCH_SECRET, which the song server sends to the note service (the same field
+# pitch.yaml reads), and ELEVENLABS_API_KEY, the key every song's lyric timing
+# is paid with. The 1Password Operator lands them in the `pitch-api` secret.
+# Never put either value in this file.
 #
 # Storage: the support chart renders `volumes` verbatim, so an emptyDir is what
 # `DATA_DIR` gets here — finished songs are disposable and a 24 hour lifetime is
@@ -68,9 +68,9 @@ spec:
           externalSecrets:
             - name: pitch-api
               data:
-                - secretKey: API_SECRET
+                - secretKey: ELEVENLABS_API_KEY
                   key: pitch
-                  property: API_SECRET
+                  property: ELEVENLABS_API_KEY
                 - secretKey: PITCH_SECRET
                   key: pitch
                   property: PITCH_SECRET
@@ -95,11 +95,13 @@ spec:
                 runAsGroup: 1000
                 fsGroup: 1000
               env:
-                - name: API_SECRET
+                # Required: without it the service refuses to start. Never
+                # logged and never returned; it goes to ElevenLabs only.
+                - name: ELEVENLABS_API_KEY
                   valueFrom:
                     secretKeyRef:
                       name: pitch-api
-                      key: API_SECRET
+                      key: ELEVENLABS_API_KEY
                 - name: PITCH_SECRET
                   valueFrom:
                     secretKeyRef:
@@ -188,3 +190,14 @@ spec:
                 name: pitch-api
                 namespace: pitch-api
                 port: 8080
+              # The chart binds every VirtualService to all three gateways;
+              # only the private one gets a route. See the note at the top.
+              http:
+                - match:
+                    - gateways:
+                        - istio-system/tailscale
+                  route:
+                    - destination:
+                        host: pitch-api.pitch-api.svc.cluster.local
+                        port:
+                          number: 8080
