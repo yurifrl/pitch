@@ -163,7 +163,9 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
         const files = await fs.files(id);
         const names = new Set(files.map((file) => file.name));
         const bytes = files.reduce((sum, file) => sum + file.size, 0);
-        if (names.has(SONG_FILES.chart) && names.has(SONG_FILES.meta)) {
+        // A draft only ever sits beside a saved chart, so a folder with a draft
+        // and no chart is a song caught between the two steps of `replace`.
+        if ((names.has(SONG_FILES.chart) || names.has(SONG_FILES.draft)) && names.has(SONG_FILES.meta)) {
           songs.push({ kind: "ready", id, bytes, ...(await meta(id)) });
         } else if (names.has(SONG_FILES.job)) {
           const job = parseJson<PendingJob>(await fs.read(id, SONG_FILES.job), "job");
@@ -217,7 +219,7 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
     },
 
     async chart(id) {
-      const text = await fs.read(id, SONG_FILES.chart);
+      const text = (await fs.read(id, SONG_FILES.chart)) ?? (await fs.read(id, SONG_FILES.draft));
       if (text === null) throw new LibraryError("no chart for that song");
       return parseChart(text);
     },

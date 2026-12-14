@@ -123,6 +123,19 @@ describe("the editor's draft", () => {
     expect((await openSession(library, "job-1")).resumed).toBe(false);
   });
 
+  test("a song caught between removing chart.json and moving the new one in is kept, from its draft", async () => {
+    const { fs, library } = await phone();
+    const session = await openSession(library, "job-1");
+    session.apply({ type: "transpose", at: min, note: 0, by: 1 });
+    await session.flush();
+    await fs.remove("job-1", SONG_FILES.chart);
+    expect((await library.list()).map((song) => [song.kind, song.id])).toEqual([["ready", "job-1"]]);
+    const again = await openSession(library, "job-1");
+    expect(again.history().present.phrases[0]!.syllables[1]!.notes[0]!.midi).toBe(63);
+    await again.finish();
+    expect(await fs.read("job-1", SONG_FILES.chart)).not.toBeNull();
+  });
+
   test("the library refuses to save a chart that is not valid", async () => {
     const { fs, library } = await phone();
     const bad = sampleChart();

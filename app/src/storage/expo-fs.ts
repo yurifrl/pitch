@@ -55,7 +55,7 @@ export function expoFs(rootName = "songs"): SongFs {
       // A move inside one folder is a rename: the old file stays whole until
       // the new one is complete. (expo-file-system removes the old file and
       // renames in two calls, so a crash between them leaves only the side
-      // file; the editor's draft is still there to resume from.)
+      // file; the library then reads the song from the editor's draft.)
       await side.move(new File(dir, file), { overwrite: true });
     },
 
