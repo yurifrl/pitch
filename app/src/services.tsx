@@ -16,7 +16,7 @@ import { createDelayStore, type DelayStore } from "./delay/store";
 import type { PitchSource } from "./mic/pitch-source";
 import type { SongChart } from "./shared/chart";
 import type { RunResult } from "./sing/results";
-import { DEFAULT_SERVER_URL, createSettings, type Settings, type SettingsStore } from "./settings/settings";
+import { createSettings, defaultServerUrl, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";
 import { createLibrary, type Library, type LibrarySong } from "./storage/library";
 import { MemoryValues, fileValues, type ValueStore } from "./storage/values";
@@ -132,10 +132,9 @@ function platformPorts(): Ports {
 export function createServices(): Services {
   const { fs, values, fetch, seed, createMic, clickRig, singing, demoRun } = platformPorts();
   const extra = Constants.expoConfig?.extra as { defaultServerUrl?: unknown } | undefined;
-  const defaultServerUrl = typeof extra?.defaultServerUrl === "string" && extra.defaultServerUrl.trim() !== "" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
   const library = createLibrary(fs);
-  const stored = createSettings(values, defaultServerUrl);
+  const stored = createSettings(values, defaultServerUrl(extra?.defaultServerUrl, __DEV__));
   const apiFor = (current: Settings) => createPitchApi({ baseUrl: current.serverUrl }, fetch);
 
   const jobs = createAddJobs(library, async () => {

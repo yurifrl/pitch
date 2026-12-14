@@ -34,7 +34,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ],
   extra: {
     ...config.extra,
-    // Unset, the app falls back to `DEFAULT_SERVER_URL` in `src/settings/settings.ts`, the one place it is written.
+    // Unset, the app falls back to `defaultServerUrl` in `src/settings/settings.ts`: the local
+    // song server in a development build, `DEFAULT_SERVER_URL` in a production one.
     defaultServerUrl: process.env.EXPO_PUBLIC_PITCH_SERVER,
   },
 });

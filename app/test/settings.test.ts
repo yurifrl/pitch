@@ -3,7 +3,7 @@ import { createPitchApi } from "../src/api/client";
 import { failureSentence, type AppFailure } from "../src/api/failures";
 import { formatBytes, formatDuration, lastSungLabel, lyricLines, songCount } from "../src/format";
 import { checkServer, checkTitle } from "../src/settings/check";
-import { DEFAULT_SERVER_URL, SETTING_KEYS, createSettings } from "../src/settings/settings";
+import { DEFAULT_SERVER_URL, DEV_SERVER_URL, SETTING_KEYS, createSettings, defaultServerUrl } from "../src/settings/settings";
 import { memoryFs } from "../src/storage/fs";
 import { MemoryValues, fileValues } from "../src/storage/values";
 import { DEFAULT_MAX_UPLOAD_BYTES, ERROR_CODES, uploadMegabytes } from "../src/shared/contract";
@@ -14,6 +14,15 @@ describe("settings", () => {
     expect(await createSettings(new MemoryValues()).load()).toEqual({ serverUrl: DEFAULT_SERVER_URL });
     expect(await createSettings(new MemoryValues(), "http://localhost:8090").load()).toEqual({ serverUrl: "http://localhost:8090" });
     expect(DEFAULT_SERVER_URL).toBe("https://pitch-api.syscd.space");
+  });
+
+  test("default to the local song server in development, and to the build's own address when it has one", () => {
+    expect(defaultServerUrl(undefined, true)).toBe(DEV_SERVER_URL);
+    expect(DEV_SERVER_URL).toBe("http://localhost:8090");
+    expect(defaultServerUrl(undefined, false)).toBe(DEFAULT_SERVER_URL);
+    expect(defaultServerUrl("  ", false)).toBe(DEFAULT_SERVER_URL);
+    expect(defaultServerUrl("https://pitch.example.com", true)).toBe("https://pitch.example.com");
+    expect(defaultServerUrl("https://pitch.example.com", false)).toBe("https://pitch.example.com");
   });
 
   test("keep the address cleaned, and fall back to the default when emptied", async () => {
