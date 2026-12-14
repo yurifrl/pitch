@@ -52,7 +52,7 @@ export interface Services {
 export interface SingingPorts {
   /** A microphone for singing `chart`. `songTime` is the screen's clock, which the `?demo` singer follows. */
   pitchSource(context: { chart: Pick<SongChart, "phrases">; songTime: () => number }): PitchSource;
-  /** The song's video is a real file that plays; false in the web preview. */
+  /** The song's video is a real file that plays; false in the `?demo` preview. */
   readonly playsVideo: boolean;
 }
 
@@ -74,10 +74,9 @@ interface Ports {
 function platformPorts(): Ports {
   const platformFetch = globalThis.fetch.bind(globalThis) as FetchLike;
   if (Platform.OS === "web") {
-    // The web build is the preview the screens are checked in: no file system,
-    // values in memory, and in development, with `?demo`, a fake server and
-    // songs to show, a voice singing into the microphone and headphones 180 ms
-    // late. The demo is required behind `__DEV__`, so a production bundle drops
+    // In development, with `?demo`, the web build is a preview: a fake server
+    // and songs to show, all in memory, a voice singing into the microphone
+    // and headphones 180 ms late. The demo is required behind `__DEV__`, so a production bundle drops
     // the branch and never includes the demo modules.
     if (__DEV__) {
       const demo = require("./demo") as typeof import("./demo");
@@ -105,13 +104,16 @@ function platformPorts(): Ports {
     }
     const { createWebSource } = require("./mic/web-source") as typeof import("./mic/web-source");
     const { createWebRig } = require("./delay/web-rig") as typeof import("./delay/web-rig");
+    // The real thing in a browser: songs and values kept in IndexedDB, and the
+    // song's video played from there.
+    const { webFs } = require("./storage/web-fs") as typeof import("./storage/web-fs");
     return {
-      fs: memoryFs(platformFetch),
-      values: new MemoryValues(),
+      fs: webFs("pitch-songs", platformFetch),
+      values: fileValues(webFs("pitch-values", platformFetch)),
       fetch: platformFetch,
       createMic: createWebSource,
       clickRig: createWebRig(),
-      singing: { pitchSource: () => createWebSource(), playsVideo: false },
+      singing: { pitchSource: () => createWebSource(), playsVideo: true },
     };
   }
   // Native modules load only on the phone, so the web bundle never asks for them.
