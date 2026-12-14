@@ -1,5 +1,8 @@
 /**
- * Steadies a stream of detector readings for drawing and scoring. Pure; no I/O.
+ * Steadies a stream of detector readings for drawing the singer's line. Pure;
+ * no I/O. Not for scoring: its delay varies from reading to reading, so the
+ * scorer takes raw readings instead (see audio/score.ts), and its output is
+ * marked `smoothed` so the scorer's types refuse it.
  *
  * Three rules, applied per reading:
  * - octave-jump suppression: a reading about a whole number of octaves from
@@ -11,8 +14,8 @@
  *   vibrato and slides, are followed at once.
  */
 
-import { median, midiToHz } from "../chart/pitch";
-import { centsOff, type PitchReading } from "./detector";
+import { centsOff, median, midiToHz } from "../chart/pitch";
+import type { PitchReading } from "./detector";
 
 export interface SmootherOptions {
   /** Readings in the median. Default 5. */
@@ -23,6 +26,11 @@ export interface SmootherOptions {
   octaveHoldReadings?: number;
   /** Unvoiced readings in a row that end the note and clear the history. Default 3. */
   maxGapReadings?: number;
+}
+
+/** A reading for drawing, never for scoring. */
+export interface SmoothedReading extends PitchReading {
+  readonly smoothed: true;
 }
 
 /** A jump within this many semitones of whole octaves counts as an octave jump. */
@@ -50,7 +58,7 @@ export class PitchSmoother {
   }
 
   /** Feed the detector's latest reading (null when unvoiced); get the steadied one. */
-  push(reading: PitchReading | null): PitchReading | null {
+  push(reading: PitchReading | null): SmoothedReading | null {
     if (reading === null) {
       if (++this.gap > this.maxGapReadings) this.reset();
       return null;
@@ -95,7 +103,7 @@ export class PitchSmoother {
     }
 
     const out = this.reported;
-    return { hz: midiToHz(out), midi: out, cents: centsOff(out), clarity: reading.clarity };
+    return { hz: midiToHz(out), midi: out, cents: centsOff(out), clarity: reading.clarity, smoothed: true };
   }
 
   /** Forget everything, e.g. after a seek. */

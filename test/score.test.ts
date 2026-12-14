@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { SingingScorer, centsFromTarget, colourFor, type ScorerOptions } from "../audio/score";
+import { GREEN_CENTS, MEAN_SECONDS, SingingScorer, centsFromTarget, colourFor, graceFor, type ScorerOptions } from "../audio/score";
 import { PitchDetector } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
-import { frames, tone, VOICE_HARMONICS } from "../audio/synth";
+import { frames, tone, VOICE_HARMONICS } from "./synth";
 import { midiToHz } from "../chart/pitch";
 import type { ChartPhrase, ChartSyllable } from "../chart/types";
 
@@ -76,10 +76,24 @@ describe("SingingScorer", () => {
     expect(result.phrases.map((p) => p.greenShare)).toEqual([1, 1]);
   });
 
-  test("singing an octave low, or two high, scores the same", () => {
-    const right = perform(onPitch()).final().score;
-    expect(perform(onPitch(-12)).final().score).toBeCloseTo(right, 9);
-    expect(perform(onPitch(24)).final().score).toBeCloseTo(right, 9);
+  test("detector octave errors cost nothing, even inside the running mean", () => {
+    // Vibrato 20 cents either side, read now and then an octave up or two down,
+    // as a detector does on a weak fundamental. Each reading is folded before it
+    // enters the mean; averaging raw MIDI would put the mean semitones away.
+    const vibrato = (t: number) => {
+      const target = targetAt(PHRASES, t);
+      return target === null ? null : target + 0.2 * Math.sin(2 * Math.PI * 5.5 * t);
+    };
+    const clean = perform(vibrato);
+    let i = 0;
+    const misread = perform((t) => {
+      const midi = vibrato(t);
+      i++;
+      return midi === null ? null : i % 4 === 0 ? midi + 12 : i % 9 === 0 ? midi - 24 : midi;
+    });
+    expect(clean.final().score).toBeCloseTo(100, 6);
+    expect(misread.final().score).toBeCloseTo(100, 6);
+    for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(misread.syllableState(p, s)).toEqual(clean.syllableState(p, s));
   });
 
   test("a constant 50-cent offset is all amber and scores 50", () => {
@@ -107,15 +121,171 @@ describe("SingingScorer", () => {
     };
     // Wrong only inside the grace: perfect.
     expect(perform(wrongFor(0.11)).final().score).toBeCloseTo(100, 6);
-    // Wrong for 220 ms: 100 of the 380 judged ms are red.
+    // Wrong for 220 ms: the 100 judged ms are red, and stay red in the
+    // 150 ms running mean for a while after.
     const scorer = perform(wrongFor(0.22));
     const state = scorer.syllableState(0, 0);
-    expect(state.red).toBeCloseTo(0.1, 2);
-    expect(state.green).toBeCloseTo(0.28, 2);
-    expect(state.colour).toBe("green");
-    // Readings 10 ms apart: each syllable is right to within one reading.
-    for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(Math.abs(scorer.syllableState(p, s).red - 0.1)).toBeLessThan(0.011);
-    expect(Math.abs(scorer.final().score - (100 * 0.28) / 0.38)).toBeLessThan(1.5);
+    expect(state.red).toBeGreaterThanOrEqual(0.1);
+    expect(state.red).toBeLessThan(0.1 + MEAN_SECONDS);
+    // The wrong grace readings play no part, not even in the running mean.
+    const judgedOnly = perform((t) => {
+      const s = PHRASES.flatMap((p) => p.syllables).find((x) => t >= x.start && t < x.end);
+      return s && t - s.start >= 0.12 ? wrongFor(0.22)(t) : onPitch()(t);
+    });
+    expect(judgedOnly.syllableState(0, 0)).toEqual(state);
+    expect(judgedOnly.final().score).toBeCloseTo(scorer.final().score, 9);
+  });
+
+  test("short notes: the grace is a third of the note, and the 50 ms minimum counts the grace", () => {
+    expect(graceFor(0.5)).toBe(0.12);
+    expect(graceFor(0.15)).toBeCloseTo(0.05, 9);
+    // Four 150 ms syllables, sung on pitch.
+    const quick: ChartPhrase[] = [
+      { start: 0, end: 0.6, line: 0, syllables: [60, 62, 64, 65].map((m, i) => syllable("ta", i * 0.15, (i + 1) * 0.15, [m])) },
+    ];
+    const scorer = perform(onPitch(0, quick), {}, quick, 0.7);
+    expect(scorer.final().score).toBeCloseTo(100, 6);
+    for (let s = 0; s < 4; s++) expect(scorer.syllableState(0, s)).toMatchObject({ scored: true, colour: "green" });
+    // Sung for the first 70 ms only: 50 of them are grace, yet it was sung.
+    const brief = perform((t) => (t % 0.15 < 0.07 ? onPitch(0, quick)(t) : null), {}, quick, 0.7);
+    for (let s = 0; s < 4; s++) {
+      const state = brief.syllableState(0, s);
+      expect(state.voiced).toBeGreaterThanOrEqual(0.05);
+      expect(state.colour).toBe("green");
+    }
+  });
+
+  test("time left unsung in a syllable counts as 0", () => {
+    // Every syllable sung on pitch for its first 310 ms, then silent: 190 of 380 judged ms.
+    const scorer = perform((t) => {
+      const s = PHRASES.flatMap((p) => p.syllables).find((x) => t >= x.start && t < x.end);
+      return s && t - s.start < 0.31 ? onPitch()(t) : null;
+    });
+    expect(scorer.syllableState(0, 0)).toMatchObject({ colour: "green" });
+    expect(scorer.syllableState(0, 0).score!).toBeCloseTo(0.5, 1);
+    expect(scorer.final().score).toBeCloseTo(50, 0);
+  });
+
+  test("a phrase is missed when its green time is under half its judged time", () => {
+    // Syllables 1 and 2 of each phrase: on pitch, then 50 cents off from 250 ms
+    // in, so green by a small majority; syllable 3 silent.
+    const sing = (t: number) => {
+      const s = PHRASES.flatMap((p) => p.syllables).find((x) => t >= x.start && t < x.end);
+      if (!s || s === PHRASES[0]!.syllables[2] || s === PHRASES[1]!.syllables[2]) return null;
+      return onPitch(t - s.start < 0.25 ? 0 : 0.5)(t);
+    };
+    const scorer = perform(sing);
+    const [first, second] = [scorer.syllableState(0, 0), scorer.syllableState(0, 1)];
+    expect(first.colour).toBe("green");
+    expect(second.colour).toBe("green");
+    // Two of three syllables green, yet under half the judged time was.
+    const phrase = scorer.phraseResult(0);
+    expect(phrase.greenShare).toBeCloseTo((first.green + second.green) / 1.14, 9);
+    expect(phrase.greenShare).toBeLessThan(0.5);
+    expect(phrase.missed).toBe(true);
+  });
+
+  test("looping a phrase: a seek back clears the notes after it, and the second try counts", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    const sing = (from: number, to: number, offset: number) => {
+      for (let i = Math.round(from / HOP); i * HOP < to; i++) {
+        const midi = onPitch(offset)(i * HOP);
+        scorer.feed(i * HOP, midi === null ? null : { midi });
+      }
+    };
+    sing(0, 2, 3); // phrase 0 sung three semitones off: red
+    expect(scorer.syllableState(0, 2)).toMatchObject({ done: true, colour: "red" });
+    sing(0, 4.2, 0); // back to the start, then the whole song on pitch
+    const result = scorer.final();
+    expect(scorer.syllableState(0, 0)).toMatchObject({ colour: "green", red: 0 });
+    expect(result.score).toBeCloseTo(100, 6);
+    expect(result.missed).toEqual([]);
+  });
+
+  test("a seek back clears only the notes ending after the new time, and moves the clock back", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    for (let t = 0; t < 1.6; t += HOP) scorer.feed(t, { midi: onPitch()(t) ?? 60 });
+    scorer.feed(0.5, null); // loop from the second syllable
+    expect(scorer.syllableState(0, 0)).toMatchObject({ done: true, colour: "green" });
+    expect(scorer.syllableState(0, 1)).toMatchObject({ done: false, colour: null, voiced: 0 });
+  });
+
+  test("12 ms of backward clock jitter is not a seek and credits nothing twice", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    for (let i = 0; i * HOP <= 4.2; i++) {
+      const t = i * HOP;
+      const jittered = i % 4 === 3 ? t - 0.022 : t; // 12 ms before the previous reading
+      const midi = onPitch()(t);
+      scorer.feed(jittered, midi === null ? null : { midi });
+    }
+    const state = scorer.syllableState(0, 0);
+    expect(state.green).toBeLessThanOrEqual(0.38 + 1e-9);
+    expect(state.green).toBeGreaterThan(0.3);
+    expect(scorer.final().score).toBeGreaterThan(80);
+  });
+
+  describe("irregular reading times", () => {
+    /** On-pitch readings at each of `times`, through a fresh scorer. */
+    const at = (times: number[], options: ScorerOptions = {}) => {
+      const scorer = new SingingScorer({ phrases: PHRASES }, options);
+      for (const t of times) {
+        const midi = onPitch()(t);
+        scorer.feed(t, midi === null ? null : { midi });
+      }
+      return scorer;
+    };
+    const every = (step: number, until = 4.2) => Array.from({ length: Math.floor(until / step) + 1 }, (_, i) => i * step);
+
+    test("readings 250 ms apart each stand for 100 ms by default; the rest is unsung", () => {
+      const scorer = at(every(0.25));
+      // Syllable 0: readings at 0 and 0.25 hold [0, 0.1) and [0.25, 0.35); 100 of 380 judged ms.
+      const state = scorer.syllableState(0, 0);
+      expect(state.green).toBeCloseTo(0.1, 9);
+      expect(state.score!).toBeCloseTo(0.1 / 0.38, 9);
+      expect(scorer.final().score).toBeLessThan(40);
+    });
+
+    test("with the cap raised, readings 250 ms apart count in full", () => {
+      expect(at(every(0.25), { maxGapSeconds: 0.25 }).final().score).toBeCloseTo(100, 6);
+    });
+
+    test("each reading counts for the actual time since the previous one, whatever the spacing", () => {
+      // 5, 15 and 40 ms steps in turn.
+      const times: number[] = [];
+      for (let t = 0, i = 0; t <= 4.2; t += [0.005, 0.015, 0.04][i++ % 3]!) times.push(t);
+      const scorer = at(times);
+      expect(scorer.syllableState(0, 0).green).toBeCloseTo(0.38, 2);
+      expect(scorer.final().score).toBeCloseTo(100, 0);
+    });
+
+    test("a repeated timestamp adds nothing", () => {
+      const once = at(every(HOP));
+      const twice = at(every(HOP).flatMap((t) => [t, t]));
+      expect(twice.syllableState(0, 0)).toEqual(once.syllableState(0, 0));
+      expect(twice.final().score).toBeCloseTo(once.final().score, 9);
+    });
+  });
+
+  test("vibrato of +-60 cents centred on the note is green; a steady 50-cent offset is amber", () => {
+    for (const rate of [5, 5.5, 6.5]) {
+      const vibrato = (t: number) => {
+        const target = targetAt(PHRASES, t);
+        return target === null ? null : target + 0.6 * Math.sin(2 * Math.PI * rate * t);
+      };
+      const scorer = perform(vibrato);
+      for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(scorer.syllableState(p, s).colour).toBe("green");
+      // Not 100: the mean starts after the grace, so the first judged readings
+      // average over less than a vibrato cycle and can show amber.
+      expect(scorer.final().score).toBeGreaterThan(85);
+    }
+    // The live judgement shows the mean, and the reading itself.
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    let judgement = null;
+    for (let t = 0; t < 0.4; t += HOP) judgement = scorer.feed(t, { midi: 60 + 0.6 * Math.sin(2 * Math.PI * 5.5 * t) });
+    expect(Math.abs(judgement!.meanCents)).toBeLessThan(GREEN_CENTS);
+    expect(judgement!.colour).toBe("green");
+    const offset = perform(onPitch(0.5));
+    for (let p = 0; p < 2; p++) for (let s = 0; s < 3; s++) expect(offset.syllableState(p, s).colour).toBe("amber");
   });
 
   test("a spoken syllable is never scored", () => {
@@ -153,17 +323,44 @@ describe("SingingScorer", () => {
   });
 
   test("a syllable's colour is the colour of most of its voiced time", () => {
-    // 0.5..1 s targets 62: amber for 0.12..0.4 of it (280 ms), red after (100 ms).
+    // 0.5..1 s targets 62: 60 cents off for 0.12..0.4 of it (280 ms), two semitones after (100 ms).
     const sing = (t: number) => (t >= 0.5 && t < 1 ? (t < 0.9 ? 62.6 : 64) : onPitch()(t));
     const state = perform(sing).syllableState(0, 1);
     expect(state.colour).toBe("amber");
-    expect(state.score).toBeCloseTo((0.5 * 0.28) / 0.38, 2);
+    expect(state.amber).toBeGreaterThan(state.red);
+    expect(state.red).toBeGreaterThan(0);
+    expect(state.score).toBeCloseTo((0.5 * state.amber) / 0.38, 9);
   });
 
   test("a syllable over two notes is judged against each", () => {
     const phrases: ChartPhrase[] = [{ start: 0, end: 1, line: 0, syllables: [syllable("o", 0, 1, [60, 64])] }];
     expect(perform(onPitch(0, phrases), {}, phrases, 1.1).final().score).toBeCloseTo(100, 6);
     expect(perform(() => 60, {}, phrases, 1.1).final().score).toBeCloseTo(50, 0);
+  });
+
+  test("takes raw detector readings; the smoother's, which are for drawing, do not type-check", () => {
+    const detector = new PitchDetector();
+    const smoother = new PitchSmoother();
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    const frame = tone(midiToHz(60), { sampleRate: 48000, seconds: 0.05, harmonics: VOICE_HARMONICS });
+    const raw = detector.detect(frame, 48000)!;
+    expect(scorer.feed(0.2, raw)).toMatchObject({ target: 60, colour: "green" });
+    smoother.push({ ...raw });
+    const smoothed = smoother.push({ ...raw })!;
+    expect(smoothed.smoothed).toBe(true);
+    // @ts-expect-error: smoothed readings have a varying delay; score raw ones.
+    scorer.feed(0.21, smoothed);
+  });
+
+  test("ignores non-finite readings and times", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    for (let i = 0; i * HOP < 0.5; i++) {
+      const t = i * HOP;
+      expect(scorer.feed(t, { midi: i % 5 === 0 ? Infinity : i % 7 === 0 ? NaN : 60 })?.target ?? 60).toBe(60);
+      expect(scorer.feed(NaN, { midi: 60 })).toBeNull();
+    }
+    expect(scorer.syllableState(0, 0).red).toBe(0);
+    expect(scorer.syllableState(0, 0).colour).toBe("green");
   });
 
   test("reports live: colours and phrase results fill in as the song plays", () => {
@@ -198,13 +395,12 @@ describe("microphone to score", () => {
     const size = 2048;
     const hop = 480;
     const detector = new PitchDetector();
-    const smoother = new PitchSmoother();
     const scorer = new SingingScorer({ phrases: PHRASES });
     const signal = render(sampleRate, offset);
     let start = 0;
     for (const frame of frames(signal, size, hop)) {
-      // A frame's reading describes its middle.
-      scorer.feed((start + size / 2) / sampleRate, smoother.push(detector.detect(frame, sampleRate)));
+      // Raw readings; a frame's reading describes its middle.
+      scorer.feed((start + size / 2) / sampleRate, detector.detect(frame, sampleRate));
       start += hop;
     }
     return scorer.final().score;
@@ -215,5 +411,20 @@ describe("microphone to score", () => {
     console.log(`microphone to score: ${right.toFixed(2)} on pitch, ${scoreAudio(-12).toFixed(2)} an octave low`);
     expect(right).toBeGreaterThan(90);
     expect(Math.abs(scoreAudio(-12) - right)).toBeLessThan(1);
+  });
+
+  test("sung 50 cents off it scores about 50; a semitone off, little; further off, 0", () => {
+    const half = scoreAudio(0.5);
+    const semitone = scoreAudio(1);
+    const beyond = scoreAudio(-1.2);
+    console.log(`microphone to score: ${half.toFixed(2)} at 50 cents off, ${semitone.toFixed(2)} a semitone off, ${beyond.toFixed(2)} 120 cents flat`);
+    // A little over 50: the running mean starts after the grace, so the first
+    // judged readings follow the 20-cent vibrato and dip into green.
+    expect(Math.abs(half - 50)).toBeLessThan(5);
+    // A semitone is exactly where red starts (100 cents or more), so the
+    // vibrato's remainder in the mean tips it between amber and red: well
+    // under half marks, but not 0.
+    expect(semitone).toBeLessThan(35);
+    expect(beyond).toBeLessThan(1);
   });
 });

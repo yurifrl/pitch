@@ -9,14 +9,37 @@
  * key-maximum rule (take the first peak within `k` of the highest) picks the
  * fundamental over its subharmonics and over a strong 2nd harmonic without
  * YIN's extra absolute-threshold tuning. It also needs only about two periods
- * in the window, which keeps 70 Hz readable in a 2048-sample frame.
+ * in the window, which keeps 70 Hz readable in a 45 ms frame.
  *
  * Speed: the autocorrelation inside the NSDF is computed with an FFT
  * (O(N log N)) instead of the direct O(N * lags) sum, into buffers allocated
- * once per frame size and reused, so a call allocates nothing.
+ * once per frame size and sample rate and reused, so a call allocates nothing.
  */
 
-import { hzToMidi } from "../chart/pitch";
+import { centsOff, hzToMidi } from "../chart/pitch";
+
+/** Target length of an analysis frame. */
+export const FRAME_SECONDS = 0.045;
+/** Lowest pitch reported unless the options say otherwise. */
+export const DEFAULT_MIN_HZ = 70;
+/** Default silence gate, RMS: about -50 dBFS. Never calibrated below this. */
+export const DEFAULT_MIN_RMS = 0.003;
+/** Calibration: the gate sits this many times above the measured bleed (6 dB). */
+export const NOISE_MARGIN = 2;
+/** Calibration measures the bleed at this quantile of frame levels, so one click does not raise the gate. */
+const NOISE_QUANTILE = 0.95;
+
+/**
+ * Samples per analysis frame at `sampleRate`: about 45 ms, and never fewer
+ * than two periods of `minHz` (plus the two samples the peak interpolation
+ * needs). Not rounded to a power of two: the FFT pads on its own. The app
+ * sizes its capture buffer with this (`MicFrames` does by default), so a
+ * Bluetooth headset at 8 or 16 kHz gets a 45 ms window too, not the
+ * 128-256 ms a fixed 2048 samples would be.
+ */
+export function frameSizeFor(sampleRate: number, minHz = DEFAULT_MIN_HZ): number {
+  return Math.max(Math.round(FRAME_SECONDS * sampleRate), Math.ceil((2 * sampleRate) / minHz) + 2);
+}
 
 /** One pitch reading. */
 export interface PitchReading {
@@ -38,13 +61,11 @@ export interface DetectorOptions {
   clarityThreshold?: number;
   /** Key-maximum rule: the first peak at least `k` x the highest wins. Default 0.9. */
   k?: number;
-  /** Below this RMS level a frame is silence. Default 0.003 (about -50 dBFS). */
+  /**
+   * Silence gate: below this RMS level a frame is silence. Default
+   * `DEFAULT_MIN_RMS`; `calibrateNoiseFloor` sets it from the song's bleed.
+   */
   minRms?: number;
-}
-
-/** Distance in cents from the nearest semitone. */
-export function centsOff(midi: number): number {
-  return (midi - Math.round(midi)) * 100;
 }
 
 export class PitchDetector {
@@ -52,7 +73,8 @@ export class PitchDetector {
   readonly maxHz: number;
   readonly clarityThreshold: number;
   readonly k: number;
-  readonly minRms: number;
+  /** The silence gate, RMS. Settable; see `calibrateNoiseFloor`. */
+  minRms: number;
 
   private frameSize = 0;
   private fftSize = 0;
@@ -61,16 +83,40 @@ export class PitchDetector {
   private cos = new Float64Array(0);
   private sin = new Float64Array(0);
   private bitReverse = new Uint32Array(0);
+  /** The frame less its mean. */
+  private x = new Float64Array(0);
   private nsdf = new Float64Array(0);
   private peaks = new Int32Array(0);
   private readonly result: PitchReading = { hz: 0, midi: 0, cents: 0, clarity: 0 };
 
   constructor(options: DetectorOptions = {}) {
-    this.minHz = options.minHz ?? 70;
+    this.minHz = options.minHz ?? DEFAULT_MIN_HZ;
     this.maxHz = options.maxHz ?? 1100;
     this.clarityThreshold = options.clarityThreshold ?? 0.8;
     this.k = options.k ?? 0.9;
-    this.minRms = options.minRms ?? 0.003;
+    this.minRms = options.minRms ?? DEFAULT_MIN_RMS;
+  }
+
+  /**
+   * Set the silence gate from frames of the microphone taken while the song
+   * plays in the headphones and the singer is silent (the headphone check):
+   * `margin` times the bleed level, measured as the 95th percentile of the
+   * frames' RMS (mean removed, as `detect` measures it), and never under
+   * `DEFAULT_MIN_RMS`. Returns the new gate. With no frames the gate is left
+   * as it is.
+   */
+  calibrateNoiseFloor(frames: Iterable<Float32Array>, margin = NOISE_MARGIN): number {
+    const levels: number[] = [];
+    for (const frame of frames) {
+      if (frame.length === 0) continue;
+      this.allocateFrame(frame.length);
+      levels.push(Math.sqrt(this.removeDc(frame) / frame.length));
+    }
+    if (levels.length === 0) return this.minRms;
+    levels.sort((a, b) => a - b);
+    const bleed = levels[Math.min(levels.length - 1, Math.floor(NOISE_QUANTILE * levels.length))]!;
+    this.minRms = Math.max(DEFAULT_MIN_RMS, margin * bleed);
+    return this.minRms;
   }
 
   /**
@@ -83,16 +129,15 @@ export class PitchDetector {
    */
   detect(frame: Float32Array, sampleRate: number): PitchReading | null {
     const size = frame.length;
-    if (size !== this.frameSize) this.allocate(size);
-
-    let energy = 0;
-    for (let i = 0; i < size; i++) energy += frame[i]! * frame[i]!;
-    if (energy === 0 || Math.sqrt(energy / size) < this.minRms) return null;
-
     const maxLag = Math.min(size - 2, Math.ceil(sampleRate / this.minHz) + 1);
     if (maxLag < 4) return null;
+    this.allocate(size, maxLag);
 
-    this.autocorrelate(frame);
+    const energy = this.removeDc(frame);
+    if (energy === 0 || Math.sqrt(energy / size) < this.minRms) return null;
+
+    const x = this.x;
+    this.autocorrelate();
     const nsdf = this.nsdf;
     const re = this.re;
 
@@ -100,7 +145,7 @@ export class PitchDetector {
     // overlap, kept as a running total.
     let m = 2 * energy;
     for (let t = 0; t <= maxLag + 1; t++) {
-      if (t > 0) m -= frame[t - 1]! * frame[t - 1]! + frame[size - t]! * frame[size - t]!;
+      if (t > 0) m -= x[t - 1]! * x[t - 1]! + x[size - t]! * x[size - t]!;
       nsdf[t] = m > 0 ? (2 * re[t]!) / m : 0;
     }
 
@@ -157,16 +202,23 @@ export class PitchDetector {
     return result;
   }
 
-  /** Size every buffer for frames of `size` samples. Runs once per size. */
-  private allocate(size: number): void {
+  /**
+   * Size every buffer for frames of `size` samples read up to `maxLag`. Does
+   * nothing while both stay the same, so it runs once per frame size and
+   * sample rate.
+   *
+   * The FFT only has to be long enough that the circular autocorrelation does
+   * not wrap onto the lags read, `size + maxLag + 2`, rather than twice the
+   * frame: that keeps a 45 ms frame at 48 kHz in a 4096-point FFT.
+   */
+  private allocate(size: number, maxLag: number): void {
+    this.allocateFrame(size);
     let fftSize = 1;
-    while (fftSize < 2 * size) fftSize <<= 1;
-    this.frameSize = size;
+    while (fftSize < size + maxLag + 2) fftSize <<= 1;
+    if (fftSize === this.fftSize) return;
     this.fftSize = fftSize;
     this.re = new Float64Array(fftSize);
     this.im = new Float64Array(fftSize);
-    this.nsdf = new Float64Array(size + 2);
-    this.peaks = new Int32Array(size);
     this.cos = new Float64Array(fftSize / 2);
     this.sin = new Float64Array(fftSize / 2);
     for (let i = 0; i < fftSize / 2; i++) {
@@ -182,15 +234,46 @@ export class PitchDetector {
     }
   }
 
+  /** Size the per-frame buffers for frames of `size` samples. */
+  private allocateFrame(size: number): void {
+    if (size === this.frameSize) return;
+    this.frameSize = size;
+    this.x = new Float64Array(size);
+    this.nsdf = new Float64Array(size + 2);
+    this.peaks = new Int32Array(size);
+  }
+
   /**
-   * Linear autocorrelation of `frame` into `re[0..size)`: zero-pad to twice
+   * Copy `frame` into `x` less its mean, and return the energy of the result.
+   * A DC offset (cheap microphones, some Bluetooth headsets) would otherwise
+   * lift the whole NSDF and hide its peaks; subtracting a constant leaves the
+   * periodicity untouched. Rumble below the lowest sung pitch is a stream
+   * property and is filtered on the stream, before framing: see `MicFrames`.
+   */
+  private removeDc(frame: Float32Array): number {
+    const x = this.x;
+    const n = frame.length;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += frame[i]!;
+    const mean = sum / n;
+    let energy = 0;
+    for (let i = 0; i < n; i++) {
+      const v = frame[i]! - mean;
+      x[i] = v;
+      energy += v * v;
+    }
+    return energy;
+  }
+
+  /**
+   * Linear autocorrelation of `x` into `re[0..size)`: zero-pad to twice
    * the length, FFT, take the power spectrum, FFT again. The power spectrum
    * is real and even, so the second forward FFT equals the inverse up to 1/N.
    */
-  private autocorrelate(frame: Float32Array): void {
-    const { re, im, fftSize } = this;
-    for (let i = 0; i < frame.length; i++) re[i] = frame[i]!;
-    re.fill(0, frame.length);
+  private autocorrelate(): void {
+    const { re, im, fftSize, x, frameSize } = this;
+    re.set(x);
+    re.fill(0, frameSize);
     im.fill(0);
     this.fft();
     for (let i = 0; i < fftSize; i++) {
@@ -199,7 +282,7 @@ export class PitchDetector {
     }
     this.fft();
     const scale = 1 / fftSize;
-    for (let i = 0; i < frame.length; i++) re[i] = re[i]! * scale;
+    for (let i = 0; i < frameSize; i++) re[i] = re[i]! * scale;
   }
 
   /** In-place iterative radix-2 FFT of `re` + i `im`. */
