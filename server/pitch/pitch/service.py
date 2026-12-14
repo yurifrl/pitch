@@ -14,6 +14,7 @@ import time
 from typing import Any, Protocol
 
 import numpy as np
+from fastapi.concurrency import run_in_threadpool
 from fastapi import Depends, FastAPI, File, Header, Request, UploadFile
 from fastapi.responses import JSONResponse
 
@@ -119,7 +120,10 @@ def create_app(settings: Settings, estimator: EstimatorLike | None = None) -> Fa
             raise _Refused(str(error), 413) from error
         except AudioError as error:
             raise _Refused(str(error), 400) from error
-        frames = model.frames(pcm, settings.confidence_threshold)
+        # On a worker thread: the model takes a while on a CPU, and the loop
+        # must keep answering /health meanwhile, or the cluster calls the pod
+        # unready and cuts this very request.
+        frames = await run_in_threadpool(model.frames, pcm, settings.confidence_threshold)
         return JSONResponse(
             {
                 "hop_ms": HOP_MS,

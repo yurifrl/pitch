@@ -120,3 +120,31 @@ def test_pitch_is_a_503_when_no_model_is_loaded() -> None:
     response = upload(TestClient(create_app(settings())), wav_bytes(1.0))
     assert response.status_code == 503
     assert response.json()["detail"] == "the model is not loaded"
+
+
+def test_health_answers_while_a_song_is_being_measured() -> None:
+    """The model works off the loop: a slow song must not look like a dead pod."""
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class Slow:
+        device = "cpu"
+
+        def frames(self, pcm: np.ndarray, threshold: float) -> np.ndarray:
+            started.set()
+            assert release.wait(10)
+            return np.zeros((1, 2), dtype=np.float32)
+
+    app = TestClient(create_app(settings(), Slow()))
+    answer: dict[str, int] = {}
+    song = threading.Thread(target=lambda: answer.update(code=upload(app, wav_bytes()).status_code))
+    song.start()
+    try:
+        assert started.wait(10)
+        assert app.get("/health").status_code == 200
+    finally:
+        release.set()
+        song.join(10)
+    assert answer["code"] == 200

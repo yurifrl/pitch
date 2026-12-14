@@ -1,6 +1,6 @@
 [project]
 name = "pitch"
-version = "0.1.1"
+version = "0.1.2"
 description = "RMVPE pitch line for a song, behind HTTP"
 # Capped where the pinned torch stops publishing wheels (cp312, cp313): a newer
 # interpreter on the build machine otherwise finds no wheel and the build fails.
