@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
 import { SECRET_HEADER } from "../pitch/client";
 import { KEY_HEADER, createApp, parseRange } from "../server/api/app";
+import { DEFAULT_MAX_UPLOAD_BYTES, uploadMegabytes } from "../server/api/contract";
 import { STORE_FILES, type FileStore, type JobDeps } from "../server/api/jobs";
 import { KEY, LIMITS, SONG_URL, chartOf, harness, type Harness } from "./song-fakes";
 
@@ -213,6 +214,9 @@ describe("a request the app can refuse", () => {
       body: form,
     });
     expect(response.status).toBe(413);
+    // Said in the unit the phone shows the limit in, from the same contract.
+    expect(((await response.json()) as { error: { message: string } }).error.message).toContain(uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES));
+    expect(uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES)).toBe("200 MB");
     expect(under.fake.store.files.size).toBe(0);
   });
 

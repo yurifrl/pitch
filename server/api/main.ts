@@ -32,6 +32,7 @@ import { mkdir } from "node:fs/promises";
 import { pitchClient } from "../../pitch/client";
 import { elevenLabsTimer } from "../../timing/elevenlabs";
 import { UPLOAD_SLACK_BYTES, createApp } from "./app";
+import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "./contract";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
 import { songFetcher } from "./media";
@@ -85,7 +86,7 @@ async function main(): Promise<void> {
   const port = number("PORT", 8080);
   const limits: Limits = {
     maxSeconds: number("MAX_SONG_SECONDS", 600),
-    maxUploadBytes: number("MAX_UPLOAD_MB", 200) * 1_048_576,
+    maxUploadBytes: number("MAX_UPLOAD_MB", DEFAULT_MAX_UPLOAD_MB) * UPLOAD_MB_BYTES,
     maxQueued: number("MAX_QUEUED", 3),
     ttlMs: number("JOB_TTL_MINUTES", 1440) * 60_000,
     fetchBudgetMs: number("FETCH_BUDGET_MINUTES", 15) * 60_000,

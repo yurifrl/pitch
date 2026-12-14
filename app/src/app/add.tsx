@@ -11,13 +11,13 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { MAX_UPLOAD_BYTES, pickSongFile } from "../add/pick-file";
+import { pickSongFile } from "../add/pick-file";
 import { stepsOf, type StepView } from "../add/steps";
 import type { UploadFile } from "../api/client";
 import { failureSentence, isSettingsFailure } from "../api/failures";
-import { formatBytes, lyricLines } from "../format";
+import { lyricLines } from "../format";
 import { useAddEntry, useServices, useSettings } from "../services";
-import { youtubeWatchUrl } from "../shared/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES, uploadMegabytes, youtubeWatchUrl } from "../shared/contract";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
@@ -50,7 +50,7 @@ export default function AddSong() {
   }, [entry?.phase.kind]);
 
   const watch = youtubeWatchUrl(url);
-  const tooBig = file !== null && file.size !== null && file.size > MAX_UPLOAD_BYTES;
+  const tooBig = file !== null && file.size !== null && file.size > DEFAULT_MAX_UPLOAD_BYTES;
   const sourceReady = mode === "youtube" ? watch !== null : file !== null && !tooBig;
   const missing = settings !== null && (settings.secret === null || settings.elevenLabsKey === null);
   const canStart = sourceReady && lyrics.trim() !== "" && !missing;
@@ -198,7 +198,7 @@ export default function AddSong() {
         ) : null}
         {tooBig ? (
           <Text style={[styles.note, { color: color.near }]}>
-            O arquivo tem {formatBytes(file?.size ?? 0)}; o servidor aceita até {formatBytes(MAX_UPLOAD_BYTES)}.
+            O arquivo tem {uploadMegabytes(file?.size ?? 0)}; o servidor aceita até {uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES)}.
           </Text>
         ) : null}
         <View style={styles.titleRow}>

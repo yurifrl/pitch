@@ -9,9 +9,6 @@ import * as DocumentPicker from "expo-document-picker";
 
 import type { UploadFile } from "../api/client";
 
-/** The server's default `MAX_UPLOAD_MB`; a bigger file is refused here, before it is sent. */
-export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
-
 export async function pickSongFile(): Promise<UploadFile | null> {
   const result = await DocumentPicker.getDocumentAsync({
     type: ["audio/*", "video/*"],

@@ -11,7 +11,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { KEY_HEADER, SECRET_HEADER } from "./contract";
+import { KEY_HEADER, SECRET_HEADER, uploadMegabytes } from "./contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
 
@@ -148,7 +148,7 @@ export function createApp(deps: AppDeps): Hono {
    */
   let uploading = false;
 
-  const uploadLimit = `the upload is larger than ${Math.round(deps.maxUploadBytes / UPLOAD_SLACK_BYTES)} MB`;
+  const uploadLimit = `the upload is larger than ${uploadMegabytes(deps.maxUploadBytes)}`;
 
   async function jsonBody(c: Context): Promise<unknown> {
     try {

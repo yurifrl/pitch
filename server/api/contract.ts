@@ -14,6 +14,20 @@ export const SECRET_HEADER = "X-Pitch-Secret";
 /** The caller's ElevenLabs key, on the one request that needs it. */
 export const KEY_HEADER = "X-ElevenLabs-Key";
 
+/**
+ * The upload cap, in the unit both sides say it in: the server's
+ * `MAX_UPLOAD_MB` counts mebibytes, and the phone writes the same number.
+ */
+export const UPLOAD_MB_BYTES = 1_048_576;
+/** `MAX_UPLOAD_MB` when the server is not told otherwise. */
+export const DEFAULT_MAX_UPLOAD_MB = 200;
+export const DEFAULT_MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_MB * UPLOAD_MB_BYTES;
+
+/** Bytes in the upload's unit, "200 MB", the way the server's refusal says it. */
+export function uploadMegabytes(bytes: number): string {
+  return `${Math.max(0, Math.round(bytes / UPLOAD_MB_BYTES))} MB`;
+}
+
 /** Every state a job passes through, in order, then the one it may end in instead. */
 export const JOB_STATUSES = ["queued", "fetching", "timing", "pitch", "building", "done", "failed"] as const;
 

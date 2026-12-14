@@ -4,7 +4,7 @@ import { failureSentence, type AppFailure } from "../src/api/failures";
 import { formatBytes, formatDuration, lastSungLabel, lyricLines, songCount } from "../src/format";
 import { checkServer, checkTitle } from "../src/settings/check";
 import { DEFAULT_SERVER_URL, MemorySecretStore, SETTING_KEYS, createSettings, mask } from "../src/settings/settings";
-import { ERROR_CODES } from "../src/shared/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES, ERROR_CODES, uploadMegabytes } from "../src/shared/contract";
 import { BASE, KEY, SECRET, fakeServer } from "./fakes";
 
 describe("settings", () => {
@@ -88,5 +88,7 @@ describe("format", () => {
     expect(songCount(1)).toBe("1 música");
     expect(songCount(5)).toBe("5 músicas");
     expect(lyricLines("a\n\n b \r\nc\n")).toBe(3);
+    // The upload cap in the server's own unit: 200 MiB reads "200 MB", never "210 MB".
+    expect(uploadMegabytes(DEFAULT_MAX_UPLOAD_BYTES)).toBe("200 MB");
   });
 });
