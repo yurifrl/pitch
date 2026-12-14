@@ -18,8 +18,13 @@
  * - `spoken` syllables and syllables with no note are never scored;
  * - the headphone delay is taken off each reading's time before judging.
  *
- * Time: a reading holds until the next one arrives (for at most
- * `maxGapSeconds`), so each reading is credited when the next comes in.
+ * Time: readings need not be evenly spaced. A reading holds until the next one
+ * arrives, so each arrival credits the held pitch with the actual time since
+ * the previous reading, capped at `maxGapSeconds`. A reading at the same time
+ * as the previous one, or at most `SEEK_BACK_SECONDS` before it (clock
+ * jitter), adds no time and becomes the held pitch. A step further back is a
+ * seek, as when a phrase is looped: every note ending after the new time is
+ * cleared, to be sung again, and the clock goes back with it.
  */
 
 import { foldToOctaveOf } from "../chart/pitch";
@@ -37,6 +42,8 @@ export const GRACE_SECONDS = 0.12;
 export const GRACE_SHARE = 1 / 3;
 /** A syllable with less voiced time than this, grace included, is red. */
 export const MIN_VOICED_SECONDS = 0.05;
+/** A reading further back in time than this from the previous one is a seek; less is jitter. */
+export const SEEK_BACK_SECONDS = 0.05;
 
 /** The unjudged start of a note lasting `seconds`: 120 ms, or a third of a shorter note. */
 export function graceFor(seconds: number): number {
@@ -64,7 +71,7 @@ export function colourFor(cents: number): Colour {
 export interface ScorerOptions {
   /** Headphone delay, taken off every reading's time. Default 0. */
   latencyMs?: number;
-  /** Longest stretch one reading can stand for. Default 0.1 s. */
+  /** Longest stretch one reading can stand for, however late the next one is. Default 0.1 s. */
   maxGapSeconds?: number;
 }
 
@@ -193,18 +200,28 @@ export class SingingScorer {
   feed(timeSeconds: number, reading: SungPitch | null): Judgement | null {
     // A broken reading or clock is no evidence of anything: skip it whole.
     if (!Number.isFinite(timeSeconds) || (reading !== null && !Number.isFinite(reading.midi))) return null;
-    const t = timeSeconds - this.latency;
+    let t = timeSeconds - this.latency;
     const previous = this.previous;
-    const previousMidi = this.previousMidi;
+    if (previous !== null && t < previous - SEEK_BACK_SECONDS) this.seekBack(t);
+    else if (previous !== null) {
+      // A step back this small is clock jitter: no time passed.
+      t = Math.max(t, previous);
+      if (this.previousMidi !== null && t > previous) this.credit(previous, Math.min(t, previous + this.maxGap), this.previousMidi);
+    }
     this.previous = t;
     this.previousMidi = reading?.midi ?? null;
-    if (previous !== null && t < previous) this.cursor = 0; // a seek back
-    this.now = Math.max(this.now, t);
-    if (previous !== null && previousMidi !== null && t > previous) {
-      this.credit(previous, Math.min(t, previous + this.maxGap), previousMidi);
-    }
+    this.now = t;
     if (reading === null) return null;
     return this.judge(t, reading.midi);
+  }
+
+  /** The song went back to `t` (a looped phrase): notes ending after it are to be sung again. */
+  private seekBack(t: number): void {
+    for (const note of this.notes) {
+      if (note.end <= t) continue;
+      note.heard = note.green = note.amber = note.red = 0;
+    }
+    this.cursor = 0;
   }
 
   syllableState(phrase: number, syllable: number): SyllableState {

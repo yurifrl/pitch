@@ -164,6 +164,45 @@ describe("SingingScorer", () => {
     expect(phrase.missed).toBe(true);
   });
 
+  test("looping a phrase: a seek back clears the notes after it, and the second try counts", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    const sing = (from: number, to: number, offset: number) => {
+      for (let i = Math.round(from / HOP); i * HOP < to; i++) {
+        const midi = onPitch(offset)(i * HOP);
+        scorer.feed(i * HOP, midi === null ? null : { midi });
+      }
+    };
+    sing(0, 2, 3); // phrase 0 sung three semitones off: red
+    expect(scorer.syllableState(0, 2)).toMatchObject({ done: true, colour: "red" });
+    sing(0, 4.2, 0); // back to the start, then the whole song on pitch
+    const result = scorer.final();
+    expect(scorer.syllableState(0, 0)).toMatchObject({ colour: "green", red: 0 });
+    expect(result.score).toBeCloseTo(100, 6);
+    expect(result.missed).toEqual([]);
+  });
+
+  test("a seek back clears only the notes ending after the new time, and moves the clock back", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    for (let t = 0; t < 1.6; t += HOP) scorer.feed(t, { midi: onPitch()(t) ?? 60 });
+    scorer.feed(0.5, null); // loop from the second syllable
+    expect(scorer.syllableState(0, 0)).toMatchObject({ done: true, colour: "green" });
+    expect(scorer.syllableState(0, 1)).toMatchObject({ done: false, colour: null, voiced: 0 });
+  });
+
+  test("12 ms of backward clock jitter is not a seek and credits nothing twice", () => {
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    for (let i = 0; i * HOP <= 4.2; i++) {
+      const t = i * HOP;
+      const jittered = i % 4 === 3 ? t - 0.022 : t; // 12 ms before the previous reading
+      const midi = onPitch()(t);
+      scorer.feed(jittered, midi === null ? null : { midi });
+    }
+    const state = scorer.syllableState(0, 0);
+    expect(state.green).toBeLessThanOrEqual(0.38 + 1e-9);
+    expect(state.green).toBeGreaterThan(0.3);
+    expect(scorer.final().score).toBeGreaterThan(80);
+  });
+
   test("a spoken syllable is never scored", () => {
     const phrases: ChartPhrase[] = [
       { start: 0, end: 1.5, line: 0, syllables: [syllable("la", 0, 0.5, [60]), syllable("hey", 0.5, 1, [62], "spoken"), syllable("la", 1, 1.5, [64])] },
