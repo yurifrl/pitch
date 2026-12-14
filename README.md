@@ -365,7 +365,7 @@ verified. `.github/workflows/pitch-api.yml` runs `bun test` and the typecheck fi
 pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest` and the commit SHA: the service carries no
 version of its own, so the commit is the version.
 
-`deploy/home-systems/pitch-api.yaml` is the ArgoCD Application: one Deployment, one Service, one
+`deploy/home-systems/pitch.yaml` is the one ArgoCD Application; the song server in it is one Deployment, one Service, one
 VirtualService, one ExternalSecret (reading `ELEVENLABS_API_KEY` and `PITCH_SECRET` from the item
 `pitch` in the `kubernetes` vault), a 5Gi-capped `emptyDir` for `/data` — the cap evicts the pod rather than filling the
 node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. Nothing
@@ -437,7 +437,7 @@ server/      pitch/: FastAPI app, vendored RMVPE, Dockerfile, pytest suite
              (the HTTP contract), jobs.ts (the pipeline and its queue), media.ts (yt-dlp and
              ffmpeg, with the argument builders as pure functions), files.ts (the volume), and
              its Dockerfile
-deploy/      home-systems/pitch.yaml and pitch-api.yaml, the two ArgoCD Applications
+deploy/      home-systems/pitch.yaml, the one ArgoCD Application
 fixtures/    committed samples, so --from runs with no key, network or bill
 test/
 ```
