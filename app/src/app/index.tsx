@@ -17,8 +17,10 @@ import { Thumb } from "../ui/thumb";
 export default function Library() {
   const router = useRouter();
   const { library } = useServices();
-  const { songs, refresh, jobs } = useLibrary();
+  const { songs: all, refresh, jobs } = useLibrary();
   const { settings } = useSettings();
+  // A song being cancelled is on its way out: its folder stays only until the server lets go.
+  const songs = all === null ? null : all.filter((song) => !(song.kind === "pending" && song.abandon === true));
   const [deleting, setDeleting] = useState<LibrarySong | null>(null);
 
   const missing = settings !== null && (settings.secret === null || settings.elevenLabsKey === null);
@@ -33,9 +35,9 @@ export default function Library() {
     if (deleting === null) return;
     const song = deleting;
     setDeleting(null);
-    const running = jobs.byId(song.id);
-    if (song.kind === "pending" && running !== undefined) jobs.cancel(running.key);
-    else await library.remove(song.id);
+    // A pending song is deleted on the server too, running or not; a ready one is only on the phone.
+    if (song.kind === "pending") jobs.cancelId(song.id, song.title);
+    else await library.remove(song.id).catch(() => {});
     refresh();
   };
 
@@ -150,8 +152,9 @@ function SongRow({
   let sub: string;
   let right: ReactNode;
   if (song.kind === "pending") {
+    const kind = running?.phase.kind;
     sub = statusLine(running?.phase ?? null);
-    right = <Spinner />;
+    right = kind === "paused" ? <Tag tone="near">pausada</Tag> : kind === "failed" ? <Tag tone="off">parou</Tag> : <Spinner />;
   } else if (song.bestScore === null && song.unsure > 0) {
     sub = `pronta · ${song.unsure} ${song.unsure === 1 ? "sílaba" : "sílabas"} para conferir`;
     right = <Tag tone="near">revisar</Tag>;

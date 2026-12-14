@@ -2,11 +2,15 @@
  * The songs being added right now, outside any screen.
  *
  * The add-song screen starts one and watches it; the song list watches all of
- * them. Closing the screen leaves the song running, and a song the app was
- * closed during is picked up again by `resume` from its folder's `job.json`.
+ * them. Closing the screen leaves the song running. `sync` reconciles the runs
+ * with the folders on the phone: it picks up a song the app was closed during,
+ * tries a paused one again, and finishes a cancel that could not reach the
+ * server. The composition root calls it at start, whenever the app returns to
+ * the foreground, and after the settings are saved.
  */
 
 import type { NewSongRequest } from "../api/client";
+import type { Library } from "../storage/library";
 import { addSong, type AddDeps, type AddPhase, type AddStart } from "./add-song";
 import type { SeenAt } from "./steps";
 
@@ -27,33 +31,48 @@ export interface NewSong {
 export interface AddJobs {
   /** Starts a song; returns the key to watch it by. */
   start(song: NewSong): string;
-  /** Picks up jobs the app was closed during; ids already running are left alone. */
-  resume(jobs: readonly { id: string; title: string }[]): void;
+  /**
+   * Gives every song still being added on the phone a run: a pending folder
+   * with none (the app was closed, or the settings were missing), a paused
+   * one, and one marked to be abandoned. Runs already going are left alone.
+   * Never rejects.
+   */
+  sync(): Promise<void>;
   get(key: string): AddEntry | undefined;
-  /** The entry running the server job `id`, if any. */
+  /** The entry for the server job `id`, if any. */
   byId(id: string): AddEntry | undefined;
+  /**
+   * Cancels a song: stops its run, which deletes it on both sides; or, when
+   * nothing is running (paused, or waiting for settings), deletes it on both
+   * sides itself. A finished song is not touched.
+   */
   cancel(key: string): void;
+  /** The same for a pending song in the list, by its job id, whether or not it has an entry yet. */
+  cancelId(id: string, title: string): void;
   subscribe(listener: () => void): () => void;
   /** Goes up on every change, for `useSyncExternalStore`. */
   version(): number;
-  /** How many songs have ended, done or not: a change means the folders changed. */
+  /** How many runs have ended, whatever their end: a change means the folders may have changed. */
   finishedCount(): number;
 }
 
 /**
- * Everything a run needs, read fresh for each song so a changed setting applies
+ * Everything a run needs, read fresh for each run so a changed setting applies
  * to the next one. Null when the server password or the key is missing.
  */
 export type DepsFor = () => Promise<{ deps: AddDeps; elevenLabsKey: string } | null>;
 
-const FINISHED = new Set<AddPhase["kind"]>(["done", "failed", "cancelled"]);
+/** How a key's next run starts; once the server gave an id, a resume of it. */
+type StartFor = (elevenLabsKey: string) => AddStart;
 
-export function createAddJobs(depsFor: DepsFor, clock: () => number = Date.now): AddJobs {
+export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => number = Date.now): AddJobs {
   const entries = new Map<string, AddEntry>();
   const controllers = new Map<string, AbortController>();
+  const starts = new Map<string, StartFor>();
   const listeners = new Set<() => void>();
   let counter = 0;
   let version = 0;
+  let ended = 0;
 
   function notify(): void {
     version += 1;
@@ -73,27 +92,57 @@ export function createAddJobs(depsFor: DepsFor, clock: () => number = Date.now):
     notify();
   }
 
-  function run(key: string, start: (elevenLabsKey: string) => AddStart): void {
+  function byId(id: string): AddEntry | undefined {
+    return [...entries.values()].find((entry) => entry.id === id);
+  }
+
+  function run(key: string, startFor: StartFor): void {
+    if (controllers.has(key)) return;
     const controller = new AbortController();
     controllers.set(key, controller);
+    starts.set(key, startFor);
     void (async () => {
-      const ready = await depsFor().catch(() => null);
-      if (ready === null) {
-        update(key, { phase: { kind: "failed", failure: "missing_settings", job: null } });
-        return;
+      try {
+        const ready = await depsFor().catch(() => null);
+        const entry = entries.get(key);
+        if (ready === null) {
+          // Kept as it is; saving the settings runs `sync`, which tries again.
+          const job = entry !== undefined && "job" in entry.phase ? entry.phase.job : null;
+          update(key, { phase: { kind: "paused", failure: "missing_settings", job } });
+          return;
+        }
+        const start = startFor(ready.elevenLabsKey);
+        if (controller.signal.aborted && start.kind === "new") {
+          // Cancelled before anything was sent: nothing to undo anywhere.
+          update(key, { phase: { kind: "cancelled" } });
+          return;
+        }
+        await addSong(
+          ready.deps,
+          start,
+          controller.signal,
+          (phase) => update(key, { phase }),
+          (id) => {
+            if (start.kind !== "abandon") starts.set(key, () => ({ kind: "resume", id }));
+            update(key, { id });
+          },
+        );
+      } catch {
+        // `addSong` ends every run with a phase; nothing here may escape.
+      } finally {
+        controllers.delete(key);
+        ended += 1;
+        notify();
       }
-      await addSong(
-        ready.deps,
-        start(ready.elevenLabsKey),
-        controller.signal,
-        (phase) => update(key, { phase }),
-        (id) => update(key, { id }),
-      );
-      controllers.delete(key);
     })();
   }
 
-  return {
+  function abandon(key: string, id: string): void {
+    update(key, { phase: { kind: "cancelled" } });
+    run(key, () => ({ kind: "abandon", id }));
+  }
+
+  const jobs: AddJobs = {
     start(song) {
       counter += 1;
       const key = `new-${counter}`;
@@ -103,27 +152,55 @@ export function createAddJobs(depsFor: DepsFor, clock: () => number = Date.now):
       return key;
     },
 
-    resume(jobs) {
-      for (const job of jobs) {
-        const running = [...entries.values()].find((entry) => entry.id === job.id);
-        if (running !== undefined && !FINISHED.has(running.phase.kind)) continue;
-        const key = job.id;
-        entries.set(key, { key, id: job.id, title: job.title, phase: { kind: "sending" }, seen: {} });
-        run(key, () => ({ kind: "resume", id: job.id }));
+    async sync() {
+      try {
+        for (const [key, entry] of entries) {
+          const next = starts.get(key);
+          if (entry.phase.kind === "paused" && next !== undefined) run(key, next);
+        }
+        for (const song of await library.list()) {
+          if (song.kind !== "pending") continue;
+          const entry = byId(song.id);
+          const key = entry?.key ?? song.id;
+          if (controllers.has(key)) continue;
+          if (entry === undefined) {
+            const phase: AddPhase = song.abandon === true ? { kind: "cancelled" } : { kind: "sending" };
+            entries.set(key, { key, id: song.id, title: song.title, phase, seen: {} });
+            notify();
+          }
+          if (song.abandon === true) abandon(key, song.id);
+          else if (entry === undefined || entry.phase.kind === "paused") run(key, () => ({ kind: "resume", id: song.id }));
+        }
+      } catch {
+        // The list could not be read; the next sync tries again.
       }
-      notify();
     },
 
     get(key) {
       return entries.get(key);
     },
 
-    byId(id) {
-      return [...entries.values()].find((entry) => entry.id === id);
-    },
+    byId,
 
     cancel(key) {
-      controllers.get(key)?.abort();
+      const live = controllers.get(key);
+      if (live !== undefined) return live.abort();
+      const entry = entries.get(key);
+      if (entry === undefined || entry.phase.kind === "done") return;
+      if (entry.id === null) {
+        // Never sent: there is nothing on the server or the phone to delete.
+        ended += 1;
+        update(key, { phase: { kind: "cancelled" } });
+        return;
+      }
+      abandon(key, entry.id);
+    },
+
+    cancelId(id, title) {
+      const entry = byId(id);
+      if (entry !== undefined) return jobs.cancel(entry.key);
+      entries.set(id, { key: id, id, title, phase: { kind: "cancelled" }, seen: {} });
+      abandon(id, id);
     },
 
     subscribe(listener) {
@@ -138,9 +215,8 @@ export function createAddJobs(depsFor: DepsFor, clock: () => number = Date.now):
     },
 
     finishedCount() {
-      let count = 0;
-      for (const entry of entries.values()) if (FINISHED.has(entry.phase.kind)) count += 1;
-      return count;
+      return ended;
     },
   };
+  return jobs;
 }

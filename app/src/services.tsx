@@ -6,9 +6,9 @@
 
 import Constants from "expo-constants";
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 
-import { abortableSleep } from "./add/add-song";
+import { abortableSleep, newJobId } from "./add/add-song";
 import { createAddJobs, type AddEntry, type AddJobs } from "./add/jobs";
 import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
 import { demoFetch, isDemo, seedDemo } from "./demo";
@@ -46,23 +46,40 @@ export function createServices(): Services {
   const defaultServerUrl = typeof extra?.defaultServerUrl === "string" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
   const library = createLibrary(fs);
-  const settings = createSettings(secrets, defaultServerUrl);
+  const stored = createSettings(secrets, defaultServerUrl);
   const apiFor = (current: Settings) => createPitchApi({ baseUrl: current.serverUrl, secret: current.secret ?? "" }, fetch);
 
-  const jobs = createAddJobs(async () => {
-    const current = await settings.load();
+  const jobs = createAddJobs(library, async () => {
+    const current = await stored.load();
     if (current.secret === null || current.elevenLabsKey === null) return null;
     return {
-      deps: { api: apiFor(current), library, now: () => new Date(), sleep: abortableSleep },
+      deps: { api: apiFor(current), library, now: () => new Date(), sleep: abortableSleep, newId: newJobId },
       elevenLabsKey: current.elevenLabsKey,
     };
   });
 
+  // A saved setting may be what a paused song was waiting for.
+  const settings: SettingsStore = {
+    load: () => stored.load(),
+    async save(name, value) {
+      await stored.save(name, value);
+      void jobs.sync();
+    },
+  };
+
+  // Back from the background (iOS may have stopped a download meanwhile): try what paused.
+  AppState.addEventListener("change", (state) => {
+    if (state === "active") void jobs.sync();
+  });
+
   const ready = (async () => {
-    if (demo) await seedDemo(fs, secrets);
-    // A song the app was closed while adding is picked up where the server has it.
-    const pending = (await library.list()).flatMap((song) => (song.kind === "pending" ? [{ id: song.id, title: song.title }] : []));
-    if (pending.length > 0) jobs.resume(pending);
+    try {
+      if (demo) await seedDemo(fs, secrets);
+    } catch {
+      // The preview starts empty rather than not at all.
+    }
+    // Songs the app was closed while adding are picked up where the server has them.
+    await jobs.sync();
   })();
 
   return { library, settings, jobs, apiFor, ready };
@@ -94,9 +111,17 @@ export function useLibrary(): { songs: LibrarySong[] | null; refresh: () => void
 
   useEffect(() => {
     let live = true;
-    void ready.then(() => library.list()).then((list) => {
-      if (live) setSongs(list);
-    });
+    void ready
+      .then(() => library.list())
+      .then(
+        (list) => {
+          if (live) setSongs(list);
+        },
+        () => {
+          // The songs folder itself could not be read: keep what is shown, or show none.
+          if (live) setSongs((shown) => shown ?? []);
+        },
+      );
     return () => {
       live = false;
     };
@@ -122,9 +147,13 @@ export function useSettings(): { settings: Settings | null; reload: () => void }
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let live = true;
-    void ready.then(() => store.load()).then((loaded) => {
-      if (live) setSettings(loaded);
-    });
+    void ready
+      .then(() => store.load())
+      .then((loaded) => {
+        if (live) setSettings(loaded);
+      })
+      // Secure storage that cannot be read leaves the screens as they were, not crashed.
+      .catch(() => {});
     return () => {
       live = false;
     };

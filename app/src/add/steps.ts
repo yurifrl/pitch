@@ -67,6 +67,9 @@ export function stepsOf(phase: AddPhase, seen: SeenAt = {}): StepView[] {
     case "done":
       at = STEPS.length;
       break;
+    case "paused":
+      at = phase.job === null ? -1 : phase.job.status === "done" ? STEPS.length - 1 : stepIndex(phase.job);
+      break;
     case "failed":
       at = phase.job === null ? -1 : phase.job.status === "done" ? STEPS.length - 1 : stepIndex(phase.job);
       failedAt = phase.job === null ? -1 : at;
@@ -78,8 +81,11 @@ export function stepsOf(phase: AddPhase, seen: SeenAt = {}): StepView[] {
     if (index === failedAt) return { status: step.status, title: step.title, detail: "Parou aqui", state: "failed" };
     if (index < at) return { status: step.status, title: step.title, detail: took(seen, step.status, next), state: "done" };
     if (index === at) {
-      const detail = phase.kind === "saving" ? "Guardando no aparelho" : step.working;
-      return { status: step.status, title: step.title, detail, state: "active" };
+      const detail = phase.kind === "paused" ? "Pausado: continua sozinho" : phase.kind === "saving" ? "Guardando no aparelho" : step.working;
+      return { status: step.status, title: step.title, detail, state: phase.kind === "paused" ? "waiting" : "active" };
+    }
+    if (index === 0 && phase.kind === "paused") {
+      return { status: step.status, title: step.title, detail: "Pausado: continua sozinho", state: "waiting" };
     }
     if (index === 0 && phase.kind === "processing" && job?.status === "queued") {
       return { status: step.status, title: step.title, detail: "Na fila do servidor", state: "active" };
@@ -104,6 +110,12 @@ export function statusLine(phase: AddPhase | null): string {
       const step = STEPS.find((candidate) => candidate.status === phase.job.status);
       return `processando · ${step?.short ?? "trabalhando"}…`;
     }
+    case "paused":
+      return phase.failure === "missing_settings" || phase.failure === "unauthorized"
+        ? "pausada · confira os Ajustes"
+        : phase.failure === "storage"
+          ? "pausada · falta espaço no aparelho"
+          : "pausada · continua quando a conexão voltar";
     case "done":
       return "pronta";
     case "failed":
@@ -119,5 +131,6 @@ export function progressOf(phase: AddPhase | null): number {
   if (phase.kind === "done") return 1;
   if (phase.kind === "saving") return 0.9;
   if (phase.job === null) return 0;
+  if (phase.job.status === "done") return 0.9;
   return Math.min(0.85, phase.job.progress * 0.9);
 }

@@ -8,7 +8,7 @@
  */
 
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { pickSongFile } from "../add/pick-file";
@@ -40,6 +40,8 @@ export default function AddSong() {
   const [lyrics, setLyrics] = useState("");
   const [language, setLanguage] = useState<"pt" | "en">("pt");
   const [title, setTitle] = useState("");
+  /** What was sent, for the progress card: the file's name or the link. */
+  const [sent, setSent] = useState<string | null>(null);
 
   const close = () => (router.canGoBack() ? router.back() : router.replace("/"));
 
@@ -61,17 +63,28 @@ export default function AddSong() {
     const fallback = mode === "file" && file !== null ? file.name.replace(/\.[^.]+$/, "") : "Música do YouTube";
     const name = title.trim() !== "" ? title.trim() : fallback;
     setKey(jobs.start({ request: { source, lyrics, language, ...(title.trim() !== "" ? { title: title.trim() } : {}) }, title: name }));
+    // The run owns the picked file now and deletes its cache copy once sent; a new try picks again.
+    setSent(mode === "file" && file !== null ? file.name : watch !== null ? watch.replace("https://www.", "") : null);
+    setFile(null);
   };
 
   const pick = async () => {
     const picked = await pickSongFile();
-    if (picked !== null) setFile(picked);
+    if (picked === null) return;
+    void file?.release?.().catch(() => {});
+    setFile(picked);
   };
+
+  // A picked file never sent is not kept in the cache when the screen closes.
+  const unsent = useRef<UploadFile | null>(null);
+  unsent.current = file;
+  useEffect(() => () => void unsent.current?.release?.().catch(() => {}), []);
 
   if (key !== null && entry !== undefined) {
     const phase = entry.phase;
     const steps = stepsOf(phase, entry.seen);
     const failed = phase.kind === "failed" ? phase.failure : null;
+    const paused = phase.kind === "paused" ? phase.failure : null;
     const done = phase.kind === "done" ? phase : null;
     const shownTitle = phase.kind === "processing" || phase.kind === "saving" ? (phase.job.title ?? entry.title) : entry.title;
     return (
@@ -89,6 +102,15 @@ export default function AddSong() {
                 <Button title="Abrir Ajustes" kind="primary" style={{ flex: 1 }} onPress={() => router.push("/settings")} />
               ) : (
                 <Button title="Tentar de novo" kind="primary" style={{ flex: 1 }} onPress={() => setKey(null)} />
+              )}
+            </View>
+          ) : paused !== null ? (
+            <View style={styles.footerRow}>
+              <Button title="Cancelar" kind="danger" onPress={() => jobs.cancel(entry.key)} style={{ width: 120 }} />
+              {isSettingsFailure(paused) && paused !== "network" ? (
+                <Button title="Abrir Ajustes" kind="primary" style={{ flex: 1 }} onPress={() => router.push("/settings")} />
+              ) : (
+                <Button title="Tentar agora" kind="primary" style={{ flex: 1 }} onPress={() => void jobs.sync()} />
               )}
             </View>
           ) : (
@@ -109,7 +131,7 @@ export default function AddSong() {
                 {shownTitle}
               </Text>
               <Text style={text.sub} numberOfLines={1}>
-                {mode === "file" && file !== null ? `${file.name}` : watch !== null ? watch.replace("https://www.", "") : "sendo preparada no servidor"}
+                {sent ?? "sendo preparada no servidor"}
               </Text>
             </View>
           </View>
@@ -131,6 +153,15 @@ export default function AddSong() {
           <View style={styles.failure} accessibilityRole="alert">
             <AlertIcon size={18} color={color.off} />
             <Text style={styles.failureText}>{failureSentence(failed)}</Text>
+          </View>
+        ) : null}
+
+        {paused !== null ? (
+          <View style={[styles.failure, styles.pausedBox]} accessibilityRole="alert">
+            <AlertIcon size={18} color={color.near} />
+            <Text style={styles.failureText}>
+              {failureSentence(paused)} A música não se perdeu: ela continua sozinha quando o app voltar a abrir ou os Ajustes forem salvos.
+            </Text>
           </View>
         ) : null}
 
@@ -356,5 +387,6 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,93,93,0.25)",
   },
   failureText: { flex: 1, fontFamily: font.ui, fontWeight: "500", fontSize: 13.5, lineHeight: 19, color: color.ink },
+  pausedBox: { backgroundColor: color.nearSoft, borderColor: "rgba(255,190,90,0.25)" },
   footerRow: { flexDirection: "row", gap: 10 },
 });

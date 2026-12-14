@@ -31,7 +31,7 @@ export default function SettingsScreen() {
   const [usage, setUsage] = useState<Usage | null>(null);
 
   useEffect(() => {
-    void services.ready.then(() => services.library.usage()).then(setUsage);
+    void services.ready.then(() => services.library.usage()).then(setUsage, () => setUsage({ bytes: 0, songs: 0 }));
   }, [services]);
 
   const test = async () => {
