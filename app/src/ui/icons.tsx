@@ -16,7 +16,8 @@ export interface IconProps {
   weight?: number;
 }
 
-function Line({ size = 18, color = palette.ink, weight = 2.4, children }: IconProps & { children: React.ReactNode }) {
+/** The 24-unit line-icon frame every icon here is drawn in. */
+export function Line({ size = 18, color = palette.ink, weight = 2.4, children }: IconProps & { children: React.ReactNode }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={weight} strokeLinecap="round" strokeLinejoin="round">
       {children}

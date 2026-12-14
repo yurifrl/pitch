@@ -43,7 +43,20 @@ export function expoFs(rootName = "songs"): SongFs {
     async write(name, file, text) {
       const target = new File(folder(name, true), file);
       if (!target.exists) target.create();
-      target.write(text);
+      await target.write(text);
+    },
+
+    async replace(name, file, text) {
+      const dir = folder(name, true);
+      const side = new File(dir, `${file}.part`);
+      if (side.exists) side.delete();
+      side.create();
+      await side.write(text);
+      // A move inside one folder is a rename: the old file stays whole until
+      // the new one is complete. (expo-file-system removes the old file and
+      // renames in two calls, so a crash between them leaves only the side
+      // file; the library then reads the song from the editor's draft.)
+      await side.move(new File(dir, file), { overwrite: true });
     },
 
     async download(name, file, url, headers) {

@@ -31,6 +31,12 @@ export interface SongFs {
   read(folder: string, name: string): Promise<string | null>;
   /** Writes a whole file, creating the folder. */
   write(folder: string, name: string, text: string): Promise<void>;
+  /**
+   * Writes a whole file so a reader finds the old text or the new one, never
+   * half of either: the text goes to a side file first and is moved over the
+   * old one. For files that are rewritten in place, like an edited chart.
+   */
+  replace(folder: string, name: string, text: string): Promise<void>;
   /** Fetches a URL into a file, creating the folder; rejects with `DownloadError` on any status but 2xx. */
   download(folder: string, name: string, url: string, headers: Readonly<Record<string, string>>): Promise<void>;
   /** Deletes one file, or the whole folder when `name` is absent. Missing is not an error. */
@@ -69,6 +75,9 @@ export function memoryFs(fetch?: FetchLike): SongFs & { readonly data: Map<strin
       return typeof value === "string" ? value : new TextDecoder().decode(value);
     },
     async write(name, file, text) {
+      folder(name).set(file, text);
+    },
+    async replace(name, file, text) {
       folder(name).set(file, text);
     },
     async download(name, file, url, headers) {
