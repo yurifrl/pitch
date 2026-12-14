@@ -295,7 +295,7 @@ function stageOf(syllables: readonly ChartSyllable[], opts: Required<LayoutOptio
 }
 
 /** Vertical centre of a row; a fractional midi lands between two of them. */
-function rowY(stage: Stage, midi: number): number {
+export function rowY(stage: Stage, midi: number): number {
   const y = stage.pad + (stage.top - midi) * stage.rowHeight + stage.rowHeight / 2;
   return Math.min(Math.max(y, stage.pad + 1), stage.rowsBottom - 1);
 }
@@ -602,4 +602,70 @@ function decimate(line: Array<[number, number]>, maxPoints: number): Array<[numb
   for (let i = 0; i < maxPoints; i += 1) kept.push(line[Math.floor(i * step)]!);
   kept.push(line.at(-1)!);
   return kept;
+}
+
+/**
+ * Text width in pixels, for choosing a font size.
+ *
+ * The preview page and the app draw with their own font and squeeze anything wider
+ * than its box, so this only has to be close — but it errs wide on purpose: a
+ * build-time estimate that runs narrow costs a visibly squeezed word, while one
+ * that runs wide costs a slightly smaller font on the whole phrase. The 1.14 is
+ * measured against Avenir Next at 16px, the font the page asks for first.
+ */
+export function estimateTextWidth(text: string, fontSize: number): number {
+  let em = 0;
+  for (const char of text) {
+    if (char === " ") em += 0.28;
+    else if ("ijltfrI.,;:!|'\"()[]".includes(char)) em += 0.31;
+    else if ("mwMW@".includes(char)) em += 0.86;
+    else if (char >= "A" && char <= "Z") em += 0.72;
+    else em += 0.55;
+  }
+  return em * fontSize * 1.14;
+}
+
+
+/** The rows the gutter marks: the note the phrase sings most, and its range. */
+export function phraseMarks(syllables: readonly ChartSyllable[]): {
+  target: number | null;
+  band: [number, number] | null;
+} {
+  const counts = new Map<number, number>();
+  let low = Number.POSITIVE_INFINITY;
+  let high = Number.NEGATIVE_INFINITY;
+  for (const syllable of syllables) {
+    for (const note of syllable.notes) {
+      low = Math.min(low, note.midi);
+      high = Math.max(high, note.midi);
+    }
+    const midi = syllable.notes[0]?.midi;
+    if (midi !== undefined) counts.set(midi, (counts.get(midi) ?? 0) + 1);
+  }
+  let target: number | null = null;
+  let most = 0;
+  for (const [midi, count] of counts) {
+    if (count <= most) continue;
+    most = count;
+    target = midi;
+  }
+  return { target, band: low <= high ? [low, high] : null };
+}
+
+/** The screen's words, as text with its first and last syllable on the screen. */
+export function screenWords(phrase: ChartPhrase, screen: Screen): Array<[string, number, number]> {
+  const first = screen.syllables[0]?.index ?? 0;
+  const last = screen.syllables.at(-1)?.index ?? -1;
+  const words: Array<[string, number, number]> = [];
+  for (const word of lineWords(phrase)) {
+    const from = Math.max(word[0]!, first);
+    const to = Math.min(word.at(-1)!, last);
+    if (from > to) continue;
+    const text = phrase.syllables
+      .slice(from, to + 1)
+      .map((syllable) => syllable.text)
+      .join("");
+    words.push([text, from - first, to - first]);
+  }
+  return words;
 }

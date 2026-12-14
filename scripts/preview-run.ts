@@ -12,8 +12,8 @@ import { mkdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { excerptWindow, sliceChart, sliceFrames, type ExcerptWindow } from "../chart/excerpt";
-import { isUnsure, layoutPhrase, lineWords, pitchPolylines, type Screen } from "../chart/layout";
-import { UNSURE_CONFIDENCE, type ChartPhrase, type ChartSyllable, type SongChart } from "../chart/types";
+import { estimateTextWidth, isUnsure, layoutPhrase, lineWords, phraseMarks, pitchPolylines, screenWords } from "../chart/layout";
+import { UNSURE_CONFIDENCE, type SongChart } from "../chart/types";
 import { framesOf, readAnswer } from "../pitch/client";
 import { cutExcerpt } from "./audio";
 import { first, parseFlags, required } from "./cli";
@@ -62,27 +62,6 @@ export function parsePreviewOptions(argv: readonly string[]): PreviewOptions {
 }
 
 /**
- * Text width in pixels, for choosing a font size.
- *
- * The page measures again with the font it draws and squeezes anything wider
- * than its box, so this only has to be close — but it errs wide on purpose: a
- * build-time estimate that runs narrow costs a visibly squeezed word, while one
- * that runs wide costs a slightly smaller font on the whole phrase. The 1.14 is
- * measured against Avenir Next at 16px, the font the page asks for first.
- */
-function estimateWidth(text: string, fontSize: number): number {
-  let em = 0;
-  for (const char of text) {
-    if (char === " ") em += 0.28;
-    else if ("ijltfrI.,;:!|'\"()[]".includes(char)) em += 0.31;
-    else if ("mwMW@".includes(char)) em += 0.86;
-    else if (char >= "A" && char <= "Z") em += 0.72;
-    else em += 0.55;
-  }
-  return em * fontSize * 1.14;
-}
-
-/**
  * A chart file has no reader of its own; refuse one that is not a chart.
  *
  * A chart built before syllables carried `wordStart` cannot say where its words
@@ -110,51 +89,6 @@ function readChart(body: string): SongChart {
     }
   }
   return chart as SongChart;
-}
-
-
-/** The rows the gutter marks: the note the phrase sings most, and its range. */
-function marksOf(syllables: readonly ChartSyllable[]): {
-  target: number | null;
-  band: [number, number] | null;
-} {
-  const counts = new Map<number, number>();
-  let low = Number.POSITIVE_INFINITY;
-  let high = Number.NEGATIVE_INFINITY;
-  for (const syllable of syllables) {
-    for (const note of syllable.notes) {
-      low = Math.min(low, note.midi);
-      high = Math.max(high, note.midi);
-    }
-    const midi = syllable.notes[0]?.midi;
-    if (midi !== undefined) counts.set(midi, (counts.get(midi) ?? 0) + 1);
-  }
-  let target: number | null = null;
-  let most = 0;
-  for (const [midi, count] of counts) {
-    if (count <= most) continue;
-    most = count;
-    target = midi;
-  }
-  return { target, band: low <= high ? [low, high] : null };
-}
-
-/** The screen's words, as text with its first and last syllable on the screen. */
-function wordsOf(phrase: ChartPhrase, screen: Screen): Array<[string, number, number]> {
-  const first = screen.syllables[0]?.index ?? 0;
-  const last = screen.syllables.at(-1)?.index ?? -1;
-  const words: Array<[string, number, number]> = [];
-  for (const word of lineWords(phrase)) {
-    const from = Math.max(word[0]!, first);
-    const to = Math.min(word.at(-1)!, last);
-    if (from > to) continue;
-    const text = phrase.syllables
-      .slice(from, to + 1)
-      .map((syllable) => syllable.text)
-      .join("");
-    words.push([text, from - first, to - first]);
-  }
-  return words;
 }
 
 export interface PreviewRun {
@@ -198,8 +132,8 @@ export async function runPreview(run: PreviewRun): Promise<{ result: PreviewAnsw
   }
 
   const phrases: PreviewPage["phrases"] = excerpt.phrases.map((phrase) => {
-    const layout = layoutPhrase(phrase, estimateWidth);
-    const marks = marksOf(phrase.syllables);
+    const layout = layoutPhrase(phrase, estimateTextWidth);
+    const marks = phraseMarks(phrase.syllables);
     const words = lineWords(phrase).map((word) => word.map((at) => phrase.syllables[at]!.text).join(""));
     const screens: PageScreen[] = layout.screens.map((screen) => {
       const syllables = screen.syllables.map((syllable): PageSyllable => ({
@@ -229,7 +163,7 @@ export async function runPreview(run: PreviewRun): Promise<{ result: PreviewAnsw
         target: marks.target,
         band: marks.band,
         syllables,
-        words: wordsOf(phrase, screen),
+        words: screenWords(phrase, screen),
         trail: pitchPolylines(screen, frames),
       };
     });
