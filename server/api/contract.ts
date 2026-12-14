@@ -14,6 +14,13 @@ export const SECRET_HEADER = "X-Pitch-Secret";
 /** The caller's ElevenLabs key, on the one request that needs it. */
 export const KEY_HEADER = "X-ElevenLabs-Key";
 
+/**
+ * The job id the phone proposes on `POST /songs`, so it knows the id before
+ * the answer arrives: a song killed mid-upload can still be found and
+ * cancelled. Optional; without it the server mints one. Either way a UUID.
+ */
+export const JOB_ID_HEADER = "X-Pitch-Job-Id";
+
 /** The only shape a job id has: `crypto.randomUUID()`, lowercase. */
 const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
