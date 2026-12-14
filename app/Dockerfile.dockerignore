@@ -1,0 +1,15 @@
+# What the web image's build does not need (context: the repo root).
+*
+!app
+!chart
+!audio
+!server/api/contract.ts
+app/node_modules
+app/dist
+app/.expo
+app/ios
+app/android
+app/test
+app/*.ipa
+**/*.test.ts
+**/*.test.tsx
