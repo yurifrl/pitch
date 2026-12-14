@@ -1,0 +1,266 @@
+import { describe, expect, test } from "bun:test";
+
+import { SongScoring } from "../src/sing/scoring";
+import { SongClock, JUMP_SECONDS } from "../src/sing/clock";
+import { DEMO_SINGER, demoChart, singThrough } from "../src/sing/demo-song";
+import { drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase } from "../src/sing/display";
+import { fakePitchSource, singerAt } from "../src/sing/pitch-source";
+import { silentPlayer } from "../src/sing/player";
+import { offLabel, resultsOf } from "../src/sing/results";
+import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession } from "../src/sing/session";
+
+const playing = (position: number, rate = 1) => ({ position, playing: true, rate });
+
+describe("SongClock", () => {
+  test("runs on between the player's reports, at the playback rate", () => {
+    const clock = new SongClock();
+    expect(clock.read(playing(10), 100)).toBe(10);
+    // Three frames with no new report: the clock moves on by itself.
+    expect(clock.read(playing(10), 100.016)).toBeCloseTo(10.016, 6);
+    expect(clock.read(playing(10), 100.1)).toBeCloseTo(10.1, 6);
+    // Slowed down, a second of wall time is three quarters of a second of song.
+    const slow = new SongClock();
+    slow.read(playing(20, 0.75), 0);
+    expect(slow.read(playing(20, 0.75), 1)).toBeCloseTo(20.75, 6);
+  });
+
+  test("never runs back when a report comes in a little behind", () => {
+    const clock = new SongClock();
+    clock.read(playing(10), 0);
+    const ahead = clock.read(playing(10), 0.2);
+    expect(ahead).toBeCloseTo(10.2, 6);
+    // The player reports 10.15 at 0.21: late, but not a jump.
+    const next = clock.read(playing(10.15), 0.21);
+    expect(next).toBeGreaterThanOrEqual(ahead);
+    // And it follows the player again from there.
+    expect(clock.read(playing(10.15), 0.31)).toBeCloseTo(10.25, 6);
+  });
+
+  test("follows a jump the player made by itself", () => {
+    const clock = new SongClock();
+    clock.read(playing(50), 0);
+    expect(clock.read(playing(12), 0.05)).toBe(12);
+    expect(clock.read(playing(12 + JUMP_SECONDS * 2), 0.1)).toBe(12 + JUMP_SECONDS * 2);
+  });
+
+  test("a seek moves the clock at once and ignores the player's stale reports", () => {
+    const clock = new SongClock();
+    clock.read(playing(40), 0);
+    clock.seek(5, 0.1);
+    // The player still says 40.1 for a few frames.
+    expect(clock.read(playing(40.1), 0.116)).toBeCloseTo(5.016, 6);
+    expect(clock.read(playing(40.12), 0.132)).toBeCloseTo(5.032, 6);
+    // Then it lands.
+    expect(clock.read(playing(5.03), 0.14)).toBeCloseTo(5.032, 3);
+    expect(clock.read(playing(5.03), 0.24)).toBeCloseTo(5.13, 6);
+  });
+
+  test("paused, it shows where the player is", () => {
+    const clock = new SongClock();
+    expect(clock.read({ position: 3, playing: false, rate: 1 }, 0)).toBe(3);
+    expect(clock.read({ position: 3, playing: false, rate: 1 }, 5)).toBe(3);
+  });
+
+  test("keeps a stepping player within a frame of the truth", () => {
+    let now = 0;
+    const player = silentPlayer(200, () => now, 0.1);
+    player.play();
+    const clock = new SongClock();
+    let worst = 0;
+    for (now = 0; now < 30; now += 1 / 60) {
+      const t = clock.read({ position: player.position, playing: player.playing, rate: player.rate }, now);
+      worst = Math.max(worst, Math.abs(t - now));
+    }
+    expect(worst).toBeLessThan(0.02);
+  });
+});
+
+describe("SingSession", () => {
+  const chart = demoChart();
+
+  function session() {
+    let now = 0;
+    const player = silentPlayer(chart.source.duration, () => now);
+    const sing = new SingSession(chart, player);
+    return { sing, player, tick: (dt: number) => (now += dt), now: () => now };
+  }
+
+  test("the video's position drives the phrase on show", () => {
+    const { sing, tick, now } = session();
+    sing.play();
+    tick(chart.phrases[1]!.start + 0.1);
+    const frame = sing.frame(now());
+    expect(frame.t).toBeCloseTo(chart.phrases[1]!.start + 0.1, 6);
+    expect(frame.phrase).toBe(1);
+  });
+
+  test("a phrase loop goes back before the phrase and judges it afresh", () => {
+    const { sing, tick, now } = session();
+    const phrase = chart.phrases[0]!;
+    sing.play();
+    // Sing the first phrase badly: a tritone off.
+    for (let t = 0; t < phrase.end + 0.4; t += 0.025) {
+      tick(0.025);
+      sing.frame(now());
+      const midi = singerAt(chart, sing.frame(now()).t, { cents: 600 });
+      sing.hearAt(sing.frame(now()).t, midi);
+    }
+    expect(sing.scoring.syllable(0, 0).colour).toBe("red");
+    sing.loop(0, now());
+    const back = sing.frame(now());
+    expect(back.t).toBeCloseTo(phrase.start - LOOP_LEAD_SECONDS, 6);
+    expect(back.loop).toBe(0);
+    // The phrase's scoring is gone: nothing is coloured until it is sung again.
+    expect(sing.scoring.syllable(0, 0).colour).toBeNull();
+    // Sung well this round, it goes green.
+    while (sing.frame(now()).t < phrase.end + 0.2) {
+      tick(0.025);
+      const t = sing.frame(now()).t;
+      sing.hearAt(t, singerAt(chart, t));
+    }
+    expect(sing.scoring.syllable(0, 0).colour).toBe("green");
+    // Past the tail it goes round again, and the round starts from nothing.
+    tick(LOOP_TAIL_SECONDS);
+    const again = sing.frame(now());
+    expect(again.t).toBeCloseTo(phrase.start - LOOP_LEAD_SECONDS, 6);
+    expect(sing.scoring.syllable(0, 0).colour).toBeNull();
+    expect(again.ended).toBe(false);
+  });
+
+  test("a seek back forgets what follows; a seek forward keeps what was sung", () => {
+    const { sing, tick, now } = session();
+    sing.play();
+    singThrough(chart, (t, midi) => sing.hearAt(t, midi), DEMO_SINGER, 0, chart.phrases[1]!.end + 0.5);
+    tick(chart.phrases[1]!.end + 0.5);
+    sing.frame(now());
+    expect(sing.scoring.syllable(1, 0).colour).not.toBeNull();
+    sing.seek(chart.phrases[1]!.start - 0.5, now());
+    expect(sing.scoring.syllable(1, 0).colour).toBeNull();
+    expect(sing.scoring.syllable(0, 0).colour).not.toBeNull();
+    sing.seek(chart.phrases[3]!.start, now());
+    expect(sing.scoring.syllable(0, 0).colour).not.toBeNull();
+  });
+
+  test("ends after the last phrase, but never while a phrase loops", () => {
+    const { sing, tick, now } = session();
+    sing.play();
+    tick(chart.phrases.at(-1)!.end + 2.5);
+    expect(sing.frame(now()).ended).toBe(true);
+    sing.loop(5, now());
+    expect(sing.frame(now()).ended).toBe(false);
+  });
+
+  test("a fake pitch source feeds readings on the song's time", async () => {
+    const { sing, tick, now } = session();
+    let tickSource: () => void = () => {};
+    const source = fakePitchSource(chart, () => sing.frame(now()).t, DEMO_SINGER, {
+      every: (_, run) => {
+        tickSource = run;
+        return () => {};
+      },
+    });
+    sing.play();
+    await source.start((reading) => sing.hear(reading, now()));
+    tick(chart.phrases[0]!.start + 0.3);
+    tickSource();
+    const frame = sing.frame(now());
+    expect(frame.judgement?.phrase).toBe(0);
+    expect(frame.judgement?.target).toBe(chart.phrases[0]!.syllables[0]!.notes[0]!.midi);
+    source.stop();
+  });
+});
+
+describe("octave shift", () => {
+  const chart = demoChart();
+
+  test("moves the drawn notes and the note names, not the chart", () => {
+    const view = phraseView(chart, 0, 1);
+    expect(view.phrase.syllables[3]!.notes[0]!.midi).toBe(chart.phrases[0]!.syllables[3]!.notes[0]!.midi + 12);
+    expect(chart.phrases[0]!.syllables[3]!.notes[0]!.midi).toBe(64);
+    expect(view.target).toBe(57 + 12);
+    const screen = view.layout.screens[0]!;
+    expect(noteAt(screen, chart.phrases[0]!.syllables[3]!.start + 0.1)).toBe(64 + 12);
+    expect(shiftPhrase(chart.phrases[0]!, 0)).toBe(chart.phrases[0]!);
+  });
+
+  test("draws the voice on the shifted note it sings, in any octave", () => {
+    const view = phraseView(chart, 0, -1);
+    const luz = chart.phrases[0]!.syllables[3]!;
+    expect(drawnMidi(view, luz.start + 0.1, 64.2)).toBeCloseTo(52.2, 6);
+    expect(drawnMidi(view, luz.start + 0.1, 76.2)).toBeCloseTo(52.2, 6);
+  });
+
+  test("never changes the score: the same singing scores the same at every shift", () => {
+    const scores = [-1, 0, 1].map((shift) => {
+      let now = 0;
+      const sing = new SingSession(chart, silentPlayer(60, () => now));
+      // The screen's shift only reaches `phraseView`; the session has none to take.
+      phraseView(chart, 0, shift);
+      singThrough(chart, (t, midi) => sing.hearAt(t, midi));
+      now = 60;
+      return sing.final().score;
+    });
+    expect(scores[0]).toBe(scores[1]!);
+    expect(scores[2]).toBe(scores[1]!);
+    // And singing the whole song an octave low scores what singing it in place does.
+    const low = new SongScoring(chart);
+    singThrough(chart, (t, midi) => low.feed(t, midi), { ...DEMO_SINGER, octave: -1 });
+    expect(low.final().score).toBeCloseTo(scores[1]!, 6);
+  });
+});
+
+describe("results", () => {
+  const chart = demoChart();
+
+  function run(singer = DEMO_SINGER) {
+    const scoring = new SongScoring(chart);
+    singThrough(chart, (t, midi) => scoring.feed(t, midi), singer);
+    return scoring.final();
+  }
+
+  test("a clean singer scores near 100 and misses nothing", () => {
+    const result = resultsOf(chart, run({}), 1);
+    expect(result.score).toBeGreaterThanOrEqual(98);
+    expect(result.missed).toEqual([]);
+    expect(result.shares.green).toBe(100);
+    expect(result.phrases).toBe(chart.phrases.length);
+  });
+
+  test("the demo singer: shares add to 100, missed phrases carry coloured words", () => {
+    const final = run();
+    const result = resultsOf(chart, final, 0.75);
+    expect(result.score).toBe(Math.round(final.score));
+    expect(result.shares.green + result.shares.amber + result.shares.red).toBe(100);
+    expect(result.shares.green).toBeGreaterThan(0);
+    expect(result.shares.amber).toBeGreaterThan(0);
+    expect(result.shares.red).toBeGreaterThan(0);
+    expect(result.rate).toBe(0.75);
+    for (const missed of result.missed) {
+      expect(final.phrases[missed.index]!.missed).toBe(true);
+      expect(missed.start).toBe(chart.phrases[missed.index]!.start);
+      const text = missed.words.map((word) => word.map((part) => part.text).join("")).join(" ");
+      expect(text.length).toBeGreaterThan(0);
+      expect(missed.off).toBe(missed.words.flat().filter((part) => part.colour === "red").length);
+    }
+  });
+
+  test("a silent singer misses every phrase, all red", () => {
+    const result = resultsOf(chart, run({ skip: () => true }), 1);
+    expect(result.score).toBe(0);
+    expect(result.shares).toEqual({ green: 0, amber: 0, red: 100 });
+    expect(result.missed.map((phrase) => phrase.index)).toEqual(chart.phrases.map((_, i) => i));
+  });
+
+  test("the score equals the scorer's own for the same singing", async () => {
+    const { SingingScorer } = await import("../../audio/score");
+    const whole = new SingingScorer(chart);
+    singThrough(chart, (t, midi) => whole.feed(t, midi === null ? null : { midi }));
+    expect(run().score).toBeCloseTo(whole.final().score, 6);
+  });
+
+  test("labels", () => {
+    expect(offLabel(1)).toBe("1 sílaba fora");
+    expect(offLabel(2)).toBe("2 sílabas fora");
+    expect(phraseAt(chart.phrases, 0)).toBe(0);
+  });
+});
