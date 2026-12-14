@@ -71,6 +71,29 @@ export function whiteNoise(sampleRate: number, seconds: number, amplitude = 0.5,
   return out;
 }
 
+/**
+ * Pink (1/f) noise, the shape of room and breath noise, peaking at
+ * `amplitude`: seeded white noise through Paul Kellet's economy pink filter.
+ */
+export function pinkNoise(sampleRate: number, seconds: number, amplitude = 0.5, seed = 1): Float32Array {
+  const white = whiteNoise(sampleRate, seconds, 1, seed);
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let peak = 0;
+  for (let i = 0; i < white.length; i++) {
+    const w = white[i]!;
+    b0 = 0.99765 * b0 + w * 0.099046;
+    b1 = 0.963 * b1 + w * 0.2965164;
+    b2 = 0.57 * b2 + w * 1.0526913;
+    const v = b0 + b1 + b2 + w * 0.1848;
+    white[i] = v;
+    peak = Math.max(peak, Math.abs(v));
+  }
+  for (let i = 0; i < white.length; i++) white[i] = (amplitude * white[i]!) / (peak || 1);
+  return white;
+}
+
 /** All zeros. */
 export function silence(sampleRate: number, seconds: number): Float32Array {
   return new Float32Array(Math.round(sampleRate * seconds));

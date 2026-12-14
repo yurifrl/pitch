@@ -3,7 +3,7 @@ import { midiToHz } from "../chart/pitch";
 import { DEFAULT_MIN_RMS, frameSizeFor, PitchDetector, type PitchReading } from "../audio/detector";
 import { PitchSmoother } from "../audio/smoother";
 import { MicFrames } from "../audio/capture";
-import { frames, mix, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
+import { frames, mix, pinkNoise, sine, silence, tone, VOICE_HARMONICS, whiteNoise } from "./synth";
 
 /** Phone rates, and the 8 and 16 kHz of a Bluetooth headset's microphone. */
 const RATES = [8000, 16000, 44100, 48000] as const;
@@ -133,6 +133,25 @@ describe("PitchDetector", () => {
         const across = readings.filter((r, i) => r !== null && i * 0.01 < 0.25 && i * 0.01 + frame > 0.25);
         expect(across.length).toBeGreaterThan(0);
       }
+    }
+  });
+
+  test("reads a voice in a realistic room: pink noise, breath and the song's bleed", () => {
+    for (const sampleRate of RATES) {
+      const seconds = 1;
+      // A sung A3 with vibrato, about 16 dB over pink room noise and breath, with a quiet
+      // song leaking from the headphones a fifth away.
+      const voice = tone(220, { sampleRate, seconds, amplitude: 0.2, harmonics: VOICE_HARMONICS, vibratoHz: 5.5, vibratoCents: 25 });
+      const room = pinkNoise(sampleRate, seconds, 0.03, 3);
+      const breath = whiteNoise(sampleRate, seconds, 0.01, 5);
+      const bleed = tone(330, { sampleRate, seconds, amplitude: 0.01, harmonics: VOICE_HARMONICS });
+      const readings = readAll(mix(voice, room, breath, bleed), sampleRate);
+      const read = voiced(readings);
+      expect(read.length / readings.length).toBeGreaterThan(0.9);
+      // Within the vibrato's 25 cents, plus a little.
+      for (const reading of read) expect(Math.abs(centsFrom(reading, 220))).toBeLessThan(35);
+      // The room alone is not a voice.
+      expect(voiced(readAll(mix(room, breath), sampleRate))).toEqual([]);
     }
   });
 
