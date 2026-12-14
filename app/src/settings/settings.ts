@@ -8,7 +8,7 @@
  * screen only ever shows `mask(secret)`.
  */
 
-import { normalizeServerUrl } from "../api/client";
+import { checkServerUrl, type ServerUrlProblem } from "../api/client";
 
 /** The owner's own server; anyone building pitch points the app at theirs in Ajustes. */
 export const DEFAULT_SERVER_URL = "https://pitch-api.syscd.space";
@@ -63,10 +63,14 @@ export interface SettingsStore {
   save(name: SettingName, value: string): Promise<void>;
 }
 
+/** An address Ajustes refuses, and why. */
 export class SettingsError extends Error {
-  constructor(message: string) {
+  readonly problem: ServerUrlProblem;
+
+  constructor(problem: ServerUrlProblem, message: string) {
     super(message);
     this.name = "SettingsError";
+    this.problem = problem;
   }
 }
 
@@ -89,9 +93,9 @@ export function createSettings(store: SecretStore, defaultServerUrl: string = DE
       const trimmed = value.trim();
       if (name === "serverUrl") {
         if (trimmed === "") return store.removeSecret(SETTING_KEYS.serverUrl);
-        const url = normalizeServerUrl(trimmed);
-        if (url === null) throw new SettingsError("the address is not an http or https address");
-        return store.setSecret(SETTING_KEYS.serverUrl, url);
+        const checked = checkServerUrl(trimmed);
+        if ("problem" in checked) throw new SettingsError(checked.problem, `the address is refused: `);
+        return store.setSecret(SETTING_KEYS.serverUrl, checked.url);
       }
       return store.setSecret(SETTING_KEYS[name], trimmed);
     },

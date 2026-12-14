@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ApiError, PROBE_ID, createPitchApi, normalizeServerUrl } from "../src/api/client";
+import { ApiError, PROBE_ID, checkServerUrl, createPitchApi, isPlainHttp, normalizeServerUrl } from "../src/api/client";
 import { ERROR_CODES } from "../src/shared/contract";
 import { BASE, KEY, SECRET, fakeServer } from "./fakes";
 
@@ -13,6 +13,23 @@ describe("normalizeServerUrl", () => {
     for (const raw of ["", "pitch-api.syscd.space", "ftp://x", "https://x?y=1", "javascript:alert(1)"]) {
       expect(normalizeServerUrl(raw)).toBeNull();
     }
+  });
+
+  test("takes plain http only for a host on the local network", () => {
+    for (const raw of ["http://localhost:8080", "http://127.0.0.1", "http://10.0.0.2:3000", "http://172.20.1.1", "http://pitch.local", "http://[::1]:8080"]) {
+      expect(checkServerUrl(raw)).toEqual({ url: raw });
+      expect(isPlainHttp(raw)).toBe(true);
+    }
+    for (const raw of ["http://pitch.example.com", "http://8.8.8.8", "http://172.32.0.1", "http://192.169.0.1"]) {
+      expect(checkServerUrl(raw)).toEqual({ problem: "insecure" });
+    }
+    expect(isPlainHttp("https://pitch.example.com")).toBe(false);
+  });
+
+  test("refuses an address that carries a user and a password", () => {
+    expect(checkServerUrl("https://me:pass@pitch.example.com")).toEqual({ problem: "credentials" });
+    expect(checkServerUrl("https://me@pitch.example.com")).toEqual({ problem: "credentials" });
+    expect(normalizeServerUrl("https://me:pass@pitch.example.com")).toBeNull();
   });
 });
 

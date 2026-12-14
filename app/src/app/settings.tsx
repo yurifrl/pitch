@@ -11,6 +11,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 
+import { isPlainHttp, type ServerUrlProblem } from "../api/client";
 import { failureSentence } from "../api/failures";
 import { formatBytes, songCount } from "../format";
 import { useServices, useSettings } from "../services";
@@ -90,6 +91,12 @@ export default function SettingsScreen() {
             <SmallButton title="Testar" onPress={() => void test()} disabled={check === "running" || settings === null} />
           </Item>
         </Card>
+        {settings !== null && isPlainHttp(settings.serverUrl) ? (
+          <View style={styles.warn} accessibilityRole="alert">
+            <AlertIcon size={16} weight={2.7} color={color.near} />
+            <Text style={styles.warnText}>Sem https: a senha e a chave passam sem proteção. Use só em uma rede em que você confia.</Text>
+          </View>
+        ) : null}
         <Text style={styles.foot}>O servidor baixa a música, alinha a letra e encontra as notas. Depois o aparelho guarda tudo.</Text>
       </View>
 
@@ -172,6 +179,13 @@ function Item({
   );
 }
 
+/** Why an address was refused, as Ajustes says it. */
+const ADDRESS_PROBLEMS: Record<ServerUrlProblem, string> = {
+  invalid: "Esse endereço não é válido. Use https://…",
+  credentials: "Tire o usuário e a senha do endereço: a senha do servidor vai no campo dela.",
+  insecure: "Use https://. Só um servidor na sua rede local (como 192.168.… ou localhost) pode usar http://.",
+};
+
 /** One setting being typed: a field, Salvar and Cancelar. A secret's field hides what is typed. */
 function Editor({ name, label, initial = "", secret = false, onDone }: { name: SettingName; label: string; initial?: string; secret?: boolean; onDone: () => void }) {
   const { settings } = useServices();
@@ -183,7 +197,7 @@ function Editor({ name, label, initial = "", secret = false, onDone }: { name: S
       await settings.save(name, value);
       onDone();
     } catch (caught) {
-      setError(caught instanceof SettingsError ? "Esse endereço não é válido. Use https://… ou http://…" : failureSentence("storage"));
+      setError(caught instanceof SettingsError ? ADDRESS_PROBLEMS[caught.problem] : failureSentence("storage"));
     }
   };
 
@@ -224,6 +238,8 @@ const styles = StyleSheet.create({
   itTitle: { fontFamily: font.ui, fontWeight: "600", fontSize: 15, lineHeight: 19, color: color.ink },
   mono: { fontFamily: font.mono, fontSize: 13, lineHeight: 18 },
   value: { fontFamily: font.ui, fontWeight: "500", fontSize: 14, color: color.ink2 },
+  warn: { flexDirection: "row", gap: 8, alignItems: "flex-start", marginHorizontal: 4, marginTop: 8 },
+  warnText: { flex: 1, fontFamily: font.ui, fontWeight: "500", fontSize: 12, lineHeight: 17, color: color.near },
   foot: { marginHorizontal: 4, marginTop: 8, fontFamily: font.ui, fontWeight: "500", fontSize: 12, lineHeight: 17, color: color.ink3 },
   big: { fontFamily: font.mono, fontWeight: "700", fontSize: 22, color: color.ink },
   bigUnit: { fontSize: 12, fontWeight: "500", color: color.ink2 },

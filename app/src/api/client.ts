@@ -88,17 +88,57 @@ export interface PitchApi {
   download(path: string): Download;
 }
 
-/** The address as typed, cleaned to `scheme://host[:port][/path]` without a trailing slash, or null. */
-export function normalizeServerUrl(raw: string): string | null {
-  const trimmed = raw.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\/[^\s/]+/i.test(trimmed)) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.search !== "" || parsed.hash !== "") return null;
-  } catch {
-    return null;
+/** Why an address typed in Ajustes is refused. */
+export type ServerUrlProblem = "invalid" | "credentials" | "insecure";
+
+/**
+ * True for a host that only a local network reaches: localhost, a private or
+ * link-local IPv4 address, an IPv6 loopback, unique-local or link-local one, or
+ * an mDNS `.local` name. Plain http is allowed there and nowhere else.
+ */
+export function isLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (v4 !== null) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
   }
-  return trimmed;
+  return host === "::1" || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
+}
+
+/**
+ * The address as typed, cleaned to `scheme://host[:port][/path]` without a
+ * trailing slash, or why it cannot be used: not a web address, a user and
+ * password in it (they would travel with every request), or plain http to a
+ * host outside the local network (the password would cross the internet in
+ * the clear).
+ */
+export function checkServerUrl(raw: string): { readonly url: string } | { readonly problem: ServerUrlProblem } {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^\s/]+/i.test(trimmed)) return { problem: "invalid" };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { problem: "invalid" };
+  }
+  if (parsed.search !== "" || parsed.hash !== "") return { problem: "invalid" };
+  if (parsed.username !== "" || parsed.password !== "" || /^https?:\/\/[^/]*@/i.test(trimmed)) return { problem: "credentials" };
+  if (parsed.protocol === "http:" && !isLocalHost(parsed.hostname)) return { problem: "insecure" };
+  return { url: trimmed };
+}
+
+/** The address cleaned, or null when `checkServerUrl` refuses it. */
+export function normalizeServerUrl(raw: string): string | null {
+  const checked = checkServerUrl(raw);
+  return "url" in checked ? checked.url : null;
+}
+
+/** True for an address accepted only because it is local: plain http, which Ajustes warns about. */
+export function isPlainHttp(url: string): boolean {
+  return /^http:\/\//i.test(url.trim());
 }
 
 /** An id no job will ever have: the probe `checkSecret` asks for. */

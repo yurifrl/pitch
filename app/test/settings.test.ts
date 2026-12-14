@@ -29,7 +29,9 @@ describe("settings", () => {
     await settings.save("secret", "");
     await settings.save("serverUrl", "");
     expect(await settings.load()).toMatchObject({ serverUrl: DEFAULT_SERVER_URL, secret: null });
-    await expect(settings.save("serverUrl", "not an address")).rejects.toThrow();
+    await expect(settings.save("serverUrl", "not an address")).rejects.toMatchObject({ problem: "invalid" });
+    await expect(settings.save("serverUrl", "http://pitch.example.com")).rejects.toMatchObject({ problem: "insecure" });
+    await expect(settings.save("serverUrl", "https://u:p@pitch.example.com")).rejects.toMatchObject({ problem: "credentials" });
   });
 
   test("show a secret as dots, and only a long one's last four", () => {
