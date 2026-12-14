@@ -8,6 +8,7 @@
  */
 
 import {
+  JOB_ID_HEADER,
   KEY_HEADER,
   SECRET_HEADER,
   isErrorCode,
@@ -55,6 +56,8 @@ export interface UploadFile {
   readonly size: number | null;
   /** A Blob on the web, a `{ uri, name, type }` part on the phone. */
   readonly part: Blob | NativeFilePart;
+  /** Deletes the copy the picker made in the app's cache, once it is sent; absent when there is none. */
+  readonly release?: () => Promise<void>;
 }
 
 export type SongSource = { readonly kind: "youtube"; readonly url: string } | { readonly kind: "file"; readonly file: UploadFile };
@@ -72,6 +75,13 @@ export interface Download {
   readonly headers: Readonly<Record<string, string>>;
 }
 
+export interface CreateOptions {
+  /** The job id to propose (`JOB_ID_HEADER`), so it is known before the answer. */
+  readonly id?: string;
+  /** Stops the upload. */
+  readonly signal?: AbortSignal;
+}
+
 export interface PitchApi {
   /** `GET /health`, the one call without the secret. Resolves when the server is up. */
   health(): Promise<void>;
@@ -81,7 +91,7 @@ export interface PitchApi {
    */
   checkSecret(): Promise<void>;
   /** `POST /songs`; resolves to the job id. The key travels here and nowhere else. */
-  createSong(request: NewSongRequest, elevenLabsKey: string): Promise<string>;
+  createSong(request: NewSongRequest, elevenLabsKey: string, options?: CreateOptions): Promise<string>;
   job(id: string): Promise<JobView>;
   /** Cancels a running job or deletes a finished one; an unknown id is not an error. */
   cancel(id: string): Promise<void>;
@@ -260,8 +270,9 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
       throw new ApiError("bad_answer", 200, "the server knows a job it cannot have");
     },
 
-    async createSong(request, elevenLabsKey) {
+    async createSong(request, elevenLabsKey, options = {}) {
       const headers: Record<string, string> = { ...auth, [KEY_HEADER]: elevenLabsKey };
+      if (options.id !== undefined) headers[JOB_ID_HEADER] = options.id;
       const fields: Record<string, string> = {
         lyrics: request.lyrics,
         language: request.language,
@@ -280,7 +291,8 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
         for (const [field, value] of Object.entries(fields)) form.append(field, value);
         body = form;
       }
-      const answer = await json(await call("/songs", { method: "POST", headers, body }));
+      const stop = options.signal === undefined ? {} : { signal: options.signal };
+      const answer = await json(await call("/songs", { method: "POST", headers, body, ...stop }));
       const id = typeof answer === "object" && answer !== null ? (answer as { id?: unknown }).id : undefined;
       if (!isJobId(id)) throw new ApiError("bad_answer", 202, "the server gave no job id of the right shape");
       return id;
