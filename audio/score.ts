@@ -5,7 +5,9 @@
  * The rules:
  * - the singer's pitch is moved by whole octaves to the octave nearest the
  *   target note before comparing, so any octave counts;
- * - green is under 33 cents from the note, amber 33 to under 100, red 100 or more;
+ * - green is under 33 cents from the note, amber 33 to under 100, red 100 or more,
+ *   measured on the mean of the last 150 ms of judged readings in the same
+ *   note, so vibrato centred on the note is green while a steady offset is not;
  * - the first 120 ms of each note are not judged, or its first third when
  *   that is shorter, so a short note still has time to judge;
  * - a syllable's colour is the colour it spent most of its judged voiced time
@@ -44,6 +46,12 @@ export const GRACE_SHARE = 1 / 3;
 export const MIN_VOICED_SECONDS = 0.05;
 /** A reading further back in time than this from the previous one is a seek; less is jitter. */
 export const SEEK_BACK_SECONDS = 0.05;
+/**
+ * A reading's colour comes from the mean of the judged readings in its note
+ * over this long. Wide enough to average out vibrato (5-7 Hz) to well inside
+ * green; short enough that a wrong note shows within a syllable.
+ */
+export const MEAN_SECONDS = 0.15;
 
 /** The unjudged start of a note lasting `seconds`: 120 ms, or a third of a shorter note. */
 export function graceFor(seconds: number): number {
@@ -83,8 +91,11 @@ export interface Judgement {
   target: number;
   /** The singer's note folded to the target's octave, MIDI. */
   sung: number;
-  /** Signed cents from the target. */
+  /** Signed cents from the target, this reading alone. */
   cents: number;
+  /** Signed cents from the target, mean of the note's last 150 ms (`MEAN_SECONDS`); `cents` in the grace. */
+  meanCents: number;
+  /** The colour of `meanCents`. */
   colour: Colour;
   /** False inside the note's grace (see `graceFor`), which does not count. */
   judged: boolean;
@@ -154,6 +165,17 @@ interface TargetNote {
   green: number;
   amber: number;
   red: number;
+  /** The judged readings of the last `MEAN_SECONDS`, oldest first, in cents from the note. */
+  recent: Array<{ time: number; cents: number }>;
+}
+
+/** The pitch held since the last reading, and how it compared with its note. */
+interface Held {
+  midi: number;
+  /** The note under the reading, if any. */
+  note: TargetNote | null;
+  /** The running mean against `note`. */
+  meanCents: number;
 }
 
 export class SingingScorer {
@@ -163,7 +185,7 @@ export class SingingScorer {
   private readonly latency: number;
   private readonly maxGap: number;
   private previous: number | null = null;
-  private previousMidi: number | null = null;
+  private held: Held | null = null;
   private now = -Infinity;
   private cursor = 0;
   private finished = false;
@@ -181,7 +203,7 @@ export class SingingScorer {
           const judgeFrom = note.start + graceFor(note.end - note.start);
           tally.weight += Math.max(0, note.end - judgeFrom);
           tally.end = Math.max(tally.end, note.end);
-          const target: TargetNote = { midi: note.midi, start: note.start, judgeFrom, end: note.end, phrase: p, syllable: s, heard: 0, green: 0, amber: 0, red: 0 };
+          const target: TargetNote = { midi: note.midi, start: note.start, judgeFrom, end: note.end, phrase: p, syllable: s, heard: 0, green: 0, amber: 0, red: 0, recent: [] };
           tally.notes.push(target);
           this.notes.push(target);
         }
@@ -206,22 +228,32 @@ export class SingingScorer {
     else if (previous !== null) {
       // A step back this small is clock jitter: no time passed.
       t = Math.max(t, previous);
-      if (this.previousMidi !== null && t > previous) this.credit(previous, Math.min(t, previous + this.maxGap), this.previousMidi);
+      if (this.held !== null && t > previous) this.credit(previous, Math.min(t, previous + this.maxGap), this.held);
     }
     this.previous = t;
-    this.previousMidi = reading?.midi ?? null;
     this.now = t;
+    this.held = null;
     if (reading === null) return null;
-    return this.judge(t, reading.midi);
-  }
-
-  /** The song went back to `t` (a looped phrase): notes ending after it are to be sung again. */
-  private seekBack(t: number): void {
-    for (const note of this.notes) {
-      if (note.end <= t) continue;
-      note.heard = note.green = note.amber = note.red = 0;
+    const note = this.noteAt(t);
+    const midi = reading.midi;
+    if (note === null) {
+      this.held = { midi, note: null, meanCents: 0 };
+      return null;
     }
-    this.cursor = 0;
+    const cents = centsFromTarget(midi, note.midi);
+    const judged = t >= note.judgeFrom;
+    const meanCents = judged ? this.runningMean(note, t, cents) : cents;
+    this.held = { midi, note, meanCents };
+    return {
+      phrase: note.phrase,
+      syllable: note.syllable,
+      target: note.midi,
+      sung: note.midi + cents / 100,
+      cents,
+      meanCents,
+      colour: colourFor(meanCents),
+      judged,
+    };
   }
 
   syllableState(phrase: number, syllable: number): SyllableState {
@@ -292,8 +324,22 @@ export class SingingScorer {
     return { score: count > 0 ? (100 * total) / count : 0, phrases, missed: phrases.filter((r) => r.missed) };
   }
 
-  /** Add [from, to) sung at `midi` to every note it overlaps: all of it as heard, the judged part by colour. */
-  private credit(from: number, to: number, midi: number): void {
+  /** The song went back to `t` (a looped phrase): notes ending after it are to be sung again. */
+  private seekBack(t: number): void {
+    for (const note of this.notes) {
+      if (note.end <= t) continue;
+      note.heard = note.green = note.amber = note.red = 0;
+      note.recent = [];
+    }
+    this.cursor = 0;
+  }
+
+  /**
+   * Add [from, to), sung as `held`, to every note it overlaps: all of it as
+   * heard, the judged part by colour. The held reading's own note takes the
+   * colour of its running mean; a note it spills into, the reading's own.
+   */
+  private credit(from: number, to: number, held: Held): void {
     const notes = this.notes;
     while (this.cursor < notes.length && notes[this.cursor]!.end <= from) this.cursor++;
     for (let i = this.cursor; i < notes.length && notes[i]!.start < to; i++) {
@@ -302,27 +348,24 @@ export class SingingScorer {
       if (heard <= 0) continue;
       note.heard += heard;
       const judged = Math.min(to, note.end) - Math.max(from, note.judgeFrom);
-      if (judged > 0) note[colourFor(centsFromTarget(midi, note.midi))] += judged;
+      if (judged > 0) note[colourFor(note === held.note ? held.meanCents : centsFromTarget(held.midi, note.midi))] += judged;
     }
   }
 
-  /** The note under `t`, compared with `midi`. */
-  private judge(t: number, midi: number): Judgement | null {
+  /** The note under `t`, if any. */
+  private noteAt(t: number): TargetNote | null {
     const notes = this.notes;
-    for (let i = this.cursor; i < notes.length && notes[i]!.start <= t; i++) {
-      const note = notes[i]!;
-      if (t >= note.end) continue;
-      const cents = centsFromTarget(midi, note.midi);
-      return {
-        phrase: note.phrase,
-        syllable: note.syllable,
-        target: note.midi,
-        sung: note.midi + cents / 100,
-        cents,
-        colour: colourFor(cents),
-        judged: t >= note.judgeFrom,
-      };
-    }
+    for (let i = this.cursor; i < notes.length && notes[i]!.start <= t; i++) if (t < notes[i]!.end) return notes[i]!;
     return null;
+  }
+
+  /** Add a judged reading to `note`'s window and return the window's mean. */
+  private runningMean(note: TargetNote, t: number, cents: number): number {
+    const recent = note.recent;
+    recent.push({ time: t, cents });
+    while (recent.length > 1 && recent[0]!.time <= t - MEAN_SECONDS) recent.shift();
+    let sum = 0;
+    for (const r of recent) sum += r.cents;
+    return sum / recent.length;
   }
 }
