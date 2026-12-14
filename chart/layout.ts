@@ -294,8 +294,11 @@ function stageOf(syllables: readonly ChartSyllable[], opts: Required<LayoutOptio
   return stage;
 }
 
-/** Vertical centre of a row; a fractional midi lands between two of them. */
-function rowY(stage: Stage, midi: number): number {
+/**
+ * Vertical centre of a row; a fractional midi lands between two of them, and
+ * one off the stage is held at its edge.
+ */
+export function rowY(stage: Stage, midi: number): number {
   const y = stage.pad + (stage.top - midi) * stage.rowHeight + stage.rowHeight / 2;
   return Math.min(Math.max(y, stage.pad + 1), stage.rowsBottom - 1);
 }
