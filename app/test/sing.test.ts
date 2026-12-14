@@ -4,7 +4,7 @@ import { SongScoring } from "../src/sing/scoring";
 import { SongClock, JUMP_SECONDS, MAX_EXTRAPOLATION_SECONDS } from "../src/sing/clock";
 import { createFakeSource } from "../src/mic/fake-source";
 import { DEMO_SINGER, demoChart, singerAt, singThrough } from "../src/sing/demo-song";
-import { drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase } from "../src/sing/display";
+import { drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase, songStrip, stripX, tileAt, tileOnShow, topAt } from "../src/sing/display";
 import { silentPlayer } from "../src/sing/player";
 import { offLabel, resultsOf } from "../src/sing/results";
 import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession } from "../src/sing/session";
@@ -353,5 +353,66 @@ describe("results", () => {
     expect(offLabel(1)).toBe("1 sílaba fora");
     expect(offLabel(2)).toBe("2 sílabas fora");
     expect(phraseAt(chart.phrases, 0)).toBe(0);
+  });
+});
+
+describe("the moving strip", () => {
+  const chart = demoChart();
+  const tiles = songStrip(chart, 0);
+
+  test("every phrase is on it, in order, none on top of another", () => {
+    expect(new Set(tiles.map((tile) => tile.view.index)).size).toBe(chart.phrases.length);
+    for (let i = 1; i < tiles.length; i += 1) {
+      const before = tiles[i - 1]!;
+      const tile = tiles[i]!;
+      expect(tile.start).toBeGreaterThanOrEqual(before.start);
+      expect(tile.offset + tile.firstX).toBeGreaterThan(before.offset + before.lastX);
+    }
+  });
+
+  test("every phrase shares one grid, so the rows never move", () => {
+    const heights = new Set(tiles.map((tile) => tile.view.layout.stage.rowHeight));
+    const counts = new Set(tiles.map((tile) => tile.view.layout.stage.rows.length));
+    expect(heights.size).toBe(1);
+    expect(counts.size).toBe(1);
+  });
+
+  test("the place on the strip only moves forward, and never jumps", () => {
+    const end = tiles.at(-1)!.end + 1;
+    let last = stripX(tiles, 0);
+    for (let t = 0; t <= end; t += 1 / 60) {
+      const x = stripX(tiles, t);
+      expect(x).toBeGreaterThanOrEqual(last - 12);
+      expect(x - last).toBeLessThan(40);
+      last = x;
+    }
+    expect(last).toBeCloseTo(tiles.at(-1)!.offset + tiles.at(-1)!.lastX, 3);
+  });
+
+  test("in a silence the gutter turns to the next phrase half way across", () => {
+    const at = tiles.findIndex((tile, i) => tiles[i + 1] !== undefined && tiles[i + 1]!.start - tile.end > 0.2);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const tile = tiles[at]!;
+    const gap = tiles[at + 1]!.start - tile.end;
+    expect(tileAt(tiles, tile.end + gap * 0.9)).toBe(at);
+    expect(tileOnShow(tiles, tile.end + gap * 0.25)).toBe(at);
+    expect(tileOnShow(tiles, tile.end + gap * 0.75)).toBe(at + 1);
+  });
+
+  test("the rows stand still while a phrase is sung and slide to the next one's range in the silence", () => {
+    const at = tiles.findIndex((tile, i) => {
+      const next = tiles[i + 1];
+      return next !== undefined && next.start - tile.end > 0.2 && next.view.layout.stage.top !== tile.view.layout.stage.top;
+    });
+    if (at < 0) return;
+    const tile = tiles[at]!;
+    const next = tiles[at + 1]!;
+    const from = tile.view.layout.stage.top;
+    const to = next.view.layout.stage.top;
+    expect(topAt(tiles, (tile.start + tile.end) / 2)).toBe(from);
+    expect(topAt(tiles, tile.end)).toBe(from);
+    const half = topAt(tiles, (tile.end + next.start) / 2);
+    expect(half).toBeCloseTo((from + to) / 2, 5);
+    expect(topAt(tiles, next.start)).toBe(to);
   });
 });

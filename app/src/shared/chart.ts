@@ -16,6 +16,7 @@ export {
   pitchPolylines,
   rowY,
   screenWords,
+  songRows,
   syllableLine,
   timeToX,
   type SyllableLine,

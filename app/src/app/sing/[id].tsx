@@ -26,12 +26,12 @@ import { EDIT_ROUTE } from "../../editor";
 import { formatDuration } from "../../format";
 import { micFailureSentence, MicError, type MicFailure } from "../../mic/pitch-source";
 import { DELAY_ROUTE, RESULTS_ROUTE, useSavedDelay, useServices, type SongChart, type SongMeta } from "../../sing";
-import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, frameOf, hintFor, lineText, noteAt, noteName, noteParts, phraseView, screenAt, type PhraseView } from "../../sing/display";
+import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, frameOf, hintFor, lineText, noteAt, noteName, noteParts, songStrip, tileAt, tileOnShow, type PhraseView } from "../../sing/display";
 import { resultsOf, saveRun } from "../../sing/results";
 import { LOOP_LEAD_SECONDS, SingSession, type Frame } from "../../sing/session";
 import { Stage, STAGE_SIZE } from "../../sing/stage";
 import { useSongPlayer, wallSeconds } from "../../sing/video-player";
-import { pitchPolylines, rowY, type Screen } from "../../shared/chart";
+import { pitchPolylines, type Screen } from "../../shared/chart";
 import { BackIcon, EyeIcon, EyeOffIcon, HeadphonesIcon, LoopIcon, OctaveIcon, PauseIcon, PlayIcon } from "../../ui/icons";
 import { Button, Card, IconButton, text } from "../../ui/kit";
 import { measureText } from "../../ui/measure";
@@ -199,24 +199,26 @@ function Singer({
     });
   }, [frame.ended, frame.whole, frame.rate, chart, id, library, router, session, source, micFailure]);
 
-  const views = useMemo(() => new Map<number, PhraseView>(), [chart, shift]);
-  const view = views.get(frame.phrase) ?? phraseView(chart, frame.phrase, shift, measureText());
-  views.set(frame.phrase, view);
-  const screenIndex = screenAt(view.layout, frame.t);
-  const screen = view.layout.screens[screenIndex]!;
+  // The song as one strip; the stage moves it under a fixed line.
+  const tiles = useMemo(() => songStrip(chart, shift, measureText()), [chart, shift]);
+  const onShow = tileOnShow(tiles, frame.t);
+  const view = tiles[onShow]!.view;
+  const screenIndex = tiles[onShow]!.screen;
+  const screen = tiles[onShow]!.shown;
 
-  const colours = chart.phrases[frame.phrase]!.syllables.map((_, s) => session.scoring.syllable(frame.phrase, s).colour);
-  const readings = session.voice(view.phrase);
+  const colourOf = (phrase: number, syllable: number) => session.scoring.syllable(phrase, syllable).colour;
+  const colours = chart.phrases[view.index]!.syllables.map((_, s) => colourOf(view.index, s));
+  // The voice is drawn on the tile being sung, which in a silence is still the last one.
+  const sung = tileAt(tiles, frame.t);
+  const sungView = tiles[sung]!.view;
+  const readings = session.voice(sungView.phrase);
   const voice = pitchPolylines(
-    screen,
-    readings.map((reading) => frameOf(reading.t, reading.midi === null ? null : drawnMidi(view, reading.t, reading.midi))),
+    tiles[sung]!.shown,
+    readings.map((reading) => frameOf(reading.t, reading.midi === null ? null : drawnMidi(sungView, reading.t, reading.midi))),
     { gapSeconds: 0.12 },
   );
   const latest = readings.at(-1);
-  const stage = view.layout.stage;
   const voiceMidi = latest !== undefined && latest.midi !== null && frame.t - session.latencySeconds - latest.t < 0.15 ? drawnMidi(view, latest.t, latest.midi) : null;
-  const inRows = voiceMidi !== null && voiceMidi <= stage.rows[0]!.midi + 0.5 && voiceMidi >= stage.rows.at(-1)!.midi - 0.5;
-  const voiceY = inRows ? rowY(stage, voiceMidi!) : null;
 
   const note = noteAt(screen, frame.t);
   const judgement = frame.judgement;
@@ -290,7 +292,7 @@ function Singer({
       </View>
 
       <View style={[styles.stage, { width: stageWidth, height: (STAGE_SIZE.height * stageWidth) / STAGE_SIZE.width }]}>
-        <Stage view={view} screen={screenIndex} t={frame.t} colours={colours} voice={voice} voiceY={voiceY} width={stageWidth} />
+        <Stage tiles={tiles} onShow={onShow} t={frame.t} colourOf={colourOf} sung={sung} voice={voice} voiceMidi={voiceMidi} width={stageWidth} />
       </View>
 
       <Lyrics view={view} screenIndex={screenIndex} screen={screen} t={frame.t} colours={colours} next={nextLine(chart, view, screenIndex)} width={width} />

@@ -17,6 +17,8 @@ import {
   midiToNoteName,
   phraseMarks,
   screenWords,
+  songRows,
+  timeToX,
   type ChartPhrase,
   type MeasureText,
   type PhraseLayout,
@@ -55,10 +57,14 @@ export interface PhraseView {
   text: string;
 }
 
-/** Lay out one phrase for the stage, with the octave shift applied. */
-export function phraseView(chart: Pick<SongChart, "phrases">, index: number, octaves: number, measure: MeasureText = estimateTextWidth): PhraseView {
+/**
+ * Lay out one phrase for the stage, with the octave shift applied. `rows` is
+ * the song's one row count (`songRows`): given, the phrase is laid out on the
+ * grid every other phrase shares, which is what lets the stage scroll.
+ */
+export function phraseView(chart: Pick<SongChart, "phrases">, index: number, octaves: number, measure: MeasureText = estimateTextWidth, rows?: number): PhraseView {
   const phrase = shiftPhrase(chart.phrases[index]!, octaves);
-  const layout = layoutPhrase(phrase, measure);
+  const layout = layoutPhrase(phrase, measure, rows === undefined ? {} : { rows, strip: true });
   const { target, band } = phraseMarks(phrase.syllables);
   return {
     index,
@@ -162,4 +168,109 @@ export function formatShift(octaves: number): string {
 /** A sung MIDI note as the frame the chart's pitch drawing reads. */
 export function frameOf(time: number, midi: number | null): { time: number; hz: number | null } {
   return { time, hz: midi === null ? null : midiToHz(midi) };
+}
+
+/**
+ * The song as one strip that moves under a fixed line: every screen of every
+ * phrase, one after the other, each at its place along the strip.
+ */
+export interface Tile {
+  view: PhraseView;
+  /** Which of the phrase's screens this is. */
+  screen: number;
+  shown: Screen;
+  /** Added to the screen's own x to place it on the strip. */
+  offset: number;
+  start: number;
+  end: number;
+  /** The screen's own x of its first word's start and its last word's end. */
+  firstX: number;
+  lastX: number;
+}
+
+/** Strip pixels a second of silence between two screens takes, and its limits. */
+export const GAP_PX_PER_SECOND = 60;
+export const GAP_MIN = 36;
+export const GAP_MAX = 200;
+
+/** Every phrase of the song laid out on one grid, in order, as the strip's tiles. */
+export function songStrip(chart: Pick<SongChart, "phrases">, octaves: number, measure: MeasureText = estimateTextWidth): Tile[] {
+  const rows = songRows(chart.phrases);
+  const tiles: Tile[] = [];
+  chart.phrases.forEach((_, index) => {
+    const view = phraseView(chart, index, octaves, measure, rows);
+    view.layout.screens.forEach((shown, screen) => {
+      const first = shown.syllables[0];
+      const last = shown.syllables.at(-1);
+      if (!first || !last) return;
+      const firstX = first.box.x;
+      const lastX = last.box.x + last.box.width;
+      const before = tiles.at(-1);
+      let offset = 0;
+      if (before) {
+        const gap = Math.min(GAP_MAX, Math.max(GAP_MIN, (shown.start - before.end) * GAP_PX_PER_SECOND));
+        // Room for the last word's line and "?" too, which are drawn past its box.
+        const tail = before.shown.syllables.at(-1)!;
+        offset = before.offset + before.lastX + tail.connector + tail.marker + gap - firstX;
+      }
+      tiles.push({ view, screen, shown, offset, start: shown.start, end: shown.end, firstX, lastX });
+    });
+  });
+  return tiles;
+}
+
+/** The tile being sung at `t`, or the last one sung: the one the strip's place is measured from. */
+export function tileAt(tiles: readonly Tile[], t: number): number {
+  let at = 0;
+  for (let i = 0; i < tiles.length; i += 1) {
+    if (tiles[i]!.start <= t) at = i;
+    else break;
+  }
+  return at;
+}
+
+/**
+ * Where on the strip the song is at `t`: through a tile's words while they are
+ * sung, and steadily across the space to the next tile in the silence between.
+ */
+export function stripX(tiles: readonly Tile[], t: number): number {
+  const at = tileAt(tiles, t);
+  const tile = tiles[at];
+  if (!tile) return 0;
+  if (t <= tile.end) return tile.offset + timeToX(tile.shown, t);
+  const from = tile.offset + tile.lastX;
+  const next = tiles[at + 1];
+  if (!next || next.start <= tile.end) return from;
+  const to = next.offset + next.firstX;
+  return from + ((t - tile.end) / (next.start - tile.end)) * (to - from);
+}
+
+/**
+ * The tile whose rows the gutter names at `t`: the one being sung, and in the
+ * silence after it the next one once the line is nearer to it.
+ */
+export function tileOnShow(tiles: readonly Tile[], t: number): number {
+  const at = tileAt(tiles, t);
+  const tile = tiles[at];
+  const next = tiles[at + 1];
+  if (!tile || !next || t <= tile.end) return at;
+  return t - tile.end > (next.start - tile.end) / 2 ? at + 1 : at;
+}
+
+/**
+ * The note the top row stands for at `t`. Each phrase has its own, centred on
+ * its range; in the silence between two phrases the rows slide from one to the
+ * other, so a word is always drawn at the row of its true note. Whole while a
+ * phrase is sung, fractional only while sliding.
+ */
+export function topAt(tiles: readonly Tile[], t: number): number {
+  const at = tileAt(tiles, t);
+  const tile = tiles[at];
+  if (!tile) return 60;
+  const from = tile.view.layout.stage.top;
+  const next = tiles[at + 1];
+  if (!next || t <= tile.end || next.start <= tile.end) return from;
+  const share = Math.min(1, (t - tile.end) / (next.start - tile.end));
+  const eased = share * share * (3 - 2 * share);
+  return from + (next.view.layout.stage.top - from) * eased;
 }

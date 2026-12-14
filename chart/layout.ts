@@ -35,7 +35,17 @@ export interface LayoutOptions {
   height?: number;
   /** Space above the first row and under the last. */
   pad?: number;
+  /**
+   * Rows to draw, whatever this phrase's own range asks for: `songRows` gives a
+   * song one count, so every phrase shares the grid and one can follow another
+   * across the stage without the rows moving.
+   */
+  rows?: number;
+  /** Keep the strip for words with no note even when this phrase has none. */
+  strip?: boolean;
 }
+
+type Resolved = Required<Omit<LayoutOptions, "rows" | "strip">> & Pick<LayoutOptions, "rows" | "strip">;
 
 const DEFAULTS = {
   width: 390,
@@ -43,7 +53,7 @@ const DEFAULTS = {
   rightPad: 12,
   height: 428,
   pad: 5,
-} as const satisfies Required<LayoutOptions>;
+} as const satisfies Resolved;
 
 /** The phone frame the singing screen draws its stage in, as the mock draws it. */
 export const STAGE = {
@@ -251,8 +261,30 @@ export function layoutPhrase(
   return { start, end, stage, screens };
 }
 
+/** Rows for a range of `span` semitones in a band that tall. */
+function rowsFor(span: number, band: number): number {
+  // Three rows of air above and below, like the mock, until the range needs them.
+  const room = Math.max(MIN_ROWS, Math.floor(band / (FONT_MIN * ROW_FIT)));
+  return Math.min(Math.max(MIN_ROWS, span + 3), room);
+}
+
+/**
+ * One row count for a whole song: what its widest phrase needs, with the strip
+ * kept. Laid out with `{ rows: songRows(...), strip: true }`, every phrase has
+ * the same grid, so the stage can scroll from one to the next.
+ */
+export function songRows(phrases: readonly Pick<ChartPhrase, "syllables">[], options: LayoutOptions = {}): number {
+  const opts = { ...DEFAULTS, ...options };
+  let span = 0;
+  for (const phrase of phrases) {
+    const midis = phrase.syllables.flatMap((syllable) => syllable.notes.map((note) => note.midi));
+    if (midis.length > 0) span = Math.max(span, Math.max(...midis) - Math.min(...midis) + 1);
+  }
+  return rowsFor(span, opts.height - 2 * opts.pad - STRIP_HEIGHT);
+}
+
 /** The rows, their height and the font the phrase's semitone range allows. */
-function stageOf(syllables: readonly ChartSyllable[], opts: Required<LayoutOptions>): Stage {
+function stageOf(syllables: readonly ChartSyllable[], opts: Resolved): Stage {
   let low = Number.POSITIVE_INFINITY;
   let high = Number.NEGATIVE_INFINITY;
   for (const syllable of syllables) {
@@ -262,12 +294,10 @@ function stageOf(syllables: readonly ChartSyllable[], opts: Required<LayoutOptio
     }
   }
   const pitched = high >= low;
-  const stripHeight = syllables.some((syllable) => syllable.notes.length === 0) ? STRIP_HEIGHT : 0;
+  const stripHeight = opts.strip || syllables.some((syllable) => syllable.notes.length === 0) ? STRIP_HEIGHT : 0;
   const band = opts.height - 2 * opts.pad - stripHeight;
   const span = pitched ? high - low + 1 : 0;
-  // Three rows of air above and below, like the mock, until the range needs them.
-  const room = Math.max(MIN_ROWS, Math.floor(band / (FONT_MIN * ROW_FIT)));
-  const rows = Math.min(Math.max(MIN_ROWS, span + 3), room);
+  const rows = opts.rows ?? rowsFor(span, band);
   const rowHeight = band / rows;
   // Rows always fit FONT_MIN, because the row count is capped by that size.
   const fontSize = Math.min(FONT_MAX, Math.max(FONT_MIN, Math.floor((rowHeight / ROW_FIT) * 2) / 2));
@@ -434,7 +464,7 @@ function place(
   base: number,
   stage: Stage,
   measure: MeasureText,
-  opts: Required<LayoutOptions>,
+  opts: Resolved,
 ): ScreenSyllable[] {
   const { left, right } = axisOf(opts);
   const avail = right - left;
@@ -513,17 +543,26 @@ function place(
   });
 }
 
-/** Where on the axis a time falls: through the words, line by line. */
+/**
+ * Where on the axis a time falls: through each word while it is sung, and
+ * across the space to the next one between them, so the place never jumps.
+ */
 export function timeToX(screen: Screen, time: number): number {
   const first = screen.syllables[0];
   const last = screen.syllables.at(-1);
   if (!first || !last) return screen.stage.gutter;
   if (time <= first.start) return first.box.x;
+  let before = first;
   for (const syllable of screen.syllables) {
-    if (time <= syllable.end) {
-      if (time < syllable.start) return syllable.box.x;
-      return syllable.box.x + ((time - syllable.start) / (syllable.end - syllable.start)) * syllable.box.width;
+    if (time < syllable.start) {
+      const from = before.box.x + before.box.width;
+      const gap = syllable.start - before.end;
+      return gap <= 0 ? syllable.box.x : from + ((time - before.end) / gap) * (syllable.box.x - from);
     }
+    if (time <= syllable.end) {
+      return syllable.box.x + ((time - syllable.start) / Math.max(syllable.end - syllable.start, 0.001)) * syllable.box.width;
+    }
+    before = syllable;
   }
   return last.box.x + last.box.width;
 }
