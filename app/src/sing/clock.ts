@@ -14,8 +14,13 @@
 
 /** A report this far from where the clock expected is a jump, not drift. */
 export const JUMP_SECONDS = 0.25;
-/** How long reports from before a seek are ignored, at most. */
-const SEEK_SETTLE_SECONDS = 0.6;
+/**
+ * How long reports from before a seek are ignored, at most: a slow seek may
+ * take this long to land, and taking its stale report for a jump would undo it.
+ */
+const SEEK_SETTLE_SECONDS = 3;
+/** The clock runs on at most this far past the last report: a stalled player stops it. */
+export const MAX_EXTRAPOLATION_SECONDS = 0.5;
 
 export interface PlayerReport {
   /** Seconds of song the player says it is at. */
@@ -78,7 +83,7 @@ export class SongClock {
   }
 
   private predict(wall: number): number {
-    return this.anchorPosition + Math.max(0, wall - this.anchorWall) * this.rate;
+    return this.anchorPosition + Math.min(MAX_EXTRAPOLATION_SECONDS, Math.max(0, wall - this.anchorWall)) * this.rate;
   }
 
   private anchor(position: number, wall: number, rate: number): number {

@@ -133,10 +133,12 @@ function Singer({
     };
   }, [checked, session, source, loopPhrase, startAt]);
 
-  // One frame per screen refresh, all from the video's clock.
+  // One frame per screen refresh, all from the video's clock, until the results take over
+  // (after `final()` every syllable counts as over, and the stage would paint them red).
   useEffect(() => {
     let handle = 0;
     const tick = () => {
+      if (finishing.current) return;
       setFrame(session.frame(wallSeconds()));
       handle = requestAnimationFrame(tick);
     };
@@ -144,19 +146,24 @@ function Singer({
     return () => cancelAnimationFrame(handle);
   }, [session]);
 
-  // The song is over: the score, kept if it is the best, and the results.
+  // The song is over: the results, and the score kept if it is the best. With no
+  // microphone nothing was heard, so there is no score to show or keep. A run
+  // that skipped phrases (it began on a loop, or jumped ahead) is shown but not
+  // kept: its skipped phrases would count as missed.
+  const mounted = useRef(true);
+  useEffect(() => () => void (mounted.current = false), []);
   useEffect(() => {
-    if (!frame.ended || finishing.current) return;
+    if (!frame.ended || finishing.current || source === null) return;
     finishing.current = true;
-    source?.stop();
+    source.stop();
     session.pause();
     const run = resultsOf(chart, session.final(), frame.rate);
     saveRun(id, run);
-    void library
-      .recordScore(id, run.score, new Date())
-      .catch(() => false)
-      .then(() => router.replace({ pathname: RESULTS_ROUTE, params: { id } }));
-  }, [frame.ended, frame.rate, chart, id, library, router, session, source]);
+    const kept = frame.whole ? library.recordScore(id, run.score, new Date()).catch(() => false) : Promise.resolve(false);
+    void kept.then(() => {
+      if (mounted.current) router.replace({ pathname: RESULTS_ROUTE, params: { id } });
+    });
+  }, [frame.ended, frame.whole, frame.rate, chart, id, library, router, session, source]);
 
   const views = useMemo(() => new Map<number, PhraseView>(), [chart, shift]);
   const view = views.get(frame.phrase) ?? phraseView(chart, frame.phrase, shift);
@@ -173,7 +180,7 @@ function Singer({
   );
   const latest = readings.at(-1);
   const stage = view.layout.stage;
-  const voiceMidi = latest !== undefined && latest.midi !== null && frame.t - latest.t < 0.15 ? drawnMidi(view, latest.t, latest.midi) : null;
+  const voiceMidi = latest !== undefined && latest.midi !== null && frame.t - session.latencySeconds - latest.t < 0.15 ? drawnMidi(view, latest.t, latest.midi) : null;
   const inRows = voiceMidi !== null && voiceMidi <= stage.rows[0]!.midi + 0.5 && voiceMidi >= stage.rows.at(-1)!.midi - 0.5;
   const voiceY = inRows ? rowY(stage, voiceMidi!) : null;
 

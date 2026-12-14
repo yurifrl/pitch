@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { SongScoring } from "../src/sing/scoring";
-import { SongClock, JUMP_SECONDS } from "../src/sing/clock";
+import { SongClock, JUMP_SECONDS, MAX_EXTRAPOLATION_SECONDS } from "../src/sing/clock";
 import { DEMO_SINGER, demoChart, singThrough } from "../src/sing/demo-song";
 import { drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase } from "../src/sing/display";
 import { fakePitchSource, singerAt } from "../src/sing/pitch-source";
@@ -21,7 +21,9 @@ describe("SongClock", () => {
     // Slowed down, a second of wall time is three quarters of a second of song.
     const slow = new SongClock();
     slow.read(playing(20, 0.75), 0);
-    expect(slow.read(playing(20, 0.75), 1)).toBeCloseTo(20.75, 6);
+    expect(slow.read(playing(20, 0.75), 0.4)).toBeCloseTo(20.3, 6);
+    // A player that stops reporting while it says it plays has stalled: the clock waits for it.
+    expect(slow.read(playing(20, 0.75), 5)).toBeCloseTo(20 + MAX_EXTRAPOLATION_SECONDS * 0.75, 6);
   });
 
   test("never runs back when a report comes in a little behind", () => {
@@ -190,22 +192,107 @@ describe("octave shift", () => {
     expect(drawnMidi(view, luz.start + 0.1, 76.2)).toBeCloseTo(52.2, 6);
   });
 
-  test("never changes the score: the same singing scores the same at every shift", () => {
-    const scores = [-1, 0, 1].map((shift) => {
-      let now = 0;
-      const sing = new SingSession(chart, silentPlayer(60, () => now));
-      // The screen's shift only reaches `phraseView`; the session has none to take.
-      phraseView(chart, 0, shift);
-      singThrough(chart, (t, midi) => sing.hearAt(t, midi));
-      now = 60;
-      return sing.final().score;
-    });
-    expect(scores[0]).toBe(scores[1]!);
-    expect(scores[2]).toBe(scores[1]!);
-    // And singing the whole song an octave low scores what singing it in place does.
-    const low = new SongScoring(chart);
-    singThrough(chart, (t, midi) => low.feed(t, midi), { ...DEMO_SINGER, octave: -1 });
-    expect(low.final().score).toBeCloseTo(scores[1]!, 6);
+  test("never changes the score: the shift reaches only the drawing, and any octave scores the same", () => {
+    // The screen's shift goes through `phraseView` alone, which leaves the chart the scorer reads as it was.
+    const before = JSON.stringify(chart);
+    for (const shift of [-1, 1]) for (let i = 0; i < chart.phrases.length; i += 1) phraseView(chart, i, shift);
+    expect(JSON.stringify(chart)).toBe(before);
+    // Singing the whole song an octave low or high scores what singing it in place does.
+    const scoreOf = (octave: number) => {
+      const scoring = new SongScoring(chart);
+      singThrough(chart, (t, midi) => scoring.feed(t, midi), { ...DEMO_SINGER, octave });
+      return scoring.final().score;
+    };
+    expect(scoreOf(-1)).toBeCloseTo(scoreOf(0), 6);
+    expect(scoreOf(1)).toBeCloseTo(scoreOf(0), 6);
+    expect(scoreOf(0)).toBeGreaterThan(50);
+  });
+});
+
+/** The demo song with gaps of 0.3 s, as real songs often have. */
+function tightChart() {
+  const chart = demoChart();
+  let shift = 0;
+  chart.phrases = chart.phrases.map((phrase, i) => {
+    if (i > 0) shift += phrase.start - chart.phrases[i - 1]!.end - 0.3;
+    const move = (x: number) => x - shift;
+    return {
+      ...phrase,
+      start: move(phrase.start),
+      end: move(phrase.end),
+      syllables: phrase.syllables.map((syllable) => ({
+        ...syllable,
+        start: move(syllable.start),
+        end: move(syllable.end),
+        notes: syllable.notes.map((note) => ({ ...note, start: move(note.start), end: move(note.end) })),
+      })),
+    };
+  });
+  return chart;
+}
+
+describe("tight gaps and headphone delay", () => {
+  const chart = tightChart();
+
+  test("looping a phrase keeps how the phrase before it was sung", () => {
+    let now = 0;
+    const sing = new SingSession(chart, silentPlayer(60, () => now));
+    sing.play();
+    const until = chart.phrases[2]!.end + 0.5;
+    for (; now < until; now += 0.025) {
+      const t = sing.frame(now).t;
+      sing.hearAt(t, singerAt(chart, t, DEMO_SINGER));
+    }
+    const before = chart.phrases[1]!.syllables.map((_, s) => sing.scoring.syllable(1, s));
+    sing.loop(2, now);
+    // Round after round over the lead-in, which runs over the end of phrase 1.
+    for (const end = now + 12; now < end; now += 0.025) {
+      const t = sing.frame(now).t;
+      sing.hearAt(t, singerAt(chart, t, { cents: 300 }));
+    }
+    expect(chart.phrases[1]!.syllables.map((_, s) => sing.scoring.syllable(1, s))).toEqual(before);
+    expect(sing.frame(now).whole).toBe(true);
+  });
+
+  test("a run that starts with a loop, or skips ahead, is not whole", () => {
+    let now = 0;
+    const looped = new SingSession(chart, silentPlayer(60, () => now));
+    looped.loop(3, now);
+    expect(looped.frame(now).whole).toBe(false);
+    const skipping = new SingSession(chart, silentPlayer(60, () => now));
+    skipping.seek(chart.phrases[2]!.start, now);
+    expect(skipping.frame(now).whole).toBe(false);
+  });
+
+  test("with a 120 ms delay, the adapter scores what one whole-song scorer does", async () => {
+    const { SingingScorer } = await import("../../audio/score");
+    const late = { ...DEMO_SINGER, lateBy: 0.16 };
+    const scoring = new SongScoring(chart, { latencyMs: 120 });
+    const whole = new SingingScorer(chart, { latencyMs: 120 });
+    singThrough(chart, (t, midi) => {
+      scoring.feed(t, midi);
+      whole.feed(t, midi === null ? null : { midi });
+    }, late);
+    expect(scoring.final().score).toBeCloseTo(whole.final().score, 6);
+  });
+
+  test("the voice is drawn at the time it was sung, the delay taken off", () => {
+    let now = 0;
+    const sing = new SingSession(chart, silentPlayer(60, () => now), { latencyMs: 120 });
+    sing.hearAt(3, 60);
+    expect(sing.voice(chart.phrases[0]!)[0]!.t).toBeCloseTo(2.88, 6);
+    expect(sing.latencySeconds).toBeCloseTo(0.12, 6);
+  });
+
+  test("a seek back to just past a phrase's end judges that phrase again, not twice", () => {
+    const scoring = new SongScoring(chart, { latencyMs: 120 });
+    const end = chart.phrases[0]!.end;
+    singThrough(chart, (t, midi) => scoring.feed(t, midi), DEMO_SINGER, 0, end + 0.3);
+    const once = scoring.syllable(0, 6);
+    scoring.resetFrom(end + 0.05);
+    singThrough(chart, (t, midi) => scoring.feed(t, midi), DEMO_SINGER, end + 0.05, end + 0.3);
+    // Reset with the readings that follow: what it hears again is only the tail, never added to the first pass.
+    expect(scoring.syllable(0, 6).score ?? 0).toBeLessThanOrEqual(once.score ?? 0);
   });
 });
 

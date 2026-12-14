@@ -53,10 +53,13 @@ export class SongScoring {
   /**
    * A reading at `t` seconds of song time, the moment it arrived; `midi` is
    * null for silence. Returns how it compares with the note under it, if any.
+   * `only` keeps it to one phrase: a looped phrase's lead-in runs over the end
+   * of the phrase before, which must not be judged twice.
    */
-  feed(t: number, midi: number | null): Judgement | null {
+  feed(t: number, midi: number | null, only?: number): Judgement | null {
     let judgement: Judgement | null = null;
     this.phrases.forEach((phrase, index) => {
+      if (only !== undefined && index !== only) return;
       if (t < phrase.start - this.margin || t > phrase.end + this.margin) return;
       const answer = this.scorers[index]!.feed(t, midi === null ? null : { midi });
       if (answer !== null) judgement = { ...answer, phrase: index };
@@ -70,10 +73,13 @@ export class SongScoring {
     if (phrase !== undefined) this.scorers[index] = this.fresh(phrase);
   }
 
-  /** The song moved back to `t`: every phrase not yet over there is sung again. */
+  /**
+   * The song moved back to `t`: every phrase that would hear a reading from
+   * there on is sung again. The window is `feed`'s, so no phrase is credited twice.
+   */
   resetFrom(t: number): void {
     this.phrases.forEach((phrase, index) => {
-      if (phrase.end > t) this.resetPhrase(index);
+      if (phrase.end + this.margin > t) this.resetPhrase(index);
     });
   }
 

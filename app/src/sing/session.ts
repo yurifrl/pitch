@@ -48,6 +48,8 @@ export interface Frame {
   score: number | null;
   /** The song is over (never while a phrase loops). */
   ended: boolean;
+  /** Every phrase so far was sung from its start: no seek or loop skipped one. */
+  whole: boolean;
 }
 
 export class SingSession {
@@ -60,11 +62,14 @@ export class SingSession {
   private judgement: { at: number; value: Judgement } | null = null;
   private readonly readings: SungReading[] = [];
   private finished = false;
+  private skipped = false;
+  private readonly latency: number;
 
   constructor(chart: Pick<SongChart, "phrases">, player: SongPlayer, options: { latencyMs?: number } = {}) {
     this.chart = chart;
     this.player = player;
     this.scoring = new SongScoring(chart, options);
+    this.latency = (options.latencyMs ?? 0) / 1000;
     this.end = (chart.phrases.at(-1)?.end ?? 0) + END_TAIL_SECONDS;
   }
 
@@ -88,6 +93,7 @@ export class SingSession {
       judgement: fresh ? this.judgement!.value : null,
       score: this.scoring.live(),
       ended: this.finished,
+      whole: !this.skipped,
     };
   }
 
@@ -97,17 +103,20 @@ export class SingSession {
     return this.hearAt(this.read(wall), sungMidi(reading));
   }
 
-  /** A reading at a known song time. */
+  /**
+   * A reading at a known song time, as it arrived. The headphone delay is taken
+   * off for drawing here, and for judging in the scorer.
+   */
   hearAt(t: number, midi: number | null): Judgement | null {
-    const judgement = this.scoring.feed(t, midi);
+    const judgement = this.scoring.feed(t, midi, this.looping ?? undefined);
     if (judgement !== null) this.judgement = { at: t, value: judgement };
-    this.readings.push({ t, midi });
+    this.readings.push({ t: t - this.latency, midi });
     const keepFrom = (this.chart.phrases[phraseAt(this.chart.phrases, t)]?.start ?? t) - TRAIL_KEEP_SECONDS;
     while (this.readings.length > 0 && this.readings[0]!.t < keepFrom) this.readings.shift();
     return judgement;
   }
 
-  /** The voice so far, inside a phrase's time. */
+  /** The voice so far, inside a phrase's time, at the time it was sung. */
   voice(phrase: Pick<ChartPhrase, "start" | "end">): SungReading[] {
     return this.readings.filter((reading) => reading.t >= phrase.start - 0.2 && reading.t <= phrase.end + 0.2);
   }
@@ -115,6 +124,11 @@ export class SingSession {
   /** The song time of the last frame or reading. */
   get now(): number {
     return this.clock.now;
+  }
+
+  /** The headphone delay in seconds: a reading drawn at `now - latencySeconds` is the one sung now. */
+  get latencySeconds(): number {
+    return this.latency;
   }
 
   play(): void {
@@ -134,11 +148,7 @@ export class SingSession {
   seek(t: number, wall: number): void {
     const target = Math.max(0, t);
     if (target < this.clock.now) this.scoring.resetFrom(target);
-    while (this.readings.length > 0 && this.readings.at(-1)!.t >= target) this.readings.pop();
-    this.player.seek(target);
-    this.clock.seek(target, wall);
-    this.judgement = null;
-    this.finished = false;
+    this.move(target, wall);
   }
 
   /** Go round one phrase until `loop(null)`; each round is judged afresh. */
@@ -152,10 +162,20 @@ export class SingSession {
     return this.scoring.final();
   }
 
+  /** Back to just before the phrase; only the phrase itself is judged again. */
   private restart(phrase: number, wall: number): void {
-    const start = this.chart.phrases[phrase]!.start;
-    this.seek(start - LOOP_LEAD_SECONDS, wall);
+    this.move(Math.max(0, this.chart.phrases[phrase]!.start - LOOP_LEAD_SECONDS), wall);
     this.scoring.resetPhrase(phrase);
+  }
+
+  private move(target: number, wall: number): void {
+    const from = this.clock.now;
+    if (target > from && this.chart.phrases.some((phrase) => phrase.start >= from - 0.05 && phrase.start < target)) this.skipped = true;
+    while (this.readings.length > 0 && this.readings.at(-1)!.t >= target - this.latency) this.readings.pop();
+    this.player.seek(target);
+    this.clock.seek(target, wall);
+    this.judgement = null;
+    this.finished = false;
   }
 
   private read(wall: number): number {
