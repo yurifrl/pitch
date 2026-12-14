@@ -203,6 +203,48 @@ describe("SingingScorer", () => {
     expect(scorer.final().score).toBeGreaterThan(80);
   });
 
+  describe("irregular reading times", () => {
+    /** On-pitch readings at each of `times`, through a fresh scorer. */
+    const at = (times: number[], options: ScorerOptions = {}) => {
+      const scorer = new SingingScorer({ phrases: PHRASES }, options);
+      for (const t of times) {
+        const midi = onPitch()(t);
+        scorer.feed(t, midi === null ? null : { midi });
+      }
+      return scorer;
+    };
+    const every = (step: number, until = 4.2) => Array.from({ length: Math.floor(until / step) + 1 }, (_, i) => i * step);
+
+    test("readings 250 ms apart each stand for 100 ms by default; the rest is unsung", () => {
+      const scorer = at(every(0.25));
+      // Syllable 0: readings at 0 and 0.25 hold [0, 0.1) and [0.25, 0.35); 100 of 380 judged ms.
+      const state = scorer.syllableState(0, 0);
+      expect(state.green).toBeCloseTo(0.1, 9);
+      expect(state.score!).toBeCloseTo(0.1 / 0.38, 9);
+      expect(scorer.final().score).toBeLessThan(40);
+    });
+
+    test("with the cap raised, readings 250 ms apart count in full", () => {
+      expect(at(every(0.25), { maxGapSeconds: 0.25 }).final().score).toBeCloseTo(100, 6);
+    });
+
+    test("each reading counts for the actual time since the previous one, whatever the spacing", () => {
+      // 5, 15 and 40 ms steps in turn.
+      const times: number[] = [];
+      for (let t = 0, i = 0; t <= 4.2; t += [0.005, 0.015, 0.04][i++ % 3]!) times.push(t);
+      const scorer = at(times);
+      expect(scorer.syllableState(0, 0).green).toBeCloseTo(0.38, 2);
+      expect(scorer.final().score).toBeCloseTo(100, 0);
+    });
+
+    test("a repeated timestamp adds nothing", () => {
+      const once = at(every(HOP));
+      const twice = at(every(HOP).flatMap((t) => [t, t]));
+      expect(twice.syllableState(0, 0)).toEqual(once.syllableState(0, 0));
+      expect(twice.final().score).toBeCloseTo(once.final().score, 9);
+    });
+  });
+
   test("a spoken syllable is never scored", () => {
     const phrases: ChartPhrase[] = [
       { start: 0, end: 1.5, line: 0, syllables: [syllable("la", 0, 0.5, [60]), syllable("hey", 0.5, 1, [62], "spoken"), syllable("la", 1, 1.5, [64])] },
