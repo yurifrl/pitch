@@ -1,13 +1,15 @@
 /**
- * How wide a word is, for `layoutPhrase`. The browser preview measures with the
- * font it draws; the phone uses the chart package's estimate, which errs wide.
+ * How wide a word is, for `layoutPhrase` and the lyric line, on every screen
+ * that draws a phrase (the editor, the singing screen). The browser preview
+ * measures with the font it draws; the phone uses the chart package's
+ * estimate (`chart/measure.ts`), which errs wide.
  */
 
 import { Platform } from "react-native";
 
 import type { MeasureText } from "../../../chart/layout";
 import { estimateTextWidth } from "../../../chart/measure";
-import { font } from "../ui/theme";
+import { font } from "./theme";
 
 let measure: MeasureText | null = null;
 

@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import { SongScoring } from "../src/sing/scoring";
 import { SongClock, JUMP_SECONDS, MAX_EXTRAPOLATION_SECONDS } from "../src/sing/clock";
-import { DEMO_SINGER, demoChart, singThrough } from "../src/sing/demo-song";
+import { createFakeSource } from "../src/mic/fake-source";
+import { DEMO_SINGER, demoChart, singerAt, singThrough } from "../src/sing/demo-song";
 import { drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase } from "../src/sing/display";
-import { fakePitchSource, singerAt } from "../src/sing/pitch-source";
 import { silentPlayer } from "../src/sing/player";
 import { offLabel, resultsOf } from "../src/sing/results";
 import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession } from "../src/sing/session";
@@ -152,22 +152,26 @@ describe("SingSession", () => {
     expect(sing.frame(now()).ended).toBe(false);
   });
 
-  test("a fake pitch source feeds readings on the song's time", async () => {
+  test("the demo microphone sings the chart through the detector, on the song's time", async () => {
     const { sing, tick, now } = session();
-    let tickSource: () => void = () => {};
-    const source = fakePitchSource(chart, () => sing.frame(now()).t, DEMO_SINGER, {
-      every: (_, run) => {
-        tickSource = run;
-        return () => {};
-      },
-    });
+    const source = createFakeSource({ midiAt: () => singerAt(chart, sing.now, DEMO_SINGER) });
     sing.play();
     await source.start((reading) => sing.hear(reading, now()));
-    tick(chart.phrases[0]!.start + 0.3);
-    tickSource();
+    tick(chart.phrases[0]!.start + 0.1);
+    sing.frame(now());
+    // The microphone hands its readings over five at a time, every 50 ms.
+    for (let burst = 0; burst < 6; burst++) {
+      tick(0.05);
+      sing.frame(now());
+      source.feed(0.05);
+    }
     const frame = sing.frame(now());
     expect(frame.judgement?.phrase).toBe(0);
     expect(frame.judgement?.target).toBe(chart.phrases[0]!.syllables[0]!.notes[0]!.midi);
+    // Each reading is placed where it was sung, 10 ms apart, not bunched where its burst arrived.
+    const times = sing.voice(chart.phrases[0]!).map((reading) => reading.t).slice(5);
+    expect(times.length).toBeGreaterThan(15);
+    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeCloseTo(0.01, 6);
     source.stop();
   });
 });

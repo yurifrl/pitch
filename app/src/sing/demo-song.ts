@@ -3,11 +3,13 @@
  * lyric, charted by hand on the notes the mock draws, and a fake singer who
  * sings it a little off so the stage shows all three colours.
  *
- * Only the preview (`?demo`) and the tests use it.
+ * Only the preview (`?demo`) and the tests use it: the preview's microphone
+ * (`mic/fake-source.ts`) sings `singerAt` through the real detector.
  */
 
 import type { ChartSyllable, SongChart } from "../shared/chart";
-import { singerAt, type FakeSinger } from "./pitch-source";
+import { resultsOf, type RunResult } from "./results";
+import { SongScoring } from "./scoring";
 
 /** A syllable: text, its note or notes, its length in seconds. "-" before a syllable joins it to the word before. */
 type Spec = [text: string, midi: number | number[] | null, seconds: number];
@@ -75,6 +77,49 @@ export function demoChart(title = "Vem que a luz"): SongChart {
   };
 }
 
+export interface FakeSinger {
+  /** Cents the singer sits off each note; may be a function of the note's index. */
+  cents?: number | ((noteIndex: number) => number);
+  /** Whole octaves the singer sings away from the chart. */
+  octave?: number;
+  /** Notes the singer leaves out, by index in song order. */
+  skip?: (noteIndex: number) => boolean;
+  /** Seconds late the singer comes in on each note. */
+  lateBy?: number;
+}
+
+/**
+ * The fake singer's note at a moment of the song: the chart's note there, off by
+ * the singer's cents and octave, with a small wobble so the voice line is alive.
+ * Pure, so a test can ask any time.
+ */
+export function singerAt(chart: Pick<SongChart, "phrases">, t: number, singer: FakeSinger = {}): number | null {
+  let index = 0;
+  for (const phrase of chart.phrases) {
+    if (t < phrase.start - 0.5 || t > phrase.end + 0.5) {
+      index += phrase.syllables.reduce((n, syllable) => n + syllable.notes.length, 0);
+      continue;
+    }
+    for (const syllable of phrase.syllables) {
+      if (syllable.kind === "spoken") {
+        index += syllable.notes.length;
+        continue;
+      }
+      for (const note of syllable.notes) {
+        const from = note.start + (singer.lateBy ?? 0);
+        if (t >= from && t < note.end) {
+          if (singer.skip?.(index)) return null;
+          const cents = typeof singer.cents === "function" ? singer.cents(index) : (singer.cents ?? 0);
+          const wobble = Math.sin(t * 2 * Math.PI * 5.5) * 0.08;
+          return note.midi + 12 * (singer.octave ?? 0) + cents / 100 + wobble;
+        }
+        index += 1;
+      }
+    }
+  }
+  return null;
+}
+
 /** The demo singer: close on most notes, a bit flat on some, lost on a few. */
 export const DEMO_SINGER: FakeSinger = {
   cents: (note) => [-8, 12, -45, 5, -18, 60, 140, -10, 25, 8, -5, 40][note % 12]!,
@@ -91,4 +136,11 @@ export function singThrough(
   until = (chart.phrases.at(-1)?.end ?? 0) + 1,
 ): void {
   for (let t = from; t <= until; t += 0.025) hear(t, singerAt(chart, t, singer));
+}
+
+/** The demo singer's whole run of a song at full speed, as the results screen shows a run. */
+export function demoRun(chart: SongChart): RunResult {
+  const scoring = new SongScoring(chart);
+  singThrough(chart, (t, midi) => scoring.feed(t, midi));
+  return resultsOf(chart, scoring.final(), 1);
 }

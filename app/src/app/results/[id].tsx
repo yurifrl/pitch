@@ -13,12 +13,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 
-import { isDemo } from "../../demo";
 import { formatDuration } from "../../format";
 import { SING_ROUTE, useServices, type SongChart, type SongMeta } from "../../sing";
-import { singThrough } from "../../sing/demo-song";
-import { lastRun, offLabel, resultsOf, type MissedPhrase, type RunResult } from "../../sing/results";
-import { SongScoring, type Colour } from "../../sing/scoring";
+import { lastRun, offLabel, type MissedPhrase, type RunResult } from "../../sing/results";
+import type { Colour } from "../../sing/scoring";
 import { CloseIcon, LoopIcon } from "../../ui/icons";
 import { Button, Card, Eyebrow, IconButton, Screen } from "../../ui/kit";
 import { color, font, space } from "../../ui/theme";
@@ -28,7 +26,7 @@ const COLOUR: Record<Colour, string> = { green: color.ok, amber: color.near, red
 export default function Results() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { library, ready } = useServices();
+  const { library, ready, demoRun } = useServices();
   const [song, setSong] = useState<{ meta: SongMeta; chart: SongChart } | null>(null);
 
   useEffect(() => {
@@ -45,11 +43,9 @@ export default function Results() {
   const run = useMemo((): RunResult | null => {
     const kept = lastRun(id);
     if (kept !== undefined) return kept;
-    if (song === null || !isDemo()) return null;
-    const scoring = new SongScoring(song.chart);
-    singThrough(song.chart, (t, midi) => scoring.feed(t, midi));
-    return resultsOf(song.chart, scoring.final(), 1);
-  }, [id, song]);
+    if (song === null || demoRun === undefined) return null;
+    return demoRun(song.chart);
+  }, [id, song, demoRun]);
 
   const library_ = () => router.replace("/");
   const sing = (phrase?: number) =>

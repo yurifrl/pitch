@@ -1,4 +1,8 @@
-/** The song list (mock s1): add a song, the meter and Ajustes tiles, and every song on the phone. */
+/**
+ * The song list (mock s1): add a song, the meter and Ajustes tiles, and every
+ * song on the phone. A song opens the singing screen; its "revisar" tag, on a
+ * song with syllables to check, opens the note editor.
+ */
 
 import { useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
@@ -6,6 +10,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { AddEntry } from "../add/jobs";
 import { progressOf, statusLine } from "../add/steps";
+import { EDIT_ROUTE } from "../editor";
 import { formatBytes, formatDuration, lastSungLabel, songCount } from "../format";
 import { useLibrary, useServices, useSettings } from "../services";
 import { METER_ROUTE, SING_ROUTE } from "../sing";
@@ -112,6 +117,7 @@ export default function Library() {
               running={song.kind === "pending" ? jobs.byId(song.id) : undefined}
               last={index === songs.length - 1}
               onPress={() => open(song)}
+              onEdit={() => router.push({ pathname: EDIT_ROUTE, params: { id: song.id } })}
               onLongPress={() => setDeleting(song)}
             />
           ))
@@ -140,12 +146,14 @@ function SongRow({
   running,
   last,
   onPress,
+  onEdit,
   onLongPress,
 }: {
   song: LibrarySong;
   running: AddEntry | undefined;
   last: boolean;
   onPress: () => void;
+  onEdit: () => void;
   onLongPress: () => void;
 }) {
   const now = new Date();
@@ -158,7 +166,11 @@ function SongRow({
     right = kind === "paused" ? <Tag tone="near">pausada</Tag> : kind === "failed" ? <Tag tone="off">parou</Tag> : <Spinner />;
   } else if (song.bestScore === null && song.unsure > 0) {
     sub = `pronta · ${song.unsure} ${song.unsure === 1 ? "sílaba" : "sílabas"} para conferir`;
-    right = <Tag tone="near">revisar</Tag>;
+    right = (
+      <Pressable onPress={onEdit} accessibilityRole="button" accessibilityLabel={`Revisar as notas de ${song.title}`} hitSlop={8}>
+        <Tag tone="near">revisar</Tag>
+      </Pressable>
+    );
   } else {
     sub = `${formatDuration(song.duration)} · ${lastSungLabel(song.lastSungAt, now)}`;
     right = (

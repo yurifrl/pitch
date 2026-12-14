@@ -20,7 +20,7 @@ export function createWebRig(): ClickRig {
       return rate;
     },
     async route(): Promise<AudioRoute> {
-      return { id: "web:default", name: "Saída do navegador", bluetooth: false };
+      return { id: "web:default", name: "Saída do navegador", bluetooth: false, output: "unknown" };
     },
     async playAndRecord(train: ClickTrain): Promise<Recording> {
       const context = new AudioContext({ latencyHint: "interactive", sampleRate: train.sampleRate });

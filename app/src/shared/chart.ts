@@ -19,6 +19,7 @@ export {
   syllableLine,
   timeToX,
   type SyllableLine,
+  type MeasureText,
   type PhraseLayout,
   type Screen,
   type ScreenSyllable,

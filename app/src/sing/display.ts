@@ -13,10 +13,12 @@ import {
   foldToOctaveOf,
   layoutPhrase,
   lineWords,
+  midiToHz,
   midiToNoteName,
   phraseMarks,
   screenWords,
   type ChartPhrase,
+  type MeasureText,
   type PhraseLayout,
   type Screen,
   type SongChart,
@@ -54,9 +56,9 @@ export interface PhraseView {
 }
 
 /** Lay out one phrase for the stage, with the octave shift applied. */
-export function phraseView(chart: Pick<SongChart, "phrases">, index: number, octaves: number): PhraseView {
+export function phraseView(chart: Pick<SongChart, "phrases">, index: number, octaves: number, measure: MeasureText = estimateTextWidth): PhraseView {
   const phrase = shiftPhrase(chart.phrases[index]!, octaves);
-  const layout = layoutPhrase(phrase, estimateTextWidth);
+  const layout = layoutPhrase(phrase, measure);
   const { target, band } = phraseMarks(phrase.syllables);
   return {
     index,
@@ -155,4 +157,9 @@ export function formatCents(cents: number): string {
 /** "+1", "±0", "−1": the octave control's label. */
 export function formatShift(octaves: number): string {
   return octaves === 0 ? "±0" : octaves > 0 ? `+${octaves}` : `−${-octaves}`;
+}
+
+/** A sung MIDI note as the frame the chart's pitch drawing reads. */
+export function frameOf(time: number, midi: number | null): { time: number; hz: number | null } {
+  return { time, hz: midi === null ? null : midiToHz(midi) };
 }

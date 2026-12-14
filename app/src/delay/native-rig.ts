@@ -14,7 +14,7 @@ import { AudioContext, AudioManager } from "react-native-audio-api";
 
 import type { ClickTrain } from "../../../audio/delay";
 import { configureSession, openNativeMic } from "../mic/native-audio";
-import { assemble, recorderOffset, type AudioRoute, type ClickRig, type Recording } from "./rig";
+import { assemble, outputKind, recorderOffset, type AudioRoute, type ClickRig, type Recording } from "./rig";
 
 const LEAD_SECONDS = 0.4;
 
@@ -27,9 +27,9 @@ export function createNativeRig(): ClickRig {
       const devices = await AudioManager.getDevicesInfo();
       const output = devices.currentOutputs[0];
       // Android does not report the current output: one value for all.
-      if (output === undefined) return { id: "default", name: "Fones", bluetooth: false };
+      if (output === undefined) return { id: "default", name: "Fones", bluetooth: false, output: "unknown" };
       const bluetooth = /bluetooth/i.test(output.category);
-      return { id: `${output.category}:${output.name}`, name: output.name, bluetooth };
+      return { id: `${output.category}:${output.name}`, name: output.name, bluetooth, output: outputKind(output.category) };
     },
     async playAndRecord(train: ClickTrain): Promise<Recording> {
       configureSession();

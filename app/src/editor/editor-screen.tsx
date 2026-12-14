@@ -18,16 +18,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { canEdit, needsLook, nextUnsure, noteLabel, unsureCount, type EditOp, type SyllableAt } from "../../../chart/edit";
 import { layoutPhrase, type PhraseLayout } from "../../../chart/layout";
-import { isDemo } from "../demo";
 import { useServices } from "../services";
 import type { SongChart } from "../shared/chart";
 import { BackIcon, ChevronIcon } from "../ui/icons";
 import { IconButton, Tag, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
-import { seedEditorDemo } from "./demo";
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, JoinIcon, SpeakerIcon, SplitIcon, UndoIcon } from "./icons";
 import { HiddenVideo, useListen, type Listen } from "./listen";
-import { measureText } from "./measure";
+import { measureText } from "../ui/measure";
 import { openSession, type EditorSession } from "./session";
 import { EditorStage } from "./stage";
 import { songTime } from "./time";
@@ -49,7 +47,6 @@ export function EditorScreen({ id }: { id: string }) {
     let live = true;
     void (async () => {
       await ready;
-      if (isDemo()) await seedEditorDemo(library, id);
       const [session, meta] = await Promise.all([openSession(library, id), library.meta(id)]);
       if (live) setLoad({ state: "open", session, title: meta.title });
     })().catch((caught: unknown) => {

@@ -1,14 +1,11 @@
 /**
- * The web preview's song for the editor. The app's demo songs (`src/demo.ts`)
- * carry charts with no phrases, which leaves the editor nothing to show, so
- * with `?demo` a song with an empty chart gets this one: six lines of "Vem que
- * a luz", the fourth being the mock's phrase, with "vai" and "gar" unsure.
- * It is saved through the library like any edited chart, so the draft and
- * "Pronto" run on the same code as on the phone.
+ * The web preview's chart for the editor: six lines of "Vem que a luz", the
+ * fourth being the mock's phrase, with "vai" and "gar" unsure. The `?demo`
+ * seed (`src/demo.ts`) gives it to the demo songs that have no chart of their
+ * own to sing, so the draft and "Pronto" run on the same code as on the phone.
  */
 
 import type { ChartSyllable, SongChart } from "../shared/chart";
-import type { Library } from "../storage/library";
 
 /** text (a leading "-" continues a word), start, end, notes, confidence. */
 type Row = readonly [string, number, number, readonly number[], number?];
@@ -49,11 +46,4 @@ export function demoChart(id: string, title: string, duration: number): SongChar
       return { start: syllables[0]!.start, end: syllables.at(-1)!.end, line, syllables };
     }),
   };
-}
-
-/** Gives a demo song with an empty chart the editor's demo chart, once. */
-export async function seedEditorDemo(library: Library, id: string): Promise<void> {
-  const chart = await library.chart(id);
-  if (chart.phrases.length > 0) return;
-  await library.saveChart(id, demoChart(id, chart.source.title, chart.source.duration));
 }

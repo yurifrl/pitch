@@ -16,6 +16,7 @@ import { failureSentence } from "../api/failures";
 import { useSavedDelay } from "../delay/use-delay";
 import { formatBytes, songCount } from "../format";
 import { useServices, useSettings } from "../services";
+import { DELAY_ROUTE } from "../sing";
 import { checkServer, checkTitle, type CheckResult } from "../settings/check";
 import { DEFAULT_SERVER_URL, mask, SettingsError, type SettingName } from "../settings/settings";
 import type { Usage } from "../storage/library";
@@ -127,7 +128,7 @@ export default function SettingsScreen() {
         </Text>
       </View>
 
-      <Headphones onMeasure={() => router.push("/delay")} />
+      <Headphones onMeasure={() => router.push(DELAY_ROUTE)} />
 
       <View style={styles.group}>
         <Eyebrow style={styles.gl}>Armazenamento</Eyebrow>

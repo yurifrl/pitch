@@ -6,26 +6,35 @@
  *
  * Params: `id`, the song; `phrase`, a phrase to loop from the start (the
  * results screen's loop buttons); `t`, seconds to start at.
+ *
+ * The microphone is the app's (`mic/`, through `services.tsx`); the headphone
+ * check reads where the sound goes from the delay setup's audio route, and the
+ * delay measured for those headphones is the latency every reading is placed
+ * back by.
  */
 
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { VideoView } from "expo-video";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, Path, RadialGradient, Rect, Stop } from "react-native-svg";
 
+import type { AudioRoute } from "../../delay/rig";
+import type { SavedDelay } from "../../delay/store";
+import { EDIT_ROUTE } from "../../editor";
 import { formatDuration } from "../../format";
-import { RESULTS_ROUTE, useServices, type SongChart, type SongMeta } from "../../sing";
-import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, hintFor, lineText, noteAt, noteName, noteParts, phraseView, screenAt, type PhraseView } from "../../sing/display";
-import { frameOf, type AudioRoute } from "../../sing/pitch-source";
+import { micFailureSentence, MicError, type MicFailure } from "../../mic/pitch-source";
+import { DELAY_ROUTE, RESULTS_ROUTE, useSavedDelay, useServices, type SongChart, type SongMeta } from "../../sing";
+import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, frameOf, hintFor, lineText, noteAt, noteName, noteParts, phraseView, screenAt, type PhraseView } from "../../sing/display";
 import { resultsOf, saveRun } from "../../sing/results";
-import { SingSession, type Frame } from "../../sing/session";
+import { LOOP_LEAD_SECONDS, SingSession, type Frame } from "../../sing/session";
 import { Stage, STAGE_SIZE } from "../../sing/stage";
 import { useSongPlayer, wallSeconds } from "../../sing/video-player";
-import { estimateTextWidth, pitchPolylines, rowY, type Screen } from "../../shared/chart";
+import { pitchPolylines, rowY, type Screen } from "../../shared/chart";
 import { BackIcon, EyeIcon, EyeOffIcon, HeadphonesIcon, LoopIcon, OctaveIcon, PauseIcon, PlayIcon } from "../../ui/icons";
 import { Button, Card, IconButton, text } from "../../ui/kit";
+import { measureText } from "../../ui/measure";
 import { color, font, space } from "../../ui/theme";
 
 const SPEEDS = [1, 0.75] as const;
@@ -36,17 +45,30 @@ export default function Sing() {
   const { library, ready } = useServices();
   const [song, setSong] = useState<{ chart: SongChart; meta: SongMeta } | null>(null);
   const [failed, setFailed] = useState(false);
+  // Read on every visit: back from the editor the chart may have changed, and
+  // back from the delay setup the delay. Each read starts the singing afresh.
+  const [visit, setVisit] = useState(0);
+  // Where to pick the song up after the editor; the headphone check is not asked twice.
+  const resumeAt = useRef<number | null>(null);
+  const [checked, setChecked] = useState(false);
+  const pass = useCallback(() => setChecked(true), []);
 
-  useEffect(() => {
-    let live = true;
-    void ready
-      .then(() => Promise.all([library.chart(params.id), library.meta(params.id)]))
-      .then(([chart, meta]) => live && setSong({ chart, meta }))
-      .catch(() => live && setFailed(true));
-    return () => {
-      live = false;
-    };
-  }, [params.id, library, ready]);
+  useFocusEffect(
+    useCallback(() => {
+      let live = true;
+      void ready
+        .then(() => Promise.all([library.chart(params.id), library.meta(params.id)]))
+        .then(([chart, meta]) => {
+          if (!live) return;
+          setSong({ chart, meta });
+          setVisit((n) => n + 1);
+        })
+        .catch(() => live && setFailed(true));
+      return () => {
+        live = false;
+      };
+    }, [params.id, library, ready]),
+  );
 
   const back = useCallback(() => (router.canGoBack() ? router.back() : router.replace("/")), [router]);
 
@@ -59,15 +81,21 @@ export default function Sing() {
     );
   }
   const phrase = params.phrase === undefined ? null : Number(params.phrase);
-  const startAt = params.t === undefined ? null : Number(params.t);
+  const startAt = resumeAt.current ?? (params.t === undefined ? null : Number(params.t));
   return (
     <Singer
-      key={`${params.id}:${params.phrase ?? ""}:${params.t ?? ""}`}
+      key={`${params.id}:${params.phrase ?? ""}:${params.t ?? ""}:${visit}`}
       id={params.id}
       chart={song.chart}
       meta={song.meta}
       loopPhrase={phrase !== null && Number.isInteger(phrase) && song.chart.phrases[phrase] ? phrase : null}
       startAt={startAt !== null && Number.isFinite(startAt) ? startAt : null}
+      checked={checked}
+      onChecked={pass}
+      onEdit={(t) => {
+        resumeAt.current = t;
+        router.push({ pathname: EDIT_ROUTE, params: { id: params.id } });
+      }}
       onBack={back}
     />
   );
@@ -79,6 +107,9 @@ function Singer({
   meta,
   loopPhrase,
   startAt,
+  checked,
+  onChecked,
+  onEdit,
   onBack,
 }: {
   id: string;
@@ -86,6 +117,11 @@ function Singer({
   meta: SongMeta;
   loopPhrase: number | null;
   startAt: number | null;
+  /** The singer has passed the headphone check. */
+  checked: boolean;
+  onChecked: () => void;
+  /** Opens the editor; `t` is where to pick the song up after it. */
+  onEdit: (t: number) => void;
   onBack: () => void;
 }) {
   const router = useRouter();
@@ -94,30 +130,25 @@ function Singer({
   const { library, singing } = useServices();
   const { player, video } = useSongPlayer(singing.playsVideo ? library.videoUri(id) : null, chart.source.duration);
 
+  // The headphones on now and the delay measured for them.
+  const { route, saved } = useSavedDelay();
+  const latencyMs = saved?.ms ?? 0;
+
   const sessionRef = useRef<SingSession | null>(null);
   const source = useMemo(() => singing.pitchSource({ chart, songTime: () => sessionRef.current?.now ?? 0 }), [singing, chart]);
-  const session = useMemo(() => new SingSession(chart, player, { latencyMs: source?.latencyMs ?? 0 }), [chart, player, source]);
+  const session = useMemo(() => new SingSession(chart, player, { latencyMs }), [chart, player, latencyMs]);
   sessionRef.current = session;
 
-  const [route, setRoute] = useState<AudioRoute | null>(null);
-  const [checked, setChecked] = useState(false);
+  const [micFailure, setMicFailure] = useState<MicFailure | null>(null);
   const [shift, setShift] = useState(meta.octaveShift);
   const [hidden, setHidden] = useState(false);
   const [frame, setFrame] = useState<Frame>(() => session.frame(wallSeconds()));
   const finishing = useRef(false);
 
-  // The headphone check: the platform's audio route where it says one; the web has none to check.
+  // The headphone check passes by itself where the phone says the sound goes to headphones.
   useEffect(() => {
-    let live = true;
-    void singing.audioRoute().then((found) => {
-      if (!live) return;
-      setRoute(found);
-      if (found === "none" || found === "headphones") setChecked(true);
-    });
-    return () => {
-      live = false;
-    };
-  }, [singing]);
+    if (route?.output === "headphones") onChecked();
+  }, [route, onChecked]);
 
   // Singing starts once the check passes: the place to start, the loop, the microphone, the song.
   useEffect(() => {
@@ -125,10 +156,13 @@ function Singer({
     const wall = wallSeconds();
     if (loopPhrase !== null) session.loop(loopPhrase, wall);
     else if (startAt !== null) session.seek(startAt, wall);
-    void source?.start((reading) => session.hear(reading, wallSeconds()));
+    setMicFailure(null);
+    source
+      .start((reading) => session.hear(reading, wallSeconds()))
+      .catch((caught: unknown) => setMicFailure(caught instanceof MicError ? caught.failure : "failed"));
     session.play();
     return () => {
-      source?.stop();
+      source.stop();
       session.pause();
     };
   }, [checked, session, source, loopPhrase, startAt]);
@@ -153,7 +187,7 @@ function Singer({
   const mounted = useRef(true);
   useEffect(() => () => void (mounted.current = false), []);
   useEffect(() => {
-    if (!frame.ended || finishing.current || source === null) return;
+    if (!frame.ended || finishing.current || micFailure !== null) return;
     finishing.current = true;
     source.stop();
     session.pause();
@@ -163,10 +197,10 @@ function Singer({
     void kept.then(() => {
       if (mounted.current) router.replace({ pathname: RESULTS_ROUTE, params: { id } });
     });
-  }, [frame.ended, frame.whole, frame.rate, chart, id, library, router, session, source]);
+  }, [frame.ended, frame.whole, frame.rate, chart, id, library, router, session, source, micFailure]);
 
   const views = useMemo(() => new Map<number, PhraseView>(), [chart, shift]);
-  const view = views.get(frame.phrase) ?? phraseView(chart, frame.phrase, shift);
+  const view = views.get(frame.phrase) ?? phraseView(chart, frame.phrase, shift, measureText());
   views.set(frame.phrase, view);
   const screenIndex = screenAt(view.layout, frame.t);
   const screen = view.layout.screens[screenIndex]!;
@@ -199,6 +233,10 @@ function Singer({
     session.seek(share * duration, wallSeconds());
   };
   const playing = frame.playing;
+  const editPhrase = () => {
+    session.pause();
+    onEdit(Math.max(0, chart.phrases[frame.phrase]!.start - LOOP_LEAD_SECONDS));
+  };
 
   return (
     <View style={[styles.screen, { paddingTop: Platform.OS === "web" ? 50 : insets.top }]}>
@@ -213,6 +251,9 @@ function Singer({
           <Text style={styles.clock}>
             {formatDuration(Math.floor(frame.t))} / {formatDuration(duration)}
           </Text>
+          <Pressable onPress={editPhrase} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.edit, pressed && { opacity: 0.7 }]}>
+            <Text style={styles.editText}>Editar frase</Text>
+          </Pressable>
         </View>
         {hidden ? null : (
           <View style={styles.pip}>
@@ -240,7 +281,7 @@ function Singer({
         ) : null}
         <Text style={styles.hint}>
           alvo <Text style={{ color: color.ink, fontWeight: "600" }}>{view.target === null ? "—" : noteName(view.target)}</Text>
-          {judgement !== null ? `\n${hintFor(judgement)}` : source === null ? "\nsem microfone" : ""}
+          {judgement !== null ? `\n${hintFor(judgement)}` : micFailure !== null ? "\nsem microfone" : ""}
         </Text>
         <View style={styles.score}>
           <Text style={styles.scoreValue}>{frame.score === null ? "—" : Math.round(frame.score)}</Text>
@@ -291,7 +332,9 @@ function Singer({
         </Pill>
       </View>
 
-      {checked ? null : <HeadphoneCheck route={route} onGo={() => setChecked(true)} onBack={onBack} />}
+      {micFailure === null ? null : <Text style={styles.micFailure}>{micFailureSentence(micFailure)}</Text>}
+
+      {checked ? null : <HeadphoneCheck route={route} saved={saved} onGo={onChecked} onMeasure={() => router.push(DELAY_ROUTE)} onBack={onBack} />}
     </View>
   );
 }
@@ -325,7 +368,7 @@ function Lyrics({
   const words = view.words[screenIndex] ?? [];
   const line = words.map((word) => word[0]).join(" ");
   const room = width - 44 - 12;
-  const size = Math.max(13, Math.min(19, (19 * room) / Math.max(1, estimateTextWidth(line, 19) * 0.92)));
+  const size = Math.max(13, Math.min(19, (19 * room) / Math.max(1, measureText()(line, 19) * 0.92)));
   return (
     <View style={styles.lyrics}>
       <View style={styles.lyricLine}>
@@ -418,16 +461,31 @@ function PipArt() {
 
 /**
  * Before singing: headphones. Without them the microphone hears the song and
- * scores it instead of the singer. Where the phone says where the sound goes,
- * headphones pass by themselves; otherwise the singer says so.
+ * scores it instead of the singer. Where the phone says the sound goes to
+ * headphones (the delay setup's audio route), the check passes by itself;
+ * otherwise the singer says so. It also says whether these headphones' delay
+ * was measured, and opens the setup when it was not.
  */
-function HeadphoneCheck({ route, onGo, onBack }: { route: AudioRoute | null; onGo: () => void; onBack: () => void }) {
+function HeadphoneCheck({
+  route,
+  saved,
+  onGo,
+  onMeasure,
+  onBack,
+}: {
+  route: AudioRoute | null;
+  saved: SavedDelay | null;
+  onGo: () => void;
+  onMeasure: () => void;
+  onBack: () => void;
+}) {
   const status =
-    route === "speaker"
+    route?.output === "speaker"
       ? { tone: color.off, line: "O som está saindo pelo alto-falante." }
-      : route === "unknown"
+      : route?.output === "unknown"
         ? { tone: color.ink2, line: "Não consigo ver para onde o som vai." }
         : { tone: color.ink2, line: "" };
+  const delay = saved === null ? "O atraso destes fones ainda não foi medido." : `Atraso dos fones: ${saved.ms} ms.`;
   return (
     <View style={styles.scrim}>
       <Card style={styles.check}>
@@ -437,7 +495,9 @@ function HeadphoneCheck({ route, onGo, onBack }: { route: AudioRoute | null; onG
         <Text style={styles.checkTitle}>Use fones de ouvido</Text>
         <Text style={styles.checkBody}>Sem fones, o microfone ouve a música e a nota sai errada. Com fones Bluetooth o microfone do fone é usado.</Text>
         {status.line === "" ? null : <Text style={[styles.checkStatus, { color: status.tone }]}>{status.line}</Text>}
+        <Text style={styles.checkStatus}>{delay}</Text>
         <Button title="Estou de fones — cantar" kind="primary" onPress={onGo} />
+        <Button title={saved === null ? "Medir o atraso" : "Medir de novo"} onPress={onMeasure} style={{ marginTop: 10 }} />
         <Button title="Voltar" onPress={onBack} style={{ marginTop: 10 }} />
       </Card>
     </View>
@@ -454,6 +514,9 @@ const styles = StyleSheet.create({
   title: { flex: 1, minWidth: 0 },
   titleText: { fontFamily: font.ui, fontWeight: "600", fontSize: 15, lineHeight: 18, color: color.ink },
   clock: { fontFamily: font.ui, fontWeight: "500", fontSize: 11.5, letterSpacing: 0.5, color: color.ink2, marginTop: 2 },
+  edit: { alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.panel2 },
+  editText: { fontFamily: font.ui, fontWeight: "600", fontSize: 11.5, color: color.ink },
+  micFailure: { fontFamily: font.ui, fontWeight: "500", fontSize: 12.5, color: color.off, textAlign: "center", marginTop: 8, marginHorizontal: space.edge },
   pip: {
     width: 136,
     height: 77,
@@ -524,5 +587,5 @@ const styles = StyleSheet.create({
   checkIcon: { width: 52, height: 52, borderRadius: 26, backgroundColor: color.voiceSoft, alignItems: "center", justifyContent: "center", marginBottom: 14 },
   checkTitle: { fontFamily: font.ui, fontWeight: "700", fontSize: 18, color: color.ink, marginBottom: 6 },
   checkBody: { fontFamily: font.ui, fontWeight: "500", fontSize: 13.5, lineHeight: 19, color: color.ink2, marginBottom: 10 },
-  checkStatus: { fontFamily: font.ui, fontWeight: "600", fontSize: 13, marginBottom: 14 },
+  checkStatus: { fontFamily: font.ui, fontWeight: "600", fontSize: 13, color: color.ink2, marginBottom: 14 },
 });

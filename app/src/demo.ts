@@ -13,7 +13,8 @@
 
 import type { FetchLike } from "./api/client";
 import type { SongChart } from "./shared/chart";
-import { demoChart } from "./sing/demo-song";
+import { demoChart as editorChart } from "./editor/demo";
+import { demoChart as singingChart } from "./sing/demo-song";
 import { SECRET_HEADER, jobProgress, type JobView, type ProgressStep } from "./shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
@@ -30,7 +31,7 @@ function demoId(n: number): string {
 
 const DOMINGO = demoId(5);
 /** The demo song with a chart to sing, "Vem que a luz": open it at `/sing/<DEMO_SONG>?demo`. */
-export const DEMO_SONG = demoId(2);
+const DEMO_SONG = demoId(2);
 
 const DEMO_SECRET = "demo-server-password";
 const STEP_MS = 4000;
@@ -59,8 +60,9 @@ export async function seedDemo(fs: SongFs, secrets: SecretStore): Promise<void> 
     const meta: SongMeta = { version: 1, language: "pt", octaveShift: 0, ...song.meta };
     await fs.write(song.id, SONG_FILES.video, "x".repeat(song.mb * 1_000_000));
     await fs.write(song.id, SONG_FILES.meta, JSON.stringify(meta));
-    // "Vem que a luz" is the song the singing screen is looked at with: a real chart.
-    const chart = song.id === DEMO_SONG ? demoChart(meta.title) : chartOf(meta.title, meta.duration);
+    // "Vem que a luz" is the song the singing screen is looked at with; the
+    // others carry the editor's chart, the mock's phrase with unsure syllables.
+    const chart = song.id === DEMO_SONG ? singingChart(meta.title) : editorChart(song.id, meta.title, meta.duration);
     await fs.write(song.id, SONG_FILES.chart, JSON.stringify(chart));
   }
   const pending: PendingJob = { id: DOMINGO, title: "Domingo lento", startedAt: new Date().toISOString() };

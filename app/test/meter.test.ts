@@ -6,7 +6,7 @@ import { continuingClock, type MicReading } from "../src/mic/pitch-source";
 /** Readings every 10 ms from `from` to `to` seconds at `midi` (null for silence). */
 function sing(from: number, to: number, midi: number | null): MicReading[] {
   const out: MicReading[] = [];
-  for (let t = from; t < to - 1e-9; t += 0.01) out.push({ t, midi, clarity: midi === null ? 0 : 0.95 });
+  for (let t = from; t < to - 1e-9; t += 0.01) out.push({ t, midi, rawMidi: midi, clarity: midi === null ? 0 : 0.95 });
   return out;
 }
 
@@ -24,7 +24,7 @@ describe("meter session", () => {
   test("does not count a note passed through or a one-frame glitch", () => {
     const session = createMeterSession();
     // A slide from A3 to E4 in 70 ms, then a single wild frame.
-    feed(session, [...sing(0, 0.5, 57), ...sing(0.5, 0.57, 60), ...sing(0.57, 1, 64), { t: 1, midi: 80, clarity: 0.9 }, ...sing(1.01, 1.5, 64)]);
+    feed(session, [...sing(0, 0.5, 57), ...sing(0.5, 0.57, 60), ...sing(0.57, 1, 64), { t: 1, midi: 80, rawMidi: 80, clarity: 0.9 }, ...sing(1.01, 1.5, 64)]);
     expect(session.range()).toEqual({ low: 57, high: 64 });
   });
 
@@ -97,7 +97,7 @@ describe("stage", () => {
   });
 
   test("breaks the trail where the voice stopped", () => {
-    const runs = trailRuns([...sing(0, 0.05, 60), ...sing(0.05, 0.1, null), ...sing(0.1, 0.15, 62), { t: 0.2, midi: null, clarity: 0 }, { t: 0.21, midi: 50, clarity: 0.9 }], (t) => t * 100, (m) => -m);
+    const runs = trailRuns([...sing(0, 0.05, 60), ...sing(0.05, 0.1, null), ...sing(0.1, 0.15, 62), { t: 0.2, midi: null, rawMidi: null, clarity: 0 }, { t: 0.21, midi: 50, rawMidi: 50, clarity: 0.9 }], (t) => t * 100, (m) => -m);
     expect(runs).toHaveLength(2);
     expect(runs[1]![0]).toEqual([10, -62]);
     expect(smoothPath(runs[0]!)).toStartWith("M0.0,-60.0 C");

@@ -6,13 +6,25 @@
  *
  * Everything follows the video's position: the phrase on show, the "now"
  * marker, the loop and the time a reading is judged at.
+ *
+ * Time (the convention of `mic/pitch-source.ts`): a reading's `t` is when its
+ * sound was at the microphone, on the source's own clock. It reaches the
+ * screen a little later, by however long the frame and the hand-over took, so
+ * `MicTimeline` ties the source's clock to the wall clock and the reading is
+ * placed on the song where the song was at that moment. The headphone delay
+ * (`latencyMs`, from the delay setup: the app sending a sound out to it being
+ * at the microphone) is then taken off for drawing here and for judging in
+ * the scorer.
+ *
+ * Each reading is judged on the detector's own note (`rawMidi`) and drawn
+ * with the smoother's (`midi`).
  */
 
 import { SongClock } from "./clock";
 import { phraseAt } from "./display";
 import type { SongPlayer } from "./player";
-import { sungMidi, type PitchReading } from "./pitch-source";
 import { SongScoring, type Judgement, type SongScore } from "./scoring";
+import type { MicReading } from "../mic/pitch-source";
 import type { ChartPhrase, SongChart } from "../shared/chart";
 
 /** A looped phrase starts this long before its first syllable, to breathe in. */
@@ -25,6 +37,36 @@ export const END_TAIL_SECONDS = 2;
 const JUDGEMENT_FRESH_SECONDS = 0.3;
 /** Voice readings kept for drawing, in seconds before the phrase on show. */
 const TRAIL_KEEP_SECONDS = 8;
+/** How long the least-delayed reading ties the microphone's clock to the wall's. */
+const TIE_SECONDS = 2;
+/** A reading that took longer than this to arrive is placed as if it took this long. */
+const MAX_HANDOVER_SECONDS = 0.5;
+
+/**
+ * Ties a microphone's clock to the wall clock. Handing a reading over only
+ * ever adds delay, so of the readings of the last `TIE_SECONDS` the one with
+ * the smallest `wall - t` was handed over fastest: that difference is the
+ * offset between the clocks. A source that starts again (its `t` going back)
+ * starts the tie again.
+ */
+class MicTimeline {
+  private ties: Array<{ wall: number; offset: number }> = [];
+  private lastT = Number.NEGATIVE_INFINITY;
+
+  /** How long ago, in wall seconds, the sound of a reading at `t` that arrived at `wall` was at the microphone. */
+  age(t: number, wall: number): number {
+    if (t < this.lastT) this.ties = [];
+    this.lastT = t;
+    const offset = wall - t;
+    while (this.ties.length > 0 && (this.ties[0]!.wall < wall - TIE_SECONDS || this.ties.at(-1)!.offset >= offset)) {
+      // Drop ties that are too old from the front, and ties this one beats from the back.
+      if (this.ties[0]!.wall < wall - TIE_SECONDS) this.ties.shift();
+      else this.ties.pop();
+    }
+    this.ties.push({ wall, offset });
+    return Math.min(MAX_HANDOVER_SECONDS, Math.max(0, offset - this.ties[0]!.offset));
+  }
+}
 
 export interface SungReading {
   /** Song seconds. */
@@ -64,6 +106,7 @@ export class SingSession {
   private finished = false;
   private skipped = false;
   private readonly latency: number;
+  private readonly timeline = new MicTimeline();
 
   constructor(chart: Pick<SongChart, "phrases">, player: SongPlayer, options: { latencyMs?: number } = {}) {
     this.chart = chart;
@@ -97,20 +140,23 @@ export class SingSession {
     };
   }
 
-  /** A microphone reading, placed on the song where the clock is as it arrives. */
-  hear(reading: PitchReading, wall: number): Judgement | null {
+  /** A microphone reading, placed on the song where the song was when its sound was at the microphone. */
+  hear(reading: MicReading, wall: number): Judgement | null {
+    const age = this.timeline.age(reading.t, wall);
     if (!this.player.playing) return null;
-    return this.hearAt(this.read(wall), sungMidi(reading));
+    const t = this.read(wall) - age * this.player.rate;
+    return this.hearAt(t, reading.rawMidi, reading.midi);
   }
 
   /**
-   * A reading at a known song time, as it arrived. The headphone delay is taken
-   * off for drawing here, and for judging in the scorer.
+   * A reading at a known song time (when its sound was at the microphone):
+   * `midi` is judged, `drawn` is drawn, both null for silence. The headphone
+   * delay is taken off for drawing here, and for judging in the scorer.
    */
-  hearAt(t: number, midi: number | null): Judgement | null {
+  hearAt(t: number, midi: number | null, drawn: number | null = midi): Judgement | null {
     const judgement = this.scoring.feed(t, midi, this.looping ?? undefined);
     if (judgement !== null) this.judgement = { at: t, value: judgement };
-    this.readings.push({ t: t - this.latency, midi });
+    this.readings.push({ t: t - this.latency, midi: drawn });
     const keepFrom = (this.chart.phrases[phraseAt(this.chart.phrases, t)]?.start ?? t) - TRAIL_KEEP_SECONDS;
     while (this.readings.length > 0 && this.readings[0]!.t < keepFrom) this.readings.shift();
     return judgement;

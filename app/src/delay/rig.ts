@@ -19,6 +19,12 @@ export interface AudioRoute {
   /** As the phone names it: "AirPods Pro", "Fones de ouvido". */
   name: string;
   bluetooth: boolean;
+  /**
+   * Where the sound goes, for the headphone check before singing: through the
+   * speaker the microphone hears the song. `unknown` where the platform does
+   * not say (Android, the browser).
+   */
+  output: "headphones" | "speaker" | "unknown";
 }
 
 export interface Recording {
@@ -38,6 +44,18 @@ export interface ClickRig {
   playAndRecord(train: ClickTrain): Promise<Recording>;
   /** The headphones on now. */
   route(): Promise<AudioRoute>;
+}
+
+/**
+ * Where an iOS output port sends the sound, by its port type (`AVAudioSession` port types: "Speaker", "Headphones", "BluetoothA2DPOutput"…): the built-in
+ * speaker and the earpiece are heard by the microphone; headphones, wired or
+ * Bluetooth, and USB audio are not. Anything else (AirPlay, HDMI, a car) is
+ * not known to be either.
+ */
+export function outputKind(category: string): AudioRoute["output"] {
+  if (/speaker|receiver/i.test(category)) return "speaker";
+  if (/headphone|headset|bluetooth|usb/i.test(category)) return "headphones";
+  return "unknown";
 }
 
 /** Plays the clicks, finds them, and says what was found. */
@@ -74,7 +92,7 @@ export interface FakeRigOptions {
   route?: AudioRoute;
 }
 
-export const FAKE_ROUTE: AudioRoute = { id: "bluetooth:Fones Bluetooth", name: "Fones Bluetooth", bluetooth: true };
+export const FAKE_ROUTE: AudioRoute = { id: "bluetooth:Fones Bluetooth", name: "Fones Bluetooth", bluetooth: true, output: "headphones" };
 
 /** Headphones that hear each click back after a set delay, over a little noise. */
 export function createFakeRig({ delayMs = 180, jitterMs = 2, sampleRate = 48000, realtime = false, route = FAKE_ROUTE }: FakeRigOptions = {}): ClickRig {

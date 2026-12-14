@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { clickTrain } from "../../audio/delay";
-import { assemble, createFakeRig, FAKE_ROUTE, measureDelay, recorderOffset, type ClickRig } from "../src/delay/rig";
+import { assemble, createFakeRig, FAKE_ROUTE, measureDelay, outputKind, recorderOffset, type ClickRig } from "../src/delay/rig";
 import { createDelayStore } from "../src/delay/store";
 import { MemorySecretStore } from "../src/settings/settings";
 
@@ -56,7 +56,7 @@ describe("delay store", () => {
     const store = createDelayStore(new MemorySecretStore());
     expect(await store.get(FAKE_ROUTE.id)).toBeNull();
     await store.save(FAKE_ROUTE, 180, new Date("2026-12-12T10:00:00Z"));
-    await store.save({ id: "wired", name: "Fones de ouvido", bluetooth: false }, 25, new Date("2026-12-13T10:00:00Z"));
+    await store.save({ id: "wired", name: "Fones de ouvido", bluetooth: false, output: "headphones" }, 25, new Date("2026-12-13T10:00:00Z"));
     expect(await store.get(FAKE_ROUTE.id)).toEqual({ ms: 180, name: "Fones Bluetooth", measuredAt: "2026-12-12T10:00:00.000Z" });
     expect((await store.get("wired"))!.ms).toBe(25);
   });
@@ -64,5 +64,13 @@ describe("delay store", () => {
   test("reads a damaged value as nothing measured", async () => {
     const store = createDelayStore(new MemorySecretStore({ "pitch.headphoneDelays": "{nope" }));
     expect(await store.get("any")).toBeNull();
+  });
+});
+
+describe("the audio route", () => {
+  test("names where an iOS port sends the sound", () => {
+    expect(["Speaker", "Receiver"].map(outputKind)).toEqual(["speaker", "speaker"]);
+    expect(["Headphones", "BluetoothA2DPOutput", "BluetoothHFP", "BluetoothLE", "USBAudio"].map(outputKind)).toEqual(Array(5).fill("headphones"));
+    expect(["AirPlay", "HDMI", "CarAudio"].map(outputKind)).toEqual(["unknown", "unknown", "unknown"]);
   });
 });

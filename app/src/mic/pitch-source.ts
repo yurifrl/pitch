@@ -13,8 +13,18 @@ export interface MicReading {
    * singing screen does that, since only it knows the song's clock.
    */
   t: number;
-  /** Fractional MIDI note, or null when the frame was silent or not a note. */
+  /**
+   * The note to draw and show: fractional MIDI, steadied by the smoother
+   * (`audio/smoother.ts`), or null when silent, not a note, or not yet held.
+   * Never for scoring: the smoother's delay varies from reading to reading.
+   */
   midi: number | null;
+  /**
+   * The detector's own reading of the frame, unsmoothed: fractional MIDI, or
+   * null when the frame was silent or not a note. The only one the scorer
+   * takes (`audio/score.ts`).
+   */
+  rawMidi: number | null;
   /** How periodic the frame was, 0..1; 0 when unvoiced. */
   clarity: number;
 }

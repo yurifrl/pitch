@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { frameSizeFor } from "../../audio/detector";
 import { sine } from "../../test/synth";
 import { createFakeSource } from "../src/mic/fake-source";
-import { createPitchStream, frameSizeFor } from "../src/mic/pitch-stream";
+import { createPitchStream } from "../src/mic/pitch-stream";
 import type { MicReading } from "../src/mic/pitch-source";
 
 /** Feeds `signal` in chunks of `chunk` samples, stamped from `start`. */
@@ -17,7 +18,7 @@ describe("pitch stream (the detector adapter)", () => {
     const rate = 48000;
     const stream = createPitchStream(rate, () => {});
     const readings = run(sine(220, rate, 0.5), rate, 480, 2.5);
-    expect(stream.frameSize).toBe(2048);
+    expect(stream.frameSize).toBe(frameSizeFor(rate));
     readings.forEach((reading, index) => {
       expect(reading.t).toBeCloseTo(2.5 + (index * stream.hop + stream.frameSize / 2) / rate, 9);
     });
@@ -62,11 +63,24 @@ describe("pitch stream (the detector adapter)", () => {
     expect(after[0]!.t).toBeCloseTo(5 + stream.frameSize / 2 / rate, 9);
   });
 
-  test("sizes frames from the sample rate, down to a Bluetooth headset's", () => {
-    expect(frameSizeFor(48000)).toBe(2048);
-    expect(frameSizeFor(44100)).toBe(2048);
-    expect(frameSizeFor(16000)).toBe(1024);
-    expect(frameSizeFor(8000)).toBe(512);
+  test("sizes frames as the detector does, down to a Bluetooth headset's", () => {
+    for (const rate of [48000, 44100, 16000, 8000]) expect(createPitchStream(rate, () => {}).frameSize).toBe(frameSizeFor(rate));
+  });
+
+  test("hands the scorer the detector's own note and the screens the smoother's", () => {
+    // A3, then 80 ms an octave up (an octave error, as far as the smoother can tell), then A3 again.
+    const rate = 48000;
+    const signal = new Float32Array(Math.round(rate * 0.68));
+    signal.set(sine(220, rate, 0.3), 0);
+    signal.set(sine(440, rate, 0.08), Math.round(rate * 0.3));
+    signal.set(sine(220, rate, 0.3), Math.round(rate * 0.38));
+    const readings = run(signal, rate, 480);
+    const near = (midi: number | null, target: number) => midi !== null && Math.abs(midi - target) < 0.5;
+    // The raw readings show the jump, so the scorer judges what was sung...
+    expect(readings.some((reading) => near(reading.rawMidi, 69))).toBe(true);
+    // ...while the drawn line holds A3 through it.
+    expect(readings.some((reading) => near(reading.midi, 69))).toBe(false);
+    expect(readings.filter((reading) => reading.midi !== null).every((reading) => near(reading.midi, 57))).toBe(true);
   });
 });
 
