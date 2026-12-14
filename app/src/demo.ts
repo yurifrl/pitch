@@ -1,6 +1,7 @@
 /**
  * The web preview's stand-in for a phone with songs on it and a server behind
- * it. Only the web build uses it, and only when the page is opened with
+ * it. Only a development web build uses it (`services.tsx` requires it behind
+ * `__DEV__`, so production bundles leave it out), and only when the page is opened with
  * `?demo`: the screenshots compared against the mocks are taken that way, since
  * the web has neither the phone's file system nor its secure storage.
  *
