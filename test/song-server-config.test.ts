@@ -12,26 +12,40 @@ const BASE_ENV = {
 };
 
 describe("the song server's start", () => {
-  test("refuses to start without ELEVENLABS_API_KEY, before it touches the disk or a port", async () => {
+  /** Runs main.ts in an empty folder with `env`, and says what it printed and left behind. */
+  async function start(env: Record<string, string>): Promise<{ exitCode: number | null; out: string; left: string[] }> {
     const dir = await mkdtemp(join(tmpdir(), "pitch-config-"));
     try {
-      const data = join(dir, "data");
       const run = Bun.spawnSync({
         cmd: [process.execPath, MAIN],
         cwd: dir,
-        env: { PATH: process.env["PATH"] ?? "", ...BASE_ENV, DATA_DIR: data, PORT: "1" },
+        env: { PATH: process.env["PATH"] ?? "", ...BASE_ENV, DATA_DIR: join(dir, "data"), PORT: "1", ...env },
         stdout: "pipe",
         stderr: "pipe",
         timeout: 30_000,
       });
-      const out = `${run.stdout.toString()}${run.stderr.toString()}`;
-      expect(run.exitCode).toBe(1);
-      expect(out).toContain("ELEVENLABS_API_KEY is not set");
-      expect(out).not.toContain("listening");
-      // It stopped before making the data folder.
-      expect(await readdir(dir)).toEqual([]);
+      return { exitCode: run.exitCode, out: `${run.stdout.toString()}${run.stderr.toString()}`, left: await readdir(dir) };
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }
+
+  test("refuses to start without ELEVENLABS_API_KEY, before it touches the disk or a port", async () => {
+    const { exitCode, out, left } = await start({});
+    expect(exitCode).toBe(1);
+    expect(out).toContain("ELEVENLABS_API_KEY is not set");
+    expect(out).not.toContain("listening");
+    // It stopped before making the data folder.
+    expect(left).toEqual([]);
+  });
+
+  test("refuses a CORS origin written other than as a browser sends it, and never prints the key", async () => {
+    const key = "sk-config-test-not-to-be-printed";
+    const { exitCode, out, left } = await start({ ELEVENLABS_API_KEY: key, CORS_ORIGINS: "http://localhost:8081, http://localhost:8082/" });
+    expect(exitCode).toBe(1);
+    expect(out).toContain("CORS_ORIGINS");
+    expect(out).toContain("http://localhost:8082");
+    expect(out.includes(key)).toBe(false);
+    expect(left).toEqual([]);
   });
 });

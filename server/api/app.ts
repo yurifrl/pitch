@@ -11,6 +11,7 @@
  */
 
 import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
 import { JOB_ID_HEADER, isJobId, uploadMegabytes } from "./contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
@@ -42,6 +43,11 @@ export interface AppDeps {
   readonly store: FileStore;
   /** Longest upload accepted, mirrored from the job limits. */
   readonly maxUploadBytes: number;
+  /**
+   * Browser origins allowed to call the service (`CORS_ORIGINS`): the web build
+   * in local development. Empty, the default, answers no browser at all.
+   */
+  readonly corsOrigins?: readonly string[];
   readonly log: (line: string) => void;
 }
 
@@ -111,6 +117,23 @@ export function createApp(deps: AppDeps): Hono {
     await next();
     // Path only: a query string is caller-controlled, a header may hold a key.
     deps.log(`${c.req.method} ${c.req.path} ${c.res.status} ${Date.now() - started}ms`);
+  });
+
+  // CORS for the listed origins only. Any other origin, or none, passes by
+  // untouched: no Access-Control header at all, and a preflight from it is a
+  // plain 404, so a browser on another page cannot read an answer.
+  const origins = new Set(deps.corsOrigins ?? []);
+  const allowCors = cors({
+    origin: [...origins],
+    allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Range", JOB_ID_HEADER],
+    exposeHeaders: ["Content-Range", "Accept-Ranges", "Content-Length"],
+    maxAge: 600,
+  });
+  app.use("*", async (c, next) => {
+    const origin = c.req.header("origin");
+    if (origin !== undefined && origins.has(origin)) return allowCors(c, next);
+    await next();
   });
 
   // The service's own liveness, for the kubelet's probe and the app's "Testar".

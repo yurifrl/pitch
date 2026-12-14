@@ -327,6 +327,14 @@ waiting, `MAX_SONG_SECONDS` per song, `MAX_UPLOAD_MB` per upload, one upload rea
 one secret left is server to server: the song server sends `PITCH_SECRET` (from its environment) to
 the note service as `X-Pitch-Secret`, and the phone never sees it.
 
+**Browsers.** The phone's native app needs no CORS; the web build does. `CORS_ORIGINS` (comma
+separated, default none) lists the browser origins allowed to call the server, written exactly as the
+browser sends them (`http://localhost:8081`, no trailing slash — anything else and the process refuses
+to start). A listed origin gets the preflight for a JSON or multipart `POST`, a `GET` with `Range`
+and a `DELETE`, and `Access-Control-Allow-Origin` on every real answer, with `Content-Range` exposed
+so the player can seek. Any other origin gets no `Access-Control-*` header at all. It is for local
+development (`task dev:api` sets the Expo web ports); the deployment lists none.
+
 One song at a time, on purpose: the service is a queue of one, with `MAX_QUEUED` (3) waiting behind
 it, because yt-dlp and a pitch pass are what the pod's CPU is for. An upload is held to the same rule
 one step earlier: only one is read at a time, because the body and the copy of the file are both in
@@ -448,7 +456,7 @@ The song server is tested without a socket, a song or a key: `test/song-fakes.ts
 a fetcher, a timer and a pitch client that answer from `fixtures/pitch`, and the suite then pins a
 whole run (the chart's notes are the fixture's two, a perfect fifth apart), the error path a `401`
 from the aligner takes, the queue refusing the fifth song with `429`, a stale song leaving the disk
-on `prune`, and — through the real HTTP app — that no request needs a credential, the `202`, the `206` range, a rejected link,
+on `prune`, and — through the real HTTP app — that no request needs a credential, CORS for a listed origin and none for another, the `202`, the `206` range, a rejected link,
 an over-long song, a delete mid-download, and — with the real ElevenLabs client posting to a stub —
 that the server's key goes to ElevenLabs exactly once and into no answer, log line or file at all.
 `test/song-server-config.test.ts` starts `server/api/main.ts` without `ELEVENLABS_API_KEY` and

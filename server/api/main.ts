@@ -16,6 +16,9 @@
  *   PITCH_URL     e.g. https://pitch.syscd.space
  *   ELEVENLABS_URL      default https://api.elevenlabs.io/v1/forced-alignment
  *   PORT                default 8080
+ *   CORS_ORIGINS        default none; comma separated browser origins that may
+ *                       call the service, e.g. http://localhost:8081 for the web
+ *                       build in development
  *   DATA_DIR            default ./data
  *   MAX_SONG_SECONDS    default 600
  *   MAX_UPLOAD_MB       default 200
@@ -59,6 +62,27 @@ function number(name: string, fallback: number): number {
   return value;
 }
 
+/** `CORS_ORIGINS`, each checked to be an origin exactly as a browser sends it. */
+function origins(name: string): string[] {
+  const raw = process.env[name]?.trim() ?? "";
+  return raw
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => origin !== "")
+    .map((origin) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(origin);
+      } catch {
+        throw new ConfigError(`${name} holds ${JSON.stringify(origin)}, which is not an origin like http://localhost:8081`);
+      }
+      if (parsed.origin !== origin) {
+        throw new ConfigError(`${name} holds ${JSON.stringify(origin)}; write it as the browser sends it: ${parsed.origin}`);
+      }
+      return origin;
+    });
+}
+
 function log(line: string): void {
   process.stdout.write(`${new Date().toISOString()} ${line}\n`);
 }
@@ -85,6 +109,7 @@ async function main(): Promise<void> {
   const elevenLabsKey = required("ELEVENLABS_API_KEY");
   const dataDir = process.env["DATA_DIR"]?.trim() || "data";
   const port = number("PORT", 8080);
+  const corsOrigins = origins("CORS_ORIGINS");
   const limits: Limits = {
     maxSeconds: number("MAX_SONG_SECONDS", 600),
     maxUploadBytes: number("MAX_UPLOAD_MB", DEFAULT_MAX_UPLOAD_MB) * UPLOAD_MB_BYTES,
@@ -128,7 +153,7 @@ async function main(): Promise<void> {
     limits,
   });
 
-  const app = createApp({ jobs, store, maxUploadBytes: limits.maxUploadBytes, log });
+  const app = createApp({ jobs, store, maxUploadBytes: limits.maxUploadBytes, corsOrigins, log });
 
   // Expired songs are cleared on a timer as well as when they are read, so a
   // phone that never asks again does not keep a song past its ttl.
@@ -162,7 +187,7 @@ async function main(): Promise<void> {
     // second idle timeout would cut a slow upload off mid-body.
     idleTimeout: 120,
   });
-  log(`song server listening on ${server.port}, data in ${dataDir}`);
+  log(`song server listening on ${server.port}, data in ${dataDir}${corsOrigins.length === 0 ? "" : `, CORS for ${corsOrigins.join(" ")}`}`);
 }
 
 if (import.meta.main) {

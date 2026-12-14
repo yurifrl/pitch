@@ -32,26 +32,24 @@ interface AppUnderTest {
   create(body: unknown): Promise<Response>;
 }
 
-async function appUnderTest(overrides: Partial<JobDeps> = {}): Promise<AppUnderTest> {
+async function appUnderTest(overrides: Partial<JobDeps> = {}, corsOrigins: readonly string[] = []): Promise<AppUnderTest> {
   const fake = await harness(overrides);
   const app = createApp({
     jobs: fake.jobs,
     store: fake.store,
     maxUploadBytes: fake.deps.limits.maxUploadBytes,
+    corsOrigins,
     // The sink the pipeline writes to as well: a leak in either shows up below.
     log: fake.deps.log,
   });
   return {
     app,
     fake,
-    send: async (path, init = {}) =>
-      app.request(path, { ...init, headers: { ...init.headers } }),
+    send: async (path, init = {}) => app.request(path, init),
     create: async (body) =>
       app.request("/songs", {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-        },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
   };
@@ -81,6 +79,98 @@ describe("access", () => {
     const response = await app.request("/health");
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
+  });
+});
+
+describe("CORS", () => {
+  const WEB = "http://localhost:8081";
+  const STRANGER = "https://elsewhere.example";
+
+  /** Every Access-Control header an answer carries. */
+  function corsHeaders(response: Response): Record<string, string> {
+    return Object.fromEntries([...response.headers].filter(([name]) => name.toLowerCase().startsWith("access-control-")));
+  }
+
+  async function preflight(under: AppUnderTest, path: string, origin: string, method: string, headers: string): Promise<Response> {
+    return under.app.request(path, {
+      method: "OPTIONS",
+      headers: { origin, "access-control-request-method": method, "access-control-request-headers": headers },
+    });
+  }
+
+  test("answers the preflight of every call the web build makes, for a listed origin", async () => {
+    const under = await appUnderTest({}, [WEB]);
+    const id = await queued(under);
+    for (const [path, method, headers] of [
+      ["/songs", "POST", "content-type"],
+      ["/songs", "POST", "x-pitch-job-id"],
+      [`/songs/${id}/video`, "GET", "range"],
+      [`/songs/${id}`, "DELETE", ""],
+    ] as const) {
+      const response = await preflight(under, path, WEB, method, headers);
+      expect(response.status).toBe(204);
+      expect(response.headers.get("access-control-allow-origin")).toBe(WEB);
+      expect(response.headers.get("access-control-allow-methods")?.split(",")).toContain(method);
+      const allowed = (response.headers.get("access-control-allow-headers") ?? "").toLowerCase().split(",");
+      for (const header of headers.split(",").filter((name) => name !== "")) expect(allowed).toContain(header);
+    }
+  });
+
+  test("marks the real answers for a listed origin, and lets it read a range", async () => {
+    const under = await appUnderTest({}, [WEB]);
+    const created = await under.app.request("/songs", {
+      method: "POST",
+      headers: { origin: WEB, "content-type": "application/json" },
+      body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la\nla" }),
+    });
+    expect(created.status).toBe(202);
+    expect(created.headers.get("access-control-allow-origin")).toBe(WEB);
+    const id = jobId(await created.json());
+    await under.fake.jobs.idle();
+    under.fake.store.files.set(`${id}/${STORE_FILES.video}`, new TextEncoder().encode("0123456789"));
+
+    const form = new FormData();
+    form.set("lyrics", "la");
+    form.set("file", new File([new Uint8Array(8)], "song.mp3", { type: "audio/mpeg" }));
+    const uploaded = await under.app.request("/songs", { method: "POST", headers: { origin: WEB }, body: form });
+    expect(uploaded.status).toBe(202);
+    expect(uploaded.headers.get("access-control-allow-origin")).toBe(WEB);
+    await under.fake.jobs.idle();
+
+    for (const [path, init] of [
+      [`/songs/${id}`, {}],
+      [`/songs/${id}/chart`, {}],
+      [`/songs/${id}/video`, { headers: { range: "bytes=0-1" } }],
+      ["/songs/nope", {}],
+    ] as const) {
+      const answer = await under.app.request(path, { ...init, headers: { origin: WEB, ...("headers" in init ? init.headers : {}) } });
+      expect(answer.headers.get("access-control-allow-origin")).toBe(WEB);
+      if (path.endsWith("/video")) {
+        expect(answer.status).toBe(206);
+        expect(answer.headers.get("access-control-expose-headers")?.toLowerCase().split(",")).toContain("content-range");
+      }
+    }
+    const removed = await under.app.request(`/songs/${id}`, { method: "DELETE", headers: { origin: WEB } });
+    expect(removed.status).toBe(204);
+    expect(removed.headers.get("access-control-allow-origin")).toBe(WEB);
+  });
+
+  test("gives another origin, or a server with none listed, no CORS header at all", async () => {
+    for (const listed of [[WEB], []]) {
+      const under = await appUnderTest({}, listed);
+      const id = await queued(under);
+      const refused = await preflight(under, "/songs", STRANGER, "POST", "content-type");
+      expect(refused.status).toBe(404);
+      expect(corsHeaders(refused)).toEqual({});
+      for (const path of ["/health", `/songs/${id}`, `/songs/${id}/chart`]) {
+        const answer = await under.app.request(path, { headers: { origin: STRANGER } });
+        expect(answer.status).toBe(200);
+        expect(corsHeaders(answer)).toEqual({});
+      }
+    }
+    // No origin at all, as the phone sends: nothing changes either.
+    const under = await appUnderTest({}, [WEB]);
+    expect(corsHeaders(await under.send("/health"))).toEqual({});
   });
 });
 
