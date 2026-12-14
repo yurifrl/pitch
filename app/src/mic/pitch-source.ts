@@ -56,3 +56,27 @@ export function micFailureSentence(failure: MicFailure): string {
       return "O microfone não abriu. Tente de novo.";
   }
 }
+
+/**
+ * Keeps reading times rising across restarts. A source's clock starts at 0 on
+ * every `start()`; a screen that pauses and resumes wants one timeline, with
+ * the pause showing as a short gap.
+ */
+export function continuingClock(gapSeconds = 0.25): { restart(): void; map(reading: MicReading): MicReading } {
+  let last: number | null = null;
+  let offset = 0;
+  let fresh = true;
+  return {
+    restart() {
+      fresh = true;
+    },
+    map(reading) {
+      if (fresh) {
+        offset = last === null ? 0 : last + gapSeconds - reading.t;
+        fresh = false;
+      }
+      last = reading.t + offset;
+      return offset === 0 ? reading : { ...reading, t: last };
+    },
+  };
+}

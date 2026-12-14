@@ -11,7 +11,11 @@ import { Platform } from "react-native";
 import { abortableSleep } from "./add/add-song";
 import { createAddJobs, type AddEntry, type AddJobs } from "./add/jobs";
 import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
+import { createFakeRig, type ClickRig } from "./delay/rig";
+import { createDelayStore, type DelayStore } from "./delay/store";
 import { demoFetch, isDemo, seedDemo } from "./demo";
+import { createFakeSource, demoSinging } from "./mic/fake-source";
+import type { PitchSource } from "./mic/pitch-source";
 import { MemorySecretStore, DEFAULT_SERVER_URL, createSettings, type SecretStore, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";
 import { createLibrary, type Library, type LibrarySong } from "./storage/library";
@@ -20,28 +24,50 @@ export interface Services {
   readonly library: Library;
   readonly settings: SettingsStore;
   readonly jobs: AddJobs;
+  /** The headphone delays measured, per pair of headphones. */
+  readonly delays: DelayStore;
+  /** A new microphone, as pitch readings. One per screen that listens. */
+  createMic(): PitchSource;
+  /** Plays and hears the delay setup's clicks. */
+  readonly clickRig: ClickRig;
   /** A client for the server the settings name. */
   apiFor(settings: Settings): PitchApi;
   /** Resolves once the stores are ready to read (the demo seeds them first). */
   readonly ready: Promise<void>;
 }
 
-function platformPorts(): { fs: SongFs; secrets: SecretStore; fetch: FetchLike; demo: boolean } {
+function platformPorts(): { fs: SongFs; secrets: SecretStore; fetch: FetchLike; demo: boolean; createMic: () => PitchSource; clickRig: ClickRig } {
   if (Platform.OS === "web") {
     // The web build is the preview the screens are checked in: no file system,
-    // no secure storage, and with `?demo` a fake server and songs to show.
+    // no secure storage, and with `?demo` a fake server and songs to show, a
+    // voice singing into the meter and headphones 180 ms late.
     const demo = isDemo();
     const fetch = demo ? demoFetch() : (globalThis.fetch.bind(globalThis) as FetchLike);
-    return { fs: memoryFs(fetch), secrets: new MemorySecretStore(), fetch, demo };
+    const base = { fs: memoryFs(fetch), secrets: new MemorySecretStore(), fetch, demo };
+    if (demo) {
+      return { ...base, createMic: () => createFakeSource({ midiAt: demoSinging, preroll: 6, realtime: true }), clickRig: createFakeRig({ realtime: true }) };
+    }
+    const { createWebSource } = require("./mic/web-source") as typeof import("./mic/web-source");
+    const { createWebRig } = require("./delay/web-rig") as typeof import("./delay/web-rig");
+    return { ...base, createMic: createWebSource, clickRig: createWebRig() };
   }
   // Native modules load only on the phone, so the web bundle never asks for them.
   const { expoFs } = require("./storage/expo-fs") as typeof import("./storage/expo-fs");
   const { createSecureStore } = require("./settings/secure-store") as typeof import("./settings/secure-store");
-  return { fs: expoFs(), secrets: createSecureStore(), fetch: globalThis.fetch.bind(globalThis) as FetchLike, demo: false };
+  const { createNativeSource } = require("./mic/native-source") as typeof import("./mic/native-source");
+  const { createNativeRig } = require("./delay/native-rig") as typeof import("./delay/native-rig");
+  return {
+    fs: expoFs(),
+    secrets: createSecureStore(),
+    fetch: globalThis.fetch.bind(globalThis) as FetchLike,
+    demo: false,
+    createMic: createNativeSource,
+    clickRig: createNativeRig(),
+  };
 }
 
 export function createServices(): Services {
-  const { fs, secrets, fetch, demo } = platformPorts();
+  const { fs, secrets, fetch, demo, createMic, clickRig } = platformPorts();
   const extra = Constants.expoConfig?.extra as { defaultServerUrl?: unknown } | undefined;
   const defaultServerUrl = typeof extra?.defaultServerUrl === "string" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
@@ -65,7 +91,7 @@ export function createServices(): Services {
     if (pending.length > 0) jobs.resume(pending);
   })();
 
-  return { library, settings, jobs, apiFor, ready };
+  return { library, settings, jobs, apiFor, ready, delays: createDelayStore(secrets), createMic, clickRig };
 }
 
 const ServicesContext = createContext<Services | null>(null);
