@@ -1,0 +1,9 @@
+version: "3"
+
+tasks:
+  envs:op:
+    desc: Process .env.op with 1Password CLI and output to .env
+    generates:
+      - .env
+    cmds:
+      - op inject -f --account my.1password.com -i .env.op -o .env
