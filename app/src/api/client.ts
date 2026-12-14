@@ -144,6 +144,34 @@ export function isPlainHttp(url: string): boolean {
 /** An id no job will ever have: the probe `checkSecret` asks for. */
 export const PROBE_ID = "00000000-0000-0000-0000-000000000000";
 
+/**
+ * The redirect guard, in two layers, as syscd-app's provider calls have it. A
+ * followed redirect replays the request's headers, the server password and the
+ * ElevenLabs key included, to wherever it points.
+ *
+ * First layer: `redirect: "error"` on every request, so runtimes that honour it
+ * (browsers, Bun) refuse the redirect before it is followed. React Native
+ * ignores the option and follows it: there the headers have already reached
+ * the target, and the second layer only refuses to read and use its answer.
+ * The song server itself never redirects (`server/api/app.ts`).
+ */
+export const GUARDED_FETCH: RequestInit = { redirect: "error" };
+
+/**
+ * Second layer: true when the answer says it was redirected, or came from
+ * another origin than `base`. Such an answer is refused before its body is read.
+ */
+export function leftOrigin(response: Response, base: string): boolean {
+  if (response.redirected) return true;
+  // An empty url is a Response built in the page (a test's fake server, the demo), not a network answer.
+  if (response.url === "") return false;
+  try {
+    return new URL(response.url).origin !== new URL(base).origin;
+  } catch {
+    return true;
+  }
+}
+
 async function failureOf(response: Response): Promise<ApiError> {
   let body: unknown = null;
   try {
@@ -179,12 +207,13 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
     if (base === null) throw new ApiError("network", null, "the server address is not a web address");
     let response: Response;
     try {
-      response = await fetch(`${base}${path}`, init);
+      response = await fetch(`${base}${path}`, { ...init, ...GUARDED_FETCH });
     } catch (error) {
       // The cause is the platform's, and never holds a header; still, only its kind is kept.
       const kind = error instanceof Error ? error.name : "error";
       throw new ApiError("network", null, `the server could not be reached (${kind})`);
     }
+    if (leftOrigin(response, base)) throw new ApiError("bad_answer", response.status, "the server sent the request somewhere else");
     if (!response.ok) throw await failureOf(response);
     return response;
   }

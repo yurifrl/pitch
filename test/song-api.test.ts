@@ -181,6 +181,31 @@ describe("a song through the app", () => {
   });
 });
 
+describe("redirects", () => {
+  // The phone's native downloader follows a redirect with the secret header on
+  // it and cannot be told not to, so the server must never answer one.
+  test("never answers 3xx, on any path the phone fetches or a near miss of one", async () => {
+    const under = await appUnderTest();
+    const id = await queued(under);
+    for (const path of [
+      `/songs/${id}`,
+      `/songs/${id}/`,
+      `/songs/${id}/video`,
+      `/songs/${id}/video/`,
+      `/songs/${id}/chart`,
+      `/songs/${id}/chart/`,
+      `//songs/${id}/video`,
+      `/songs/${id.toUpperCase()}/chart`,
+      "/health/",
+    ]) {
+      const response = await under.send(path);
+      expect(response.status < 300 || response.status >= 400).toBe(true);
+      expect(response.headers.get("location")).toBeNull();
+    }
+    expect(await Bun.file(new URL("../server/api/app.ts", import.meta.url)).text()).not.toMatch(/\.redirect\(|status: 30\d|, 30\d\)/);
+  });
+});
+
 describe("a request the app can refuse", () => {
   test("refuses a link that is not a YouTube watch link", async () => {
     const under = await appUnderTest();

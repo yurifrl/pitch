@@ -46,6 +46,15 @@ export function expoFs(rootName = "songs"): SongFs {
       target.write(text);
     },
 
+    /**
+     * No redirect guard can be set here: the native downloader takes no
+     * `redirect` option and reports no final URL, and it follows a redirect with
+     * the headers, the server password included. That is safe only because the
+     * song server never redirects: `server/api/app.ts` answers every route
+     * itself, with no `redirect()` anywhere, and the download paths it serves are
+     * the ones `test/song-api.test.ts` checks never answer 3xx. The URL is the
+     * one the API client built on the server's own address, never one from a body.
+     */
     async download(name, file, url, headers) {
       const target = new File(folder(name, true), file);
       try {

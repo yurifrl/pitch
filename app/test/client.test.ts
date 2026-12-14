@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError, PROBE_ID, checkServerUrl, createPitchApi, isPlainHttp, normalizeServerUrl } from "../src/api/client";
 import { ERROR_CODES } from "../src/shared/contract";
+import { DownloadError, memoryFs } from "../src/storage/fs";
 import { BASE, KEY, SECRET, fakeServer } from "./fakes";
+
+const JOB = "4b1c6a52-0d7e-4c8a-9a51-2f7e3c1d9b20";
 
 describe("normalizeServerUrl", () => {
   test("keeps an http(s) address and drops the trailing slash", () => {
@@ -138,5 +141,46 @@ describe("the API client", () => {
   test("refuses a job state of an unknown shape", async () => {
     const api = createPitchApi({ baseUrl: BASE, secret: SECRET }, async () => Response.json({ id: "x", status: "dancing", progress: 0 }));
     await expect(api.job("x")).rejects.toMatchObject({ code: "bad_answer" });
+  });
+});
+
+describe("the redirect guard", () => {
+  /** A network answer as a runtime that followed a redirect would hand it back. */
+  function answered(body: unknown, url: string, redirected: boolean): Response {
+    const response = Response.json(body);
+    Object.defineProperty(response, "url", { value: url });
+    Object.defineProperty(response, "redirected", { value: redirected });
+    return response;
+  }
+
+  test("asks the runtime to refuse redirects on every request", async () => {
+    const seen: RequestInit[] = [];
+    const api = createPitchApi({ baseUrl: BASE, secret: SECRET }, async (input, init) => {
+      seen.push(init ?? {});
+      return fakeServer().fetch(input, init);
+    });
+    await api.health();
+    await api.checkSecret();
+    await api.createSong({ source: { kind: "youtube", url: "https://youtu.be/dQw4w9WgXcQ" }, lyrics: "l", language: "pt" }, KEY).catch(() => {});
+    await api.job(JOB).catch(() => {});
+    await api.cancel(JOB);
+    expect(seen.length).toBe(5);
+    for (const init of seen) expect(init.redirect).toBe("error");
+  });
+
+  test("refuses an answer that was redirected, or came from another origin", async () => {
+    const view = { id: JOB, status: "queued", progress: 0, title: null, duration: null };
+    const followed = createPitchApi({ baseUrl: BASE, secret: SECRET }, async () => answered(view, `${BASE}/songs/${JOB}`, true));
+    await expect(followed.job(JOB)).rejects.toMatchObject({ code: "bad_answer" });
+    const elsewhere = createPitchApi({ baseUrl: BASE, secret: SECRET }, async () => answered(view, `https://evil.example/songs/${JOB}`, false));
+    await expect(elsewhere.job(JOB)).rejects.toMatchObject({ code: "bad_answer" });
+    const home = createPitchApi({ baseUrl: BASE, secret: SECRET }, async () => answered(view, `${BASE}/songs/${JOB}`, false));
+    expect((await home.job(JOB)).id).toBe(JOB);
+  });
+
+  test("guards the web preview's downloads the same way", async () => {
+    const fs = memoryFs(async () => answered({}, "https://evil.example/video", true));
+    await expect(fs.download(JOB, "video.mp4", `${BASE}/songs/${JOB}/video`, {})).rejects.toBeInstanceOf(DownloadError);
+    expect(await fs.files(JOB)).toEqual([]);
   });
 });

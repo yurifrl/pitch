@@ -4,7 +4,7 @@
  * (`expo-fs.ts`); tests and the web preview use the in-memory one below.
  */
 
-import type { FetchLike } from "../api/client";
+import { GUARDED_FETCH, leftOrigin, type FetchLike } from "../api/client";
 
 /** A download that did not arrive: `status` is the HTTP answer, null when none came. */
 export class DownloadError extends Error {
@@ -75,10 +75,11 @@ export function memoryFs(fetch?: FetchLike): SongFs & { readonly data: Map<strin
       if (fetch === undefined) throw new Error("this file system cannot download");
       let response: Response;
       try {
-        response = await fetch(url, { headers: { ...headers } });
+        response = await fetch(url, { headers: { ...headers }, ...GUARDED_FETCH });
       } catch {
         throw new DownloadError(null, "the download never arrived");
       }
+      if (leftOrigin(response, url)) throw new DownloadError(response.status, "the download was sent somewhere else");
       if (!response.ok) throw new DownloadError(response.status, `the download answered ${response.status}`);
       folder(name).set(file, new Uint8Array(await response.arrayBuffer()));
     },
