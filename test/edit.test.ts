@@ -150,6 +150,33 @@ describe("nudging a start or an end", () => {
     expect(get(last, 1, 2).end).toBe(10);
   });
 
+  test("stops exactly on a neighbour whose edge is not a whole millisecond", () => {
+    const c = chart();
+    const odd: SongChart = {
+      ...c,
+      source: { ...c.source, duration: 1.5003 },
+      phrases: [
+        {
+          start: 1,
+          end: 1.5,
+          line: 0,
+          syllables: [
+            { ...syl("a", 1, 1.2346, []), notes: [{ midi: 60, start: 1, end: 1.2346 }], confidence: 0.9 },
+            { ...syl("b", 1.2346, 1.5, []), notes: [{ midi: 60, start: 1.2346, end: 1.5 }], confidence: 0.9 },
+          ],
+        },
+      ],
+    };
+    expect(canEdit(odd, { type: "nudge", at: at(0, 0), edge: "end", steps: 1 })).toBe(false);
+    expect(canEdit(odd, { type: "nudge", at: at(0, 1), edge: "start", steps: -1 })).toBe(false);
+    const last = applyEdit(odd, { type: "nudge", at: at(0, 1), edge: "end", steps: 1 });
+    expect(get(last, 0, 1).end).toBe(1.5003);
+    expect(chartProblems(last)).toEqual([]);
+    const shorter = applyEdit(odd, { type: "nudge", at: at(0, 0), edge: "end", steps: -1 });
+    expect(get(shorter, 0, 0).end).toBe(1.225);
+    expect(chartProblems(shorter)).toEqual([]);
+  });
+
   test("keeps a two-note syllable's inner note at least one nudge long", () => {
     // "gar" 4.2–5 is two notes 4.2–4.6 and 4.6–5: the start stops at 4.59.
     const c = applyEdit(chart(), { type: "nudge", at: at(1, 2), edge: "start", steps: 100 });

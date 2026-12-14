@@ -149,13 +149,15 @@ function nudge(chart: SongChart, at: SyllableAt, syllable: ChartSyllable, edge: 
   const notes = syllable.notes;
   if (edge === "start") {
     const low = before?.end ?? 0;
-    const high = (notes[0]?.end ?? syllable.end) - MIN_SECONDS;
+    // The syllable's own minimum length may round: half a millisecond of it is
+    // never what makes a chart invalid. The neighbour's edge is never rounded.
+    const high = round((notes[0]?.end ?? syllable.end) - MIN_SECONDS);
     const start = clampMove(syllable.start, syllable.start + steps * NUDGE_SECONDS, low, high);
     if (start === syllable.start) return chart;
     const moved = notes.map((note, i) => (i === 0 ? { ...note, start } : note));
     return replace(chart, at, [{ ...syllable, start, notes: moved }]);
   }
-  const low = (notes.at(-1)?.start ?? syllable.start) + MIN_SECONDS;
+  const low = round((notes.at(-1)?.start ?? syllable.start) + MIN_SECONDS);
   const high = after?.start ?? chart.source.duration;
   const end = clampMove(syllable.end, syllable.end + steps * NUDGE_SECONDS, low, high);
   if (end === syllable.end) return chart;
@@ -163,10 +165,15 @@ function nudge(chart: SongChart, at: SyllableAt, syllable: ChartSyllable, edge: 
   return replace(chart, at, [{ ...syllable, end, notes: moved }]);
 }
 
-/** The value moved towards `desired`, stopping at a bound it had not crossed already. */
+/**
+ * The value moved towards `desired`, stopping at a bound it had not crossed
+ * already. The step is rounded before the clamp, never after: aligner times are
+ * not whole milliseconds, and a rounded bound can sit half a millisecond past
+ * the neighbour it stands for.
+ */
 function clampMove(current: number, desired: number, low: number, high: number): number {
-  const moved = desired > current ? Math.min(desired, Math.max(current, high)) : Math.max(desired, Math.min(current, low));
-  return round(moved);
+  const target = round(desired);
+  return target > current ? Math.min(target, Math.max(current, high)) : Math.max(target, Math.min(current, low));
 }
 
 /** The syllables sung just before and just after, across phrase lines. */
