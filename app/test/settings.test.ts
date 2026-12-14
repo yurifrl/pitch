@@ -32,9 +32,13 @@ describe("settings", () => {
     await expect(settings.save("serverUrl", "not an address")).rejects.toThrow();
   });
 
-  test("show a secret only by its ends", () => {
-    expect(mask(KEY)).toBe("sk_••••••••••cdef");
-    expect(mask(KEY)).not.toContain(KEY.slice(3, -4));
+  test("show a secret as dots, and only a long one's last four", () => {
+    expect(mask(KEY)).toBe("••••••••cdef");
+    expect(mask(KEY)).not.toContain(KEY.slice(0, -4));
+    // Under 24 characters nothing of it shows: 4 of 16 would be a quarter of the password.
+    expect(mask(SECRET)).toBe("••••••••");
+    expect(mask("x".repeat(23))).toBe("••••••••");
+    expect(mask(`${"x".repeat(20)}abcd`)).toBe("••••••••abcd");
     expect(mask("short")).toBe("••••••••");
     expect(mask(null)).toBe("");
   });

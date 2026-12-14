@@ -98,12 +98,15 @@ export function createSettings(store: SecretStore, defaultServerUrl: string = DE
   };
 }
 
+/** Below this many characters a secret shows no character at all: four would be too much of it. */
+const MASK_SHOWS_END_FROM = 24;
+
 /**
- * A secret as the screen shows it: the first three and last four characters,
- * dots between. Short secrets show only dots, since their ends are most of them.
+ * A secret as the screen shows it: dots, then at most its last four
+ * characters, and those only when it is long enough that four give little away.
  */
 export function mask(secret: string | null): string {
   if (secret === null || secret === "") return "";
-  if (secret.length < 12) return "•".repeat(8);
-  return `${secret.slice(0, 3)}${"•".repeat(10)}${secret.slice(-4)}`;
+  if (secret.length < MASK_SHOWS_END_FROM) return "•".repeat(8);
+  return `${"•".repeat(8)}${secret.slice(-4)}`;
 }
