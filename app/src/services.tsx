@@ -43,7 +43,7 @@ function platformPorts(): { fs: SongFs; secrets: SecretStore; fetch: FetchLike; 
 export function createServices(): Services {
   const { fs, secrets, fetch, demo } = platformPorts();
   const extra = Constants.expoConfig?.extra as { defaultServerUrl?: unknown } | undefined;
-  const defaultServerUrl = typeof extra?.defaultServerUrl === "string" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
+  const defaultServerUrl = typeof extra?.defaultServerUrl === "string" && extra.defaultServerUrl.trim() !== "" ? extra.defaultServerUrl : DEFAULT_SERVER_URL;
 
   const library = createLibrary(fs);
   const stored = createSettings(secrets, defaultServerUrl);

@@ -17,6 +17,7 @@ import type { UploadFile } from "../api/client";
 import { failureSentence, isSettingsFailure } from "../api/failures";
 import { lyricLines } from "../format";
 import { useAddEntry, useServices, useSettings } from "../services";
+import { SING_ROUTE } from "../sing";
 import { DEFAULT_MAX_UPLOAD_BYTES, uploadMegabytes, youtubeWatchUrl } from "../shared/contract";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, text } from "../ui/kit";
@@ -93,7 +94,7 @@ export default function AddSong() {
           done !== null ? (
             <View style={styles.footerRow}>
               <Button title="Voltar" onPress={close} style={{ width: 120 }} />
-              <Button title="Cantar agora" kind="primary" style={{ flex: 1 }} onPress={() => router.replace({ pathname: "/sing/[id]", params: { id: done.id } })} />
+              <Button title="Cantar agora" kind="primary" style={{ flex: 1 }} onPress={() => router.replace({ pathname: SING_ROUTE, params: { id: done.id } })} />
             </View>
           ) : failed !== null ? (
             <View style={styles.footerRow}>

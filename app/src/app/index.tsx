@@ -8,6 +8,7 @@ import type { AddEntry } from "../add/jobs";
 import { progressOf, statusLine } from "../add/steps";
 import { formatBytes, formatDuration, lastSungLabel, songCount } from "../format";
 import { useLibrary, useServices, useSettings } from "../services";
+import { METER_ROUTE, SING_ROUTE } from "../sing";
 import type { LibrarySong } from "../storage/library";
 import { GearIcon, PlusIcon, PulseIcon, Spinner } from "../ui/icons";
 import { Card, ConfirmSheet, Eyebrow, IconButton, ProgressBar, Screen, Tag, text } from "../ui/kit";
@@ -27,7 +28,7 @@ export default function Library() {
   const host = settings === null ? "" : settings.serverUrl.replace(/^https?:\/\//, "");
 
   const open = (song: LibrarySong) => {
-    if (song.kind === "ready") router.push({ pathname: "/sing/[id]", params: { id: song.id } });
+    if (song.kind === "ready") router.push({ pathname: SING_ROUTE, params: { id: song.id } });
     else router.push({ pathname: "/add", params: { job: jobs.byId(song.id)?.key ?? song.id } });
   };
 
@@ -68,7 +69,7 @@ export default function Library() {
       </Pressable>
 
       <View style={styles.tiles}>
-        <Pressable style={{ flex: 1 }} accessibilityRole="button" onPress={() => router.push("/meter")}>
+        <Pressable style={{ flex: 1 }} accessibilityRole="button" onPress={() => router.push(METER_ROUTE)}>
           <Card style={styles.tile}>
             <View style={styles.tileRow}>
               <Text style={styles.tileTitle}>Afinador</Text>

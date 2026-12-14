@@ -16,7 +16,7 @@ import { failureSentence } from "../api/failures";
 import { formatBytes, songCount } from "../format";
 import { useServices, useSettings } from "../services";
 import { checkServer, checkTitle, type CheckResult } from "../settings/check";
-import { mask, SettingsError, type SettingName } from "../settings/settings";
+import { DEFAULT_SERVER_URL, mask, SettingsError, type SettingName } from "../settings/settings";
 import type { Usage } from "../storage/library";
 import { BackIcon, CheckIcon, DiskIcon, KeyIcon, LockIcon, ServerIcon, SparkIcon, Spinner, AlertIcon } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, SmallButton, text } from "../ui/kit";
@@ -213,7 +213,7 @@ function Editor({ name, label, initial = "", secret = false, onDone }: { name: S
         autoCorrect={false}
         autoComplete="off"
         keyboardType={name === "serverUrl" ? "url" : "default"}
-        placeholder={secret ? "cole aqui" : "https://pitch-api.syscd.space"}
+        placeholder={secret ? "cole aqui" : DEFAULT_SERVER_URL}
         placeholderTextColor={color.ink3}
         style={styles.field}
         accessibilityLabel={label}
