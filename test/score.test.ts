@@ -324,6 +324,20 @@ describe("SingingScorer", () => {
     expect(perform(() => 60, {}, phrases, 1.1).final().score).toBeCloseTo(50, 0);
   });
 
+  test("takes raw detector readings; the smoother's, which are for drawing, do not type-check", () => {
+    const detector = new PitchDetector();
+    const smoother = new PitchSmoother();
+    const scorer = new SingingScorer({ phrases: PHRASES });
+    const frame = tone(midiToHz(60), { sampleRate: 48000, seconds: 0.05, harmonics: VOICE_HARMONICS });
+    const raw = detector.detect(frame, 48000)!;
+    expect(scorer.feed(0.2, raw)).toMatchObject({ target: 60, colour: "green" });
+    smoother.push({ ...raw });
+    const smoothed = smoother.push({ ...raw })!;
+    expect(smoothed.smoothed).toBe(true);
+    // @ts-expect-error: smoothed readings have a varying delay; score raw ones.
+    scorer.feed(0.21, smoothed);
+  });
+
   test("ignores non-finite readings and times", () => {
     const scorer = new SingingScorer({ phrases: PHRASES });
     for (let i = 0; i * HOP < 0.5; i++) {
@@ -367,13 +381,12 @@ describe("microphone to score", () => {
     const size = 2048;
     const hop = 480;
     const detector = new PitchDetector();
-    const smoother = new PitchSmoother();
     const scorer = new SingingScorer({ phrases: PHRASES });
     const signal = render(sampleRate, offset);
     let start = 0;
     for (const frame of frames(signal, size, hop)) {
-      // A frame's reading describes its middle.
-      scorer.feed((start + size / 2) / sampleRate, smoother.push(detector.detect(frame, sampleRate)));
+      // Raw readings; a frame's reading describes its middle.
+      scorer.feed((start + size / 2) / sampleRate, detector.detect(frame, sampleRate));
       start += hop;
     }
     return scorer.final().score;

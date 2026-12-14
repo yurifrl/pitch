@@ -20,6 +20,17 @@
  * - `spoken` syllables and syllables with no note are never scored;
  * - the headphone delay is taken off each reading's time before judging.
  *
+ * Input: raw detector readings, not the smoother's. The smoother is for
+ * drawing; its delay is not a constant (it holds a new onset back, lags by
+ * part of its median window, and holds a note change off for a variable
+ * number of readings), so no fixed number could be taken off for it. Raw
+ * readings carry only the detector's own delay, which disappears when each
+ * is stamped with the time of its frame's middle. Scoring copes with raw
+ * readings' faults on its own: octaves are folded, a running mean steadies
+ * the colour, and a one-frame glitch is worth one reading's time. The types
+ * enforce this: `PitchSmoother` output is marked `smoothed` and `feed`
+ * refuses it.
+ *
  * Time: readings need not be evenly spaced. A reading holds until the next one
  * arrives, so each arrival credits the held pitch with the actual time since
  * the previous reading, capped at `maxGapSeconds`. A reading at the same time
@@ -58,9 +69,15 @@ export function graceFor(seconds: number): number {
   return Math.min(GRACE_SECONDS, GRACE_SHARE * Math.max(0, seconds));
 }
 
-/** What the scorer needs from a reading: the singer's (fractional) MIDI note. */
+/**
+ * What the scorer needs from a raw reading: the singer's (fractional) MIDI
+ * note. A `PitchReading` from `PitchDetector.detect` fits; a smoothed one
+ * does not (see the module comment).
+ */
 export interface SungPitch {
   midi: number;
+  /** Raw readings only: a `PitchSmoother` reading is refused here. */
+  smoothed?: never;
 }
 
 /** Signed cents from `target` once `midi` is folded to the octave nearest it. */
@@ -215,8 +232,9 @@ export class SingingScorer {
   }
 
   /**
-   * Take one reading at `timeSeconds` of song time (before the headphone delay
-   * is removed); null when unvoiced. Returns how it compares with the note
+   * Take one raw detector reading at `timeSeconds` of song time, the time it
+   * describes (a detector frame's middle) before the headphone delay is
+   * removed; null when unvoiced. Returns how it compares with the note
    * under it, or null when it is unvoiced or no note is under it.
    */
   feed(timeSeconds: number, reading: SungPitch | null): Judgement | null {
