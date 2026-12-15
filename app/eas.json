@@ -22,6 +22,7 @@
     "production": {
       "ios": {
         "appleId": "yurifrl@icloud.com",
+        "ascAppId": "6847205100",
         "appleTeamId": "U9WN2GW95A"
       }
     }
