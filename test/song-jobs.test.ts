@@ -41,7 +41,7 @@ describe("a full run against fakes", () => {
       await Bun.write(audioPath, new Uint8Array([1, 2, 3]));
       const sent: Headers[] = [];
       const { jobs, logs, store } = await harness({
-        timer: elevenLabsTimer({ apiKey: KEY, url: "https://elevenlabs.test/v1/forced-alignment" }),
+        timers: { elevenlabs: elevenLabsTimer({ apiKey: KEY, url: "https://elevenlabs.test/v1/forced-alignment" }) },
         fetchSong: async () => ({ audioPath, title: "Fixture song", duration: 2 }),
         http: async (_url, init) => {
           sent.push(new Headers(init?.headers));
@@ -62,10 +62,11 @@ describe("a full run against fakes", () => {
 
   test("a key the service refuses fails with the code the phone shows", async () => {
     const { jobs, logs, store } = await harness({
-      timer:
-        timerThat(() =>
+      timers: {
+        elevenlabs: timerThat(() =>
           Promise.reject(new TimingError("elevenlabs", "HTTP 401 Unauthorized", "invalid api key", 401)),
         ),
+      },
     });
     jobs.create("j3", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
@@ -151,7 +152,7 @@ describe("a call that never comes back", () => {
     const seen: { signal?: AbortSignal } = {};
     const { jobs } = await harness({
       limits: { ...LIMITS, timingBudgetMs: 5 },
-      timer: timerOnAbort(seen),
+      timers: { elevenlabs: timerOnAbort(seen) },
     });
     jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
@@ -188,14 +189,16 @@ describe("a call that never comes back", () => {
       limits: { ...LIMITS, fetchBudgetMs: 5, timingBudgetMs: 5, pitchBudgetMs: 5 },
       // The first song's timer never answers and ignores its signal; the second
       // one is a normal run, which is what proves the slot came free.
-      timer: ({
-        name: "elevenlabs",
-        model: "forced-alignment",
-        time: (): Promise<TimingResult> => {
-          asked += 1;
-          return asked === 1 ? Promise.withResolvers<TimingResult>().promise : Promise.resolve(laTiming());
+      timers: {
+        elevenlabs: {
+          name: "elevenlabs",
+          model: "forced-alignment",
+          time: (): Promise<TimingResult> => {
+            asked += 1;
+            return asked === 1 ? Promise.withResolvers<TimingResult>().promise : Promise.resolve(laTiming());
+          },
         },
-      }),
+      },
     });
     jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     jobs.create("j2", { youtubeUrl: SONG_URL, lyrics: "la\nla" });

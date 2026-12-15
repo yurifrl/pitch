@@ -163,7 +163,7 @@ export async function harness(overrides: Partial<JobDeps> = {}): Promise<Harness
   const fetchSong: SongFetcher = async () => ({ audioPath: "audio.m4a", title: "Fixture song", duration: 2 });
   const deps: JobDeps = {
     fetchSong,
-    timer: timerThat(() => Promise.resolve(laTiming())),
+    timers: { elevenlabs: timerThat(() => Promise.resolve(laTiming())) },
     pitch,
     store,
     now: () => clock,

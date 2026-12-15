@@ -18,7 +18,7 @@ import { failureSentence, isSettingsFailure } from "../api/failures";
 import { lyricLines } from "../format";
 import { useAddEntry, useServices } from "../services";
 import { SING_ROUTE } from "../sing";
-import { DEFAULT_MAX_UPLOAD_BYTES, uploadMegabytes, youtubeWatchUrl } from "../shared/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_TIMING, uploadMegabytes, youtubeWatchUrl, type TimingService } from "../shared/contract";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
@@ -26,10 +26,16 @@ import { Thumb } from "../ui/thumb";
 
 type Mode = "youtube" | "file";
 
+/** How the screen names each timing service. */
+const TIMING_NAMES: Record<TimingService, { name: string; note: string }> = {
+  elevenlabs: { name: "ElevenLabs", note: "alinhamento padrão" },
+  openrouter: { name: "OpenAI", note: "o modelo ouve a música" },
+};
+
 export default function AddSong() {
   const router = useRouter();
   const params = useLocalSearchParams<{ job?: string }>();
-  const { jobs } = useServices();
+  const { jobs, settings, apiFor } = useServices();
 
   const [key, setKey] = useState<string | null>(typeof params.job === "string" ? params.job : null);
   const entry = useAddEntry(key);
@@ -40,6 +46,18 @@ export default function AddSong() {
   const [lyrics, setLyrics] = useState("");
   const [language, setLanguage] = useState<"pt" | "en">("pt");
   const [title, setTitle] = useState("");
+  // Who times the lyrics: the server says what it offers, and the choice shows only when there is one.
+  const [offered, setOffered] = useState<readonly TimingService[]>([DEFAULT_TIMING]);
+  const [timing, setTiming] = useState<TimingService>(DEFAULT_TIMING);
+  useEffect(() => {
+    let live = true;
+    void settings
+      .load()
+      .then((current) => apiFor(current).health())
+      .then((info) => live && setOffered(info.timing))
+      .catch(() => {});
+    return () => void (live = false);
+  }, [settings, apiFor]);
   /** What was sent, for the progress card: the file's name or the link. */
   const [sent, setSent] = useState<string | null>(null);
 
@@ -61,7 +79,8 @@ export default function AddSong() {
     const source = mode === "youtube" ? { kind: "youtube" as const, url: watch ?? url } : { kind: "file" as const, file: file! };
     const fallback = mode === "file" && file !== null ? file.name.replace(/\.[^.]+$/, "") : "Música do YouTube";
     const name = title.trim() !== "" ? title.trim() : fallback;
-    setKey(jobs.start({ request: { source, lyrics, language, ...(title.trim() !== "" ? { title: title.trim() } : {}) }, title: name }));
+    const chosen = offered.includes(timing) && timing !== DEFAULT_TIMING ? { timing } : {};
+    setKey(jobs.start({ request: { source, lyrics, language, ...chosen, ...(title.trim() !== "" ? { title: title.trim() } : {}) }, title: name }));
     // The run owns the picked file now and deletes its cache copy once sent; a new try picks again.
     setSent(mode === "file" && file !== null ? file.name : watch !== null ? watch.replace("https://www.", "") : null);
     setFile(null);
@@ -174,8 +193,8 @@ export default function AddSong() {
           <View style={styles.cost}>
             <ClockIcon size={16} color={color.ink2} weight={2.7} />
             <Text style={styles.costText}>
-              Cerca de <Text style={styles.costStrong}>2 min</Text> e <Text style={styles.costStrong}>alguns centavos</Text> na sua chave da
-              ElevenLabs. Pode sair daqui: a música continua sendo preparada.
+              Leva <Text style={styles.costStrong}>alguns minutos</Text> e custa <Text style={styles.costStrong}>alguns centavos</Text> a quem cuida
+              do servidor. Pode sair daqui: a música continua sendo preparada.
             </Text>
           </View>
         ) : null}
@@ -257,6 +276,27 @@ export default function AddSong() {
         </View>
       </Card>
 
+      {offered.length > 1 ? (
+        <Card style={styles.timing}>
+          <Eyebrow>Quem alinha a letra</Eyebrow>
+          <View style={styles.timingRow}>
+            {offered.map((service) => (
+              <Pressable
+                key={service}
+                onPress={() => setTiming(service)}
+                accessibilityRole="radio"
+                accessibilityLabel={TIMING_NAMES[service].name}
+                accessibilityState={{ checked: timing === service }}
+                style={[styles.timingItem, timing === service && styles.timingOn]}
+              >
+                <Text style={[styles.timingName, timing === service && { color: color.onCur }]}>{TIMING_NAMES[service].name}</Text>
+                <Text style={[styles.timingNote, timing === service && { color: color.onCur }]}>{TIMING_NAMES[service].note}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </Card>
+      ) : null}
+
       <Card style={styles.lyr}>
         <View style={styles.lyrHead}>
           <Eyebrow>Letra colada</Eyebrow>
@@ -277,8 +317,8 @@ export default function AddSong() {
       <View style={styles.cost}>
         <ClockIcon size={16} color={color.ink2} weight={2.7} />
         <Text style={styles.costText}>
-          O servidor pega a música, alinha a letra com a ElevenLabs e encontra as notas. Leva uns{" "}
-          <Text style={styles.costStrong}>2 min</Text>.
+          O servidor pega a música, alinha a letra com {timing === "openrouter" ? "o modelo da OpenAI" : "a ElevenLabs"} e encontra as notas. Leva{" "}
+          <Text style={styles.costStrong}>alguns minutos</Text>.
         </Text>
       </View>
     </Screen>
@@ -343,6 +383,12 @@ const styles = StyleSheet.create({
   note: { fontFamily: font.ui, fontWeight: "500", fontSize: 12, marginTop: 8 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 10 },
   titleInput: { flex: 1, fontFamily: font.ui, fontWeight: "600", fontSize: 15, color: color.ink, paddingVertical: 6, outlineWidth: 0 },
+  timing: { marginHorizontal: space.edge, marginTop: 12, padding: 12, gap: 10 },
+  timingRow: { flexDirection: "row", gap: 8 },
+  timingItem: { flex: 1, borderRadius: 10, borderWidth: 1, borderColor: color.hair, backgroundColor: color.panel2, paddingVertical: 9, paddingHorizontal: 11, gap: 2 },
+  timingOn: { backgroundColor: color.cur, borderColor: color.cur },
+  timingName: { fontFamily: font.ui, fontWeight: "700", fontSize: 14, color: color.ink },
+  timingNote: { fontFamily: font.ui, fontSize: 11.5, color: color.ink2 },
   lang: { flexDirection: "row", height: 32, borderRadius: 10, backgroundColor: color.panel2, borderWidth: 1, borderColor: color.hair, padding: 2, gap: 2 },
   langItem: { width: 40, borderRadius: 8, alignItems: "center", justifyContent: "center" },
   langOn: { backgroundColor: color.cur },

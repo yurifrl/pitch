@@ -15,6 +15,11 @@
  *   PITCH_SECRET        the pitch service's own secret, sent as X-Pitch-Secret
  *   PITCH_URL     e.g. https://pitch.syscd.space
  *   ELEVENLABS_URL      default https://api.elevenlabs.io/v1/forced-alignment
+ *   OPENROUTER_API_KEY  optional; with it a song may ask for its lyrics to be
+ *                       timed by a listening model through OpenRouter instead
+ *                       (`timing: "openrouter"`). Never logged, never sent
+ *                       anywhere but OpenRouter
+ *   OPENROUTER_MODEL    default openai/gpt-6.3-astra; any model there that takes audio
  *   PORT                default 8080
  *   CORS_ORIGINS        default none; comma separated browser origins that may
  *                       call the service, e.g. http://localhost:8081 for the web
@@ -25,7 +30,8 @@
  *   MAX_QUEUED          default 3   (how many songs may wait behind the running one)
  *   JOB_TTL_MINUTES     default 1440 (how long a finished song stays on disk)
  *   FETCH_BUDGET_MINUTES  default 15 (download plus the cuts made from it)
- *   TIMING_BUDGET_MINUTES default 3  (one forced-alignment call)
+ *   TIMING_BUDGET_MINUTES default 6  (one forced-alignment call, or a listening
+ *                         model's one call per minute of song)
  *   PITCH_BUDGET_MINUTES  default 10 (one pitch call)
  *   VIDEO_MAX_HEIGHT    default 240
  *   YT_DLP_BIN / FFMPEG_BIN / FFPROBE_BIN   defaults yt-dlp / ffmpeg / ffprobe
@@ -35,11 +41,12 @@
 import { mkdir } from "node:fs/promises";
 import { pitchClient } from "../../pitch/client";
 import { elevenLabsTimer } from "../../timing/elevenlabs";
+import { openRouterTimer } from "../../timing/openrouter";
 import { UPLOAD_SLACK_BYTES, createApp } from "./app";
 import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "./contract";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
-import { songFetcher } from "./media";
+import { audioCutter, songFetcher } from "./media";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -116,10 +123,12 @@ async function main(): Promise<void> {
     maxQueued: number("MAX_QUEUED", 3),
     ttlMs: number("JOB_TTL_MINUTES", 1440) * 60_000,
     fetchBudgetMs: number("FETCH_BUDGET_MINUTES", 15) * 60_000,
-    timingBudgetMs: number("TIMING_BUDGET_MINUTES", 3) * 60_000,
+    timingBudgetMs: number("TIMING_BUDGET_MINUTES", 6) * 60_000,
     pitchBudgetMs: number("PITCH_BUDGET_MINUTES", 10) * 60_000,
   };
   const elevenLabsUrl = process.env["ELEVENLABS_URL"]?.trim() || undefined;
+  const openRouterKey = process.env["OPENROUTER_API_KEY"]?.trim() || undefined;
+  const openRouterModel = process.env["OPENROUTER_MODEL"]?.trim() || undefined;
   const clients = (process.env["YT_DLP_CLIENTS"]?.trim() || "default,android,ios,web_safari")
     .split(",")
     .map((client) => client.trim())
@@ -144,7 +153,18 @@ async function main(): Promise<void> {
       maxHeight: number("VIDEO_MAX_HEIGHT", 240),
       log,
     }),
-    timer: elevenLabsTimer({ apiKey: elevenLabsKey, ...(elevenLabsUrl === undefined ? {} : { url: elevenLabsUrl }) }),
+    timers: {
+      elevenlabs: elevenLabsTimer({ apiKey: elevenLabsKey, ...(elevenLabsUrl === undefined ? {} : { url: elevenLabsUrl }) }),
+      ...(openRouterKey === undefined
+        ? {}
+        : {
+            openrouter: openRouterTimer({
+              apiKey: openRouterKey,
+              cut: audioCutter(process.env["FFMPEG_BIN"] === undefined ? {} : { ffmpeg: process.env["FFMPEG_BIN"] }),
+              ...(openRouterModel === undefined ? {} : { model: openRouterModel }),
+            }),
+          }),
+    },
     pitch: pitchClient({ baseUrl: pitchUrl, secret: pitchSecret }),
     store,
     now: () => Date.now(),
@@ -187,7 +207,7 @@ async function main(): Promise<void> {
     // second idle timeout would cut a slow upload off mid-body.
     idleTimeout: 120,
   });
-  log(`song server listening on ${server.port}, data in ${dataDir}${corsOrigins.length === 0 ? "" : `, CORS for ${corsOrigins.join(" ")}`}`);
+  log(`song server listening on ${server.port}, timing by ${jobs.timings.join(" or ")}, data in ${dataDir}${corsOrigins.length === 0 ? "" : `, CORS for ${corsOrigins.join(" ")}`}`);
 }
 
 if (import.meta.main) {

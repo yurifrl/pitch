@@ -7,7 +7,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { elevenLabsTimer } from "../timing/elevenlabs";
-import { KEY, LIMITS, SONG_URL, chartOf, harness, laAlignment, type Harness } from "./song-fakes";
+import { KEY, LIMITS, SONG_URL, chartOf, harness, laAlignment, laTiming, timerThat, type Harness } from "./song-fakes";
 
 function jobId(body: unknown): string {
   if (typeof body === "object" && body !== null && "id" in body && typeof body.id === "string") return body.id;
@@ -78,7 +78,36 @@ describe("access", () => {
     const { app } = await appUnderTest();
     const response = await app.request("/health");
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok" });
+    expect(await response.json()).toEqual({ status: "ok", timing: ["elevenlabs"] });
+  });
+
+  test("lists the timing services it has a key for, and refuses a song that asks for another", async () => {
+    const plain = await appUnderTest();
+    const refused = await plain.send("/songs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la\nla", timing: "openrouter" }),
+    });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("bad_request");
+
+    const unknown = await plain.send("/songs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la\nla", timing: "someone-else" }),
+    });
+    expect(unknown.status).toBe(400);
+
+    const both = await appUnderTest({
+      timers: { elevenlabs: timerThat(() => Promise.resolve(laTiming())), openrouter: { ...timerThat(() => Promise.resolve(laTiming())), name: "openrouter" } },
+    });
+    expect(await (await both.app.request("/health")).json()).toEqual({ status: "ok", timing: ["elevenlabs", "openrouter"] });
+    const taken = await both.send("/songs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ youtubeUrl: SONG_URL, lyrics: "la\nla", timing: "openrouter" }),
+    });
+    expect(taken.status).toBe(202);
   });
 });
 
@@ -287,7 +316,7 @@ describe("a song through the app", () => {
       await Bun.write(audioPath, new Uint8Array([1, 2, 3]));
       let keySent: string | null = null;
       const under = await appUnderTest({
-        timer: elevenLabsTimer({ apiKey: KEY, url: "https://elevenlabs.test/v1/forced-alignment" }),
+        timers: { elevenlabs: elevenLabsTimer({ apiKey: KEY, url: "https://elevenlabs.test/v1/forced-alignment" }) },
         fetchSong: async () => ({ audioPath, title: "Fixture song", duration: 2 }),
         http: async (_url, init) => {
           keySent = new Headers(init?.headers).get("xi-api-key");

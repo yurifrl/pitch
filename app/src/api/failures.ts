@@ -19,6 +19,7 @@ const SENTENCES: Record<AppFailure, string> = {
   unsupported_media: "O servidor não conseguiu ler esse arquivo. Escolha um arquivo de áudio ou vídeo com som.",
   elevenlabs_key_refused: "A ElevenLabs recusou a chave do servidor. Quem cuida do servidor precisa trocar a chave.",
   elevenlabs_failed: "A ElevenLabs não conseguiu alinhar a letra agora. Tente de novo em alguns minutos.",
+  openrouter_failed: "O modelo da OpenAI não conseguiu alinhar a letra desta música. Tente de novo, ou escolha a ElevenLabs.",
   pitch_failed: "O servidor não conseguiu encontrar as notas desta música. Tente de novo mais tarde.",
   internal: "O servidor teve um problema e não terminou a música. Tente de novo.",
   bad_request: "O servidor recusou o pedido. Confira o link ou o arquivo, e se a letra foi colada.",

@@ -9,11 +9,14 @@
  */
 
 import {
+  DEFAULT_TIMING,
   JOB_ID_HEADER,
   isErrorCode,
   isJobId,
+  isTimingService,
   type ErrorCode,
   type JobView,
+  type TimingService,
   JOB_STATUSES,
 } from "../shared/contract";
 
@@ -65,6 +68,14 @@ export interface NewSongRequest {
   readonly lyrics: string;
   readonly language: "pt" | "en";
   readonly title?: string;
+  /** Who times the lyrics; absent, the server's default. One of what `health()` lists. */
+  readonly timing?: TimingService;
+}
+
+/** What `GET /health` says about the server. */
+export interface ServerInfo {
+  /** The timing services a song may ask for; a server too old to say offers only the default. */
+  readonly timing: readonly TimingService[];
 }
 
 export interface CreateOptions {
@@ -75,8 +86,8 @@ export interface CreateOptions {
 }
 
 export interface PitchApi {
-  /** `GET /health`. Resolves when the server is up. */
-  health(): Promise<void>;
+  /** `GET /health`. Resolves when the server is up, with what it offers. */
+  health(): Promise<ServerInfo>;
   /**
    * A tiny request for a job that cannot exist: the song server answers it with
    * its own `not_found`, which proves the address is a pitch server and not
@@ -248,6 +259,9 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
       if (typeof body !== "object" || body === null || (body as { status?: unknown }).status !== "ok") {
         throw new ApiError("bad_answer", 200, "the health answer is not the song server's");
       }
+      const listed = (body as { timing?: unknown }).timing;
+      const timing = Array.isArray(listed) ? listed.filter(isTimingService) : [];
+      return { timing: timing.length > 0 ? timing : [DEFAULT_TIMING] };
     },
 
     async probe() {
@@ -267,6 +281,7 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
         lyrics: request.lyrics,
         language: request.language,
         ...(request.title !== undefined && request.title.trim() !== "" ? { title: request.title.trim() } : {}),
+        ...(request.timing === undefined ? {} : { timing: request.timing }),
       };
       let body: BodyInit;
       if (request.source.kind === "youtube") {

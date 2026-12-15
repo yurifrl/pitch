@@ -297,13 +297,20 @@ on a create, so it can cancel a song whose answer it never saw):
 | `GET /songs/:id/chart` | the SongChart v1 JSON, as `chart.json` holds it. |
 | `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
 | `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, and its folder goes with it. |
-| `GET /health` | `{ status: "ok" }`, for the kubelet's probe and the app's "Testar". |
+| `GET /health` | `{ status: "ok", timing: [...] }`, for the kubelet's probe and the app's "Testar"; `timing` lists who may time the lyrics on this server. |
 
 No request carries a credential: the app holds none. The ElevenLabs key is the server's own,
 `ELEVENLABS_API_KEY` from its environment (required: unset and the process refuses to start). No
 request carries it and no answer returns it; it is sent to ElevenLabs and nowhere else, never stored,
 never in a job's state and never in a log line (the app logs the method, the path and the status;
 the pipeline logs the step).
+
+Who times the lyrics is chosen per song: `timing` on `POST /songs`, `elevenlabs` (the default) or
+`openrouter`. The second needs `OPENROUTER_API_KEY` in the server's environment and sends the song,
+a minute at a time, to a model that listens (`OPENROUTER_MODEL`, default `openai/gpt-6.3-astra`),
+which answers with a start and an end per word (`timing/openrouter.ts`). The notes are measured by
+the pitch service either way. The app shows the choice on the import screen only when `/health`
+lists both.
 
 The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture and
 probes the length, ElevenLabs aligns the lyrics with the server's key, `timing/lyrics.ts` folds the
@@ -346,7 +353,7 @@ overhead before the app sees it.
 (`--match-filter duration<=…` and `--max-filesize`), so a song the service would refuse is never
 downloaded; the probe repeats the length check when it lands, as the backstop. Every outbound call
 carries a ceiling of its own — `FETCH_BUDGET_MINUTES` (15) for the download and the cuts made from
-it, `TIMING_BUDGET_MINUTES` (3) for the aligner, `PITCH_BUDGET_MINUTES` (10) for the pitch service —
+it, `TIMING_BUDGET_MINUTES` (6) for the aligner, `PITCH_BUDGET_MINUTES` (10) for the pitch service —
 and a running song older than all three put together is failed as `internal` with the slot freed, so
 a call that never answers cannot wedge the queue. Finished songs are dropped after
 `JOB_TTL_MINUTES` (1440), on a sweep and on the read that finds them stale.

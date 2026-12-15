@@ -16,6 +16,7 @@
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { youtubeWatchUrl } from "./contract";
+import type { AudioCutter } from "../../timing/openrouter";
 import { STORE_FILES, SongError, type FetchSongInput, type FetchedSong, type SongFetcher } from "./jobs";
 
 export { youtubeWatchUrl };
@@ -190,6 +191,11 @@ export function buildAudioArgs(input: string, output: string): string[] {
 }
 
 export const AUDIO_FILE = "audio.m4a";
+
+/** A stretch of the song as a small mono mp3, on stdout: what a listening model is sent a window at a time. */
+export function buildWindowArgs(input: string, fromSeconds: number, seconds: number): string[] {
+  return ["-v", "error", "-ss", fromSeconds.toFixed(3), "-t", seconds.toFixed(3), "-i", input, "-vn", "-ac", "1", "-ar", "22050", "-c:a", "libmp3lame", "-b:a", "64k", "-f", "mp3", "pipe:1"];
+}
 
 /** Long enough for a ten minute song on a slow link, short enough to give up. */
 const DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
@@ -399,4 +405,23 @@ async function readInfo(path: string): Promise<{ title: string | null }> {
     // An unreadable sidecar only costs the title; the caller's own name is used.
   }
   return { title: null };
+}
+
+/** Cuts a window out of a song on disk with ffmpeg: the `AudioCutter` the OpenRouter timer is given. */
+export function audioCutter(options: { ffmpeg?: string } = {}): AudioCutter {
+  const ffmpeg = options.ffmpeg ?? "ffmpeg";
+  return async (audio, fromSeconds, seconds, signal) => {
+    if (!("path" in audio)) throw new SongError("internal", "a window can only be cut from a song on disk");
+    const deadline = AbortSignal.timeout(TRANSCODE_TIMEOUT_MS);
+    const proc = Bun.spawn([ffmpeg, ...buildWindowArgs(audio.path, fromSeconds, seconds)], {
+      stdout: "pipe",
+      stderr: "pipe",
+      signal: signal === undefined ? deadline : AbortSignal.any([signal, deadline]),
+    });
+    const [bytes, stderr, code] = await Promise.all([new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).text(), proc.exited]);
+    if (code !== 0 || bytes.byteLength === 0) {
+      throw new SongError("internal", `ffmpeg could not cut ${seconds.toFixed(1)}s at ${fromSeconds.toFixed(1)}s: ${tail(stderr) || `exit ${code}`}`);
+    }
+    return { bytes: new Uint8Array(bytes), format: "mp3" };
+  };
 }

@@ -20,7 +20,7 @@ export type WorkingStatus = "fetching" | "timing" | "pitch" | "building";
 
 const STEPS: readonly { status: WorkingStatus; title: string; working: string; short: string }[] = [
   { status: "fetching", title: "Pegar a música", working: "Baixando no servidor", short: "pegando a música" },
-  { status: "timing", title: "Alinhar a letra com o canto", working: "Na ElevenLabs, com a sua chave", short: "alinhando a letra" },
+  { status: "timing", title: "Alinhar a letra com o canto", working: "Ouvindo o canto, pelo servidor", short: "alinhando a letra" },
   { status: "pitch", title: "Encontrar as notas", working: "Ouvindo a melodia no servidor", short: "encontrando as notas" },
   { status: "building", title: "Montar a música", working: "Juntando letra e notas", short: "montando" },
 ];

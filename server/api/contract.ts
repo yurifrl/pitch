@@ -59,7 +59,7 @@ export function stepAtProgress(progress: number): ProgressStep {
 
 /**
  * The codes the phone shows. The set is closed: a job's failure carries one of
- * the first eight, and the server answers the requests it refuses with
+ * the first nine, and the server answers the requests it refuses with
  * `bad_request`, `not_found` or `busy` — the same shape, so one
  * decoder on the phone reads every refusal this service can make.
  */
@@ -70,6 +70,7 @@ export const ERROR_CODES = [
   "unsupported_media",
   "elevenlabs_key_refused",
   "elevenlabs_failed",
+  "openrouter_failed",
   "pitch_failed",
   "internal",
   "bad_request",
@@ -81,6 +82,20 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export function isErrorCode(value: unknown): value is ErrorCode {
   return typeof value === "string" && (ERROR_CODES as readonly string[]).includes(value);
+}
+
+/**
+ * Who times the lyrics, chosen per song on `POST /songs` as `timing`:
+ * ElevenLabs forced alignment (the default), or a model that listens, through
+ * OpenRouter. The notes are measured by the pitch service either way.
+ * `GET /health` lists the ones this server has a key for, as `timing`.
+ */
+export const TIMING_SERVICES = ["elevenlabs", "openrouter"] as const;
+export type TimingService = (typeof TIMING_SERVICES)[number];
+export const DEFAULT_TIMING: TimingService = "elevenlabs";
+
+export function isTimingService(value: unknown): value is TimingService {
+  return typeof value === "string" && (TIMING_SERVICES as readonly string[]).includes(value);
 }
 
 /** What `GET /songs/:id` answers. */

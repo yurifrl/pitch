@@ -17,7 +17,7 @@ import { PitchError, framesOf, type PitchClient } from "../../pitch/client";
 import { TimingError } from "../../timing/errors";
 import { timeLyrics } from "../../timing/lyrics";
 import { flattenPhrases, type FetchLike, type LyricTimer } from "../../timing/types";
-import { jobProgress, type ErrorCode, type JobStatus, type JobView, type ProgressStep } from "./contract";
+import { DEFAULT_TIMING, TIMING_SERVICES, jobProgress, type ErrorCode, type JobStatus, type JobView, type ProgressStep, type TimingService } from "./contract";
 
 export type { ErrorCode, JobStatus, JobView } from "./contract";
 
@@ -117,8 +117,11 @@ export interface Limits {
 
 export interface JobDeps {
   readonly fetchSong: SongFetcher;
-  /** The timing service, holding the server's own ElevenLabs key. */
-  readonly timer: LyricTimer;
+  /**
+   * The timing services this server has a key for, each holding its own. The
+   * default one (`DEFAULT_TIMING`) is always there; a song names another.
+   */
+  readonly timers: { readonly [DEFAULT_TIMING]: LyricTimer } & Partial<Record<TimingService, LyricTimer>>;
   readonly pitch: PitchClient;
   readonly store: FileStore;
   /** Milliseconds since the epoch. */
@@ -138,9 +141,13 @@ export interface NewSong {
   readonly language?: string;
   /** The caller's own name for the song; the fetcher's title is the fallback. */
   readonly title?: string;
+  /** Who times the lyrics; absent, the default. One of `Jobs.timings`. */
+  readonly timing?: TimingService;
 }
 
 export interface Jobs {
+  /** The timing services a song may ask for, the default first. */
+  readonly timings: readonly TimingService[];
   /** Queues a song. Throws `QueueFullError` when the queue is already full. */
   create(id: string, song: NewSong): void;
   get(id: string): JobView | null;
@@ -296,7 +303,8 @@ export function createJobs(deps: JobDeps): Jobs {
 
       step("timing");
       deps.log(`job ${job.id}: timing the lyrics`);
-      const timer = deps.timer;
+      const timer = deps.timers[song.timing ?? DEFAULT_TIMING];
+      if (timer === undefined) throw new SongError("bad_request", `this server has no key for the timing service "${song.timing}"`);
       const result = await timer.time({
         audio: { path: fetched.audioPath },
         lyrics: song.lyrics,
@@ -356,6 +364,7 @@ export function createJobs(deps: JobDeps): Jobs {
   }
 
   return {
+    timings: TIMING_SERVICES.filter((name) => deps.timers[name] !== undefined),
     create(id, song) {
       if (pending.length >= deps.limits.maxQueued) {
         throw new QueueFullError(`the queue already holds ${deps.limits.maxQueued} songs`);
@@ -443,6 +452,7 @@ export function describe(error: unknown, step: JobStatus): { code: ErrorCode; me
   if (error instanceof SongError) return { code: error.code, message: clip(error.message) };
   if (error instanceof TimingError) {
     const refused = error.status === 401 || error.status === 403;
+    if (error.source === "openrouter") return { code: "openrouter_failed", message: clip(error.message) };
     return {
       code: refused ? "elevenlabs_key_refused" : "elevenlabs_failed",
       message: clip(error.message),

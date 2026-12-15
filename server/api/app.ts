@@ -12,7 +12,7 @@
 
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
-import { JOB_ID_HEADER, isJobId, uploadMegabytes } from "./contract";
+import { JOB_ID_HEADER, isJobId, isTimingService, uploadMegabytes, type TimingService } from "./contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
 
@@ -89,7 +89,7 @@ function songFrom(json: unknown): NewSong {
 }
 
 /** The fields both shapes share, checked the same way. */
-function commonFields(fields: Record<string, unknown>): Pick<NewSong, "lyrics" | "language" | "title"> {
+function commonFields(fields: Record<string, unknown>): Pick<NewSong, "lyrics" | "language" | "title" | "timing"> {
   const lyrics = fields["lyrics"];
   if (typeof lyrics !== "string" || lyrics.trim() === "") {
     throw new RequestError(400, "bad_request", "send the lyrics in `lyrics`");
@@ -97,8 +97,13 @@ function commonFields(fields: Record<string, unknown>): Pick<NewSong, "lyrics" |
   if (lyrics.length > LYRICS_LIMIT) throw new RequestError(413, "bad_request", `the lyrics are longer than ${LYRICS_LIMIT} characters`);
   const language = fields["language"];
   const title = fields["title"];
+  const timing = fields["timing"];
+  if (timing !== undefined && timing !== "" && !isTimingService(timing)) {
+    throw new RequestError(400, "bad_request", "`timing` is not a timing service this server knows");
+  }
   return {
     lyrics,
+    ...(isTimingService(timing) ? { timing } : {}),
     ...(typeof language === "string" && language.trim() !== "" ? { language: language.trim() } : {}),
     ...(typeof title === "string" && title.trim() !== "" ? { title: title.trim().slice(0, 200) } : {}),
   };
@@ -137,7 +142,17 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   // The service's own liveness, for the kubelet's probe and the app's "Testar".
-  app.get("/health", (c) => c.json({ status: "ok" }));
+  // `timing` is what a song may ask for on this server: the app offers no more.
+  app.get("/health", (c) => c.json({ status: "ok", timing: deps.jobs.timings }));
+
+  /** A song may only ask for a timing service this server has a key for. */
+  function offered(song: NewSong): NewSong {
+    const asked: TimingService | undefined = song.timing;
+    if (asked !== undefined && !deps.jobs.timings.includes(asked)) {
+      throw new RequestError(400, "bad_request", `this server has no key for the timing service "${asked}"`);
+    }
+    return song;
+  }
 
   /**
    * One upload in flight at a time: the body and a copy of the file are both in
@@ -186,6 +201,7 @@ export function createApp(deps: AppDeps): Hono {
         lyrics: textField(form, "lyrics"),
         language: textField(form, "language"),
         title: textField(form, "title") ?? file.name.replace(/\.[^.]+$/, ""),
+        timing: textField(form, "timing"),
       });
       return { ...common, ...(watch === null ? {} : { youtubeUrl: watch }) };
     } catch (error) {
@@ -208,7 +224,7 @@ export function createApp(deps: AppDeps): Hono {
     const multipart = (c.req.header("content-type") ?? "").toLowerCase().startsWith("multipart/form-data");
     const song = multipart ? await receiveUpload(c, id) : songFrom(await jsonBody(c));
     try {
-      deps.jobs.create(id, song);
+      deps.jobs.create(id, offered(song));
     } catch (error) {
       await deps.store.remove(id).catch(() => {});
       throw error;
