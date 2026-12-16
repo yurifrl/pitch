@@ -65,8 +65,13 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
+# Every folder the server imports from. test/song-image.test.ts follows the
+# imports from main.ts and fails when one of them is missing here: an image
+# without it builds fine and exits at boot.
 COPY chart ./chart
+COPY piano ./piano
 COPY pitch ./pitch
+COPY service ./service
 COPY timing ./timing
 COPY server/api ./server/api
 

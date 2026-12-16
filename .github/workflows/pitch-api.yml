@@ -15,6 +15,8 @@ on:
       - 'chart/**'
       - 'timing/**'
       - 'pitch/**'
+      - 'piano/**'
+      - 'service/**'
       - 'test/**'
       - 'package.json'
       - 'bun.lock'
@@ -96,8 +98,8 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          # The repository root: the image copies chart/, pitch/, timing/ and
-          # server/api/ out of it. .dockerignore keeps the rest out.
+          # The repository root: the image copies chart/, piano/, pitch/,
+          # service/, timing/ and server/api/ out of it. .dockerignore keeps the rest out.
           context: .
           file: server/api/Dockerfile
           # The standalone yt-dlp builds exist for both, so the same image runs
