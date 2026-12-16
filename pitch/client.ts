@@ -1,10 +1,12 @@
 /**
  * The pitch service, as the app and the command use it.
  *
- * Two endpoints. `/pitch` answers one frame every `hop_ms` of audio, in order:
+ * Three endpoints. `/pitch` answers one frame every `hop_ms` of audio, in order:
  * a hertz value (0 when nothing was sung) and the model's confidence. The chart
  * builder wants a time per frame and no confidence, so the conversion lives
  * here, in the thin client, and `chart/` stays a pure function of its input.
+ * `/piano` takes the same upload and answers the song played on a piano, an MP3
+ * as long as the song.
  */
 
 import type { PitchFrame } from "../chart/types";
@@ -57,6 +59,8 @@ export interface PitchClient {
   health(): Promise<PitchHealth>;
   /** The song's pitch line. `signal` aborts the request when the job is dropped. */
   pitch(audio: AudioInput, signal?: AbortSignal): Promise<PitchAnswer>;
+  /** The song as a piano cover: MP3 bytes, as long as the song. `signal` as above. */
+  piano(audio: AudioInput, signal?: AbortSignal): Promise<Uint8Array>;
 }
 
 export interface PitchClientOptions {
@@ -73,6 +77,22 @@ export function pitchClient(options: PitchClientOptions): PitchClient {
   const base = options.baseUrl.replace(/\/+$/, "");
   const send = options.fetch ?? ((input: string, init?: RequestInit) => fetch(input, init));
 
+  /** Post the song to one endpoint the way every upload goes; a refusal throws, named for `what`. */
+  async function upload(what: string, audio: AudioInput, signal?: AbortSignal): Promise<Response> {
+    const form = new FormData();
+    form.append(AUDIO_FIELD, new Blob([await readAudio(audio)]), audioName(audio));
+    const response = await send(`${base}/${what}`, {
+      method: "POST",
+      headers: { [SECRET_HEADER]: options.secret },
+      body: form,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (!response.ok) {
+      throw new PitchError(response.status, `${what}: the service refused the song (HTTP ${response.status})`, clip(await response.text()));
+    }
+    return response;
+  }
+
   return {
     async health() {
       const response = await send(`${base}/health`, { headers: { [SECRET_HEADER]: options.secret } });
@@ -84,19 +104,13 @@ export function pitchClient(options: PitchClientOptions): PitchClient {
     },
 
     async pitch(audio: AudioInput, signal?: AbortSignal) {
-      const form = new FormData();
-      form.append(AUDIO_FIELD, new Blob([await readAudio(audio)]), audioName(audio));
-      const response = await send(`${base}/pitch`, {
-        method: "POST",
-        headers: { [SECRET_HEADER]: options.secret },
-        body: form,
-        ...(signal === undefined ? {} : { signal }),
-      });
-      const body = await response.text();
-      if (!response.ok) {
-        throw new PitchError(response.status, `pitch: the service refused the song (HTTP ${response.status})`, clip(body));
-      }
-      return readAnswer(body);
+      const response = await upload("pitch", audio, signal);
+      return readAnswer(await response.text());
+    },
+
+    async piano(audio: AudioInput, signal?: AbortSignal) {
+      const response = await upload("piano", audio, signal);
+      return readPiano(response.headers.get("content-type"), new Uint8Array(await response.arrayBuffer()));
     },
   };
 }
@@ -152,6 +166,18 @@ export function readAnswer(body: string): PitchAnswer {
     device: typeof parsed["device"] === "string" ? parsed["device"] : "unknown",
     seconds_taken: typeof parsed["seconds_taken"] === "number" ? parsed["seconds_taken"] : 0,
   };
+}
+
+/**
+ * Read a piano body. A proxy's error page can arrive as a 200 too, so the
+ * answer has to say it is audio, and an empty one is no cover at all.
+ */
+export function readPiano(contentType: string | null, bytes: Uint8Array): Uint8Array {
+  if (contentType !== null && !/^audio\//i.test(contentType.trim())) {
+    throw new PitchError(null, `piano: the answer is ${contentType}, not audio`, clip(new TextDecoder().decode(bytes.slice(0, 2000))));
+  }
+  if (bytes.byteLength === 0) throw new PitchError(null, "piano: the answer is empty");
+  return bytes;
 }
 
 /** The frames the chart builder reads, one per hop, unvoiced as null. */

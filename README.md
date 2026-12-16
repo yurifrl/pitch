@@ -281,21 +281,23 @@ repo's `.env` for local runs), copy
 
 ## The song server
 
-`server/api` is what the phone talks to: a link (or an upload) and the lyrics go in, a chart and a
-small mp4 come out. It imports `chart/`, `timing/` and `pitch/` directly, so the chart the app plays
-is built by the same code `bun scripts/pitch-test.ts` runs; only the processes around that —
-yt-dlp, ffmpeg, the two services — sit behind ports (`fetchSong`, `LyricTimer`, `PitchClient`, a
-file store), which is why the whole pipeline runs against fakes in `bun test`.
+`server/api` is what the phone talks to: a link (or an upload) and the lyrics go in, a chart, a
+small mp4 and the same mp4 with a piano in place of the song come out. It imports `chart/`,
+`timing/` and `pitch/` directly, so the chart the app plays is built by the same code
+`bun scripts/pitch-test.ts` runs; only the processes around that —
+yt-dlp, ffmpeg, the two services — sit behind ports (`fetchSong`, `LyricTimer`, `PitchClient`,
+`muxPiano`, a file store), which is why the whole pipeline runs against fakes in `bun test`.
 
-The contract is six endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
+The contract is seven endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
 on a create, so it can cancel a song whose answer it never saw):
 
 | | |
 | --- | --- |
 | `POST /songs` | JSON `{ youtubeUrl, lyrics, language?, title? }`, or multipart with a `file` part plus the same text fields. Answers `202 { id }`. |
-| `GET /songs/:id` | `{ id, status, progress, title, duration, error?, files? }`; `progress` runs 0..1 over `queued`, `fetching`, `timing`, `pitch`, `building`, `done`, and `files` (`/songs/<id>/video`, `/songs/<id>/chart`) appears once it is done. A `failed` job keeps the step it died on and carries `error.code`. |
+| `GET /songs/:id` | `{ id, status, progress, title, duration, error?, files? }`; `progress` runs 0..1 over `queued`, `fetching`, `timing`, `pitch`, `building`, `done`, and `files` (`/songs/<id>/video`, `/songs/<id>/chart`, and `/songs/<id>/piano` when the piano version was made) appears once it is done. A `failed` job keeps the step it died on and carries `error.code`. |
 | `GET /songs/:id/chart` | the SongChart v1 JSON, as `chart.json` holds it. |
 | `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
+| `GET /songs/:id/piano` | the piano version, served exactly as the video: the same picture, the piano cover as its only sound, the same length to the frame, so the phone swaps one for the other mid-song. `404` for a song that finished without one. |
 | `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, and its folder goes with it. |
 | `GET /health` | `{ status: "ok", timing: [...] }`, for the kubelet's probe and the app's "Testar"; `timing` lists who may time the lyrics on this server. |
 
@@ -312,10 +314,16 @@ which answers with a start and an end per word (`timing/openrouter.ts`). The not
 the pitch service either way. The app shows the choice on the import screen only when `/health`
 lists both.
 
-The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture and
-probes the length, ElevenLabs aligns the lyrics with the server's key, `timing/lyrics.ts` folds the
-answer into syllables, the pitch service measures the line, and `chart/build.ts` turns the two into
-the chart. Anything that stops it becomes one of a closed set of codes the phone can act on:
+The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture
+and probes the length, ElevenLabs aligns the lyrics with the server's key, `timing/lyrics.ts` folds
+the answer into syllables, the pitch service measures the line, and in `building` the note service's
+`POST /piano` plays the same audio on a piano, ffmpeg lays that MP3 under a copy of the video's
+picture as `piano.mp4` (padded with silence or cut, so it is exactly as long as `video.mp4`), and
+`chart/build.ts` turns the timing and the pitch into the chart. The piano has no status of its own on
+purpose: the statuses are a closed list every installed app checks, so a new one would fail their
+imports. It is an extra: whatever goes wrong making it — the service down or refusing, its budget spent, ffmpeg failing — is one log line
+(`job <id>: no piano: …`), and the song finishes `done` without `files.piano`. Only a cancel stops
+it there. Anything that stops it becomes one of a closed set of codes the phone can act on:
 `youtube_blocked`, `youtube_unavailable`, `too_long`, `unsupported_media`, `elevenlabs_key_refused`
 (a `401` from the aligner, mapped from the status the client now carries), `elevenlabs_failed`,
 `pitch_failed`, `internal`. A failure deletes the files at once and keeps only the record, so a
@@ -353,8 +361,9 @@ overhead before the app sees it.
 (`--match-filter duration<=…` and `--max-filesize`), so a song the service would refuse is never
 downloaded; the probe repeats the length check when it lands, as the backstop. Every outbound call
 carries a ceiling of its own — `FETCH_BUDGET_MINUTES` (15) for the download and the cuts made from
-it, `TIMING_BUDGET_MINUTES` (6) for the aligner, `PITCH_BUDGET_MINUTES` (10) for the pitch service —
-and a running song older than all three put together is failed as `internal` with the slot freed, so
+it, `TIMING_BUDGET_MINUTES` (6) for the aligner, `PITCH_BUDGET_MINUTES` (10) for the pitch service,
+`PIANO_BUDGET_MINUTES` (10) for the piano cover and its mux —
+and a running song older than all four put together is failed as `internal` with the slot freed, so
 a call that never answers cannot wedge the queue. Finished songs are dropped after
 `JOB_TTL_MINUTES` (1440), on a sweep and on the read that finds them stale.
 
@@ -433,7 +442,7 @@ reads cleanly.
 chart/       pitch math, the SongChart document, the chart builder, guide track, click track,
              layout.ts (a phrase on the singing screen) and excerpt.ts (a window of a chart)
 timing/      the LyricTimer interface, the ElevenLabs client, syllable rules, prices
-pitch/       the pitch client: multipart upload in, PitchFrame[] out
+pitch/       the pitch client: multipart upload in, PitchFrame[] out (and the piano cover's MP3)
 scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts (preview
              entry), cli.ts and pitch-run.ts (the two pipelines), options.ts (the flag, out-folder
              and fixtures rules every command shares), preview-run.ts (the preview's work),
@@ -473,7 +482,10 @@ the printed tables and that the files land inside `--out` and nowhere else.
 
 The song server is tested without a socket, a song or a key: `test/song-fakes.ts` hands the pipeline
 a fetcher, a timer and a pitch client that answer from `fixtures/pitch`, and the suite then pins a
-whole run (the chart's notes are the fixture's two, a perfect fifth apart), the error path a `401`
+whole run (the chart's notes are the fixture's two, a perfect fifth apart), every step in the
+contract's order with its progress (and none outside the list old apps accept), a piano that fails four ways and still ends `done` without
+`files.piano`, a cancel mid-piano, the piano version served in ranges like the video, the mux run
+for real with ffmpeg when it is installed (a short and a long piano both held to the video's length), the error path a `401`
 from the aligner takes, the queue refusing the fifth song with `429`, a stale song leaving the disk
 on `prune`, and — through the real HTTP app — that no request needs a credential, CORS for a listed origin and none for another, the `202`, the `206` range, a rejected link,
 an over-long song, a delete mid-download, and — with the real ElevenLabs client posting to a stub —

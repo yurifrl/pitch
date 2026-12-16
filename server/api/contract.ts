@@ -107,7 +107,14 @@ export interface JobView {
   readonly title: string | null;
   readonly duration: number | null;
   readonly error?: { readonly code: ErrorCode; readonly message: string };
-  readonly files?: { readonly video: string; readonly chart: string };
+  /**
+   * `piano` is the same video with the song's sound replaced by a piano cover
+   * of it, same length, so the phone swaps one for the other mid-song. It is
+   * absent when the cover could not be made: a song never fails for it. It is
+   * made during `building`, not in a step of its own: the steps are a closed
+   * set every installed app checks, so a new one would fail their imports.
+   */
+  readonly files?: { readonly video: string; readonly chart: string; readonly piano?: string };
 }
 
 /** The body of every refusal: a request the server turned away, or a route it lacks. */

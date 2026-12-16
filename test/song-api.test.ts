@@ -134,6 +134,7 @@ describe("CORS", () => {
       ["/songs", "POST", "content-type"],
       ["/songs", "POST", "x-pitch-job-id"],
       [`/songs/${id}/video`, "GET", "range"],
+      [`/songs/${id}/piano`, "GET", "range"],
       [`/songs/${id}`, "DELETE", ""],
     ] as const) {
       const response = await preflight(under, path, WEB, method, headers);
@@ -240,7 +241,7 @@ describe("a song through the app", () => {
       progress: 1,
       title: "La",
       duration: 2,
-      files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` },
+      files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart`, piano: `/songs/${id}/piano` },
     });
 
     const served = await under.send(`/songs/${id}/chart`);
@@ -272,6 +273,45 @@ describe("a song through the app", () => {
     expect(slice.headers.get("content-range")).toBe("bytes 2-4/10");
     expect(slice.headers.get("content-length")).toBe("3");
     expect(await slice.text()).toBe("234");
+  });
+
+  test("serves the piano version whole and in ranges, exactly as the video", async () => {
+    const under = await appUnderTest();
+    const id = await queued(under);
+    under.fake.store.files.set(`${id}/${STORE_FILES.piano}`, new TextEncoder().encode("abcdefghij"));
+
+    const whole = await under.send(`/songs/${id}/piano`);
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("content-type")).toBe("video/mp4");
+    expect(whole.headers.get("accept-ranges")).toBe("bytes");
+    expect(whole.headers.get("content-length")).toBe("10");
+    expect(await whole.text()).toBe("abcdefghij");
+
+    const slice = await under.send(`/songs/${id}/piano`, { headers: { range: "bytes=2-4" } });
+    expect(slice.status).toBe(206);
+    expect(slice.headers.get("content-range")).toBe("bytes 2-4/10");
+    expect(slice.headers.get("content-length")).toBe("3");
+    expect(await slice.text()).toBe("cde");
+
+    const suffix = await under.send(`/songs/${id}/piano`, { headers: { range: "bytes=-3" } });
+    expect(suffix.status).toBe(206);
+    expect(await suffix.text()).toBe("hij");
+
+    const outside = await under.send(`/songs/${id}/piano`, { headers: { range: "bytes=10-12" } });
+    expect(outside.status).toBe(416);
+    expect(outside.headers.get("content-range")).toBe("bytes */10");
+  });
+
+  test("answers 404 for the piano of a song that finished without one", async () => {
+    const under = await appUnderTest({ muxPiano: () => Promise.reject(new Error("ffmpeg is not there")) });
+    const id = await queued(under);
+
+    const view = await (await under.send(`/songs/${id}`)).json();
+    expect(view).toMatchObject({ status: "done", files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` } });
+    expect(JSON.stringify(view)).not.toContain("piano");
+    const piano = await under.send(`/songs/${id}/piano`, { headers: { range: "bytes=0-" } });
+    expect(piano.status).toBe(404);
+    expect(await piano.json()).toEqual({ error: { code: "not_found", message: "no piano for that song" } });
   });
 
   test("deletes a song, and answers 404 once it is gone", async () => {
@@ -358,6 +398,8 @@ describe("redirects", () => {
       `/songs/${id}/`,
       `/songs/${id}/video`,
       `/songs/${id}/video/`,
+      `/songs/${id}/piano`,
+      `/songs/${id}/piano/`,
       `/songs/${id}/chart`,
       `/songs/${id}/chart/`,
       `//songs/${id}/video`,

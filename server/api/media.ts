@@ -1,6 +1,6 @@
 /**
- * The real song port: yt-dlp for the song, ffmpeg for the video and for the
- * audio the timing and pitch services read.
+ * The real song ports: yt-dlp for the song, ffmpeg for the video, for the audio
+ * the timing and pitch services read, and for the piano version of the video.
  *
  * Every argument list is built by a pure function above, from data that has
  * already been validated. The YouTube link is taken apart down to its id and
@@ -13,11 +13,11 @@
  * that knows what a video file is.
  */
 
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { youtubeWatchUrl } from "./contract";
 import type { AudioCutter } from "../../timing/openrouter";
-import { STORE_FILES, SongError, type FetchSongInput, type FetchedSong, type SongFetcher } from "./jobs";
+import { STORE_FILES, SongError, type FetchSongInput, type FetchedSong, type PianoMuxer, type SongFetcher } from "./jobs";
 
 export { youtubeWatchUrl };
 
@@ -128,32 +128,19 @@ export interface VideoArgsInput {
   readonly maxHeight: number;
 }
 
+/** The soundtrack of every video the phone plays: stereo AAC, the same mix everywhere. */
+const SOUNDTRACK = ["-c:a", "aac", "-b:a", "96k", "-ac", "2"];
+
+/** An mp4 the phone can start before it has all of it. */
+const PLAYABLE_MP4 = ["-movflags", "+faststart", "-f", "mp4"];
+
 /**
  * The video the phone plays: h264, 240p, faststart. The audio is re-encoded to
  * stereo AAC so it is the same mix the singer hears everywhere, and so a file
  * whose soundtrack the browser cannot decode still plays.
  */
 export function buildVideoArgs(input: VideoArgsInput): string[] {
-  const encode = [
-    "-c:v",
-    "libx264",
-    "-preset",
-    "veryfast",
-    "-crf",
-    "30",
-    "-pix_fmt",
-    "yuv420p",
-    "-c:a",
-    "aac",
-    "-b:a",
-    "96k",
-    "-ac",
-    "2",
-    "-movflags",
-    "+faststart",
-    "-f",
-    "mp4",
-  ];
+  const encode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", ...SOUNDTRACK, ...PLAYABLE_MP4];
   if (input.hasVideo) {
     return [
       "-v",
@@ -191,6 +178,50 @@ export function buildAudioArgs(input: string, output: string): string[] {
 }
 
 export const AUDIO_FILE = "audio.m4a";
+
+/** Where the piano cover the service answered waits for the mux; gone once it is done. */
+export const PIANO_AUDIO_FILE = "piano.mp3";
+
+export interface PianoArgsInput {
+  /** The song's `video.mp4`. */
+  readonly video: string;
+  /** The piano cover. */
+  readonly piano: string;
+  readonly output: string;
+  /** The video's length, from ffprobe: what the output is held to. */
+  readonly seconds: number;
+}
+
+/**
+ * The piano version: the video's picture copied untouched, the piano as its
+ * only sound, in the same soundtrack settings as the song's own. The piano is
+ * padded with silence and the whole file cut at the video's length, so a cover
+ * a little short or a little long still swaps with the video second for second.
+ */
+export function buildPianoArgs(input: PianoArgsInput): string[] {
+  return [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    input.video,
+    "-i",
+    input.piano,
+    "-map",
+    "0:v:0",
+    "-map",
+    "1:a:0",
+    "-c:v",
+    "copy",
+    "-af",
+    "apad",
+    ...SOUNDTRACK,
+    "-t",
+    input.seconds.toFixed(3),
+    ...PLAYABLE_MP4,
+    input.output,
+  ];
+}
 
 /** A stretch of the song as a small mono mp3, on stdout: what a listening model is sent a window at a time. */
 export function buildWindowArgs(input: string, fromSeconds: number, seconds: number): string[] {
@@ -423,5 +454,42 @@ export function audioCutter(options: { ffmpeg?: string } = {}): AudioCutter {
       throw new SongError("internal", `ffmpeg could not cut ${seconds.toFixed(1)}s at ${fromSeconds.toFixed(1)}s: ${tail(stderr) || `exit ${code}`}`);
     }
     return { bytes: new Uint8Array(bytes), format: "mp3" };
+  };
+}
+
+export interface PianoMuxerOptions {
+  /** Overrides for the binaries; the image installs them on the path. */
+  readonly ffmpeg?: string;
+  readonly ffprobe?: string;
+}
+
+/**
+ * Lays the piano cover under the job's video with ffmpeg: the `PianoMuxer` the
+ * pipeline is given. ffmpeg writes beside the result and the file is renamed
+ * into place only once it is whole, so a failed or cancelled mux leaves no
+ * `piano.mp4` for the server to offer.
+ */
+export function pianoMuxer(options: PianoMuxerOptions = {}): PianoMuxer {
+  const ffmpeg = options.ffmpeg ?? "ffmpeg";
+  const ffprobe = options.ffprobe ?? "ffprobe";
+  return async ({ dir, piano, signal }) => {
+    const video = join(dir, STORE_FILES.video);
+    const cover = join(dir, PIANO_AUDIO_FILE);
+    const output = join(dir, STORE_FILES.piano);
+    const partial = `${output}.part`;
+    try {
+      const probe = await run(ffprobe, buildProbeArgs(video), PROBE_TIMEOUT_MS, signal);
+      const seconds = Number.parseFloat(probe.stdout.trim());
+      if (probe.code !== 0 || !Number.isFinite(seconds) || seconds <= 0) {
+        throw new SongError("internal", `ffprobe could not read the video's length: ${tail(probe.stderr) || `exit ${probe.code}`}`);
+      }
+      await Bun.write(cover, piano);
+      const mux = await run(ffmpeg, buildPianoArgs({ video, piano: cover, output: partial, seconds }), TRANSCODE_TIMEOUT_MS, signal);
+      if (mux.code !== 0) throw new SongError("internal", `ffmpeg could not lay the piano under the video: ${tail(mux.stderr) || `exit ${mux.code}`}`);
+      await rename(partial, output);
+    } finally {
+      await rm(cover, { force: true });
+      await rm(partial, { force: true });
+    }
   };
 }

@@ -2,7 +2,8 @@
  * The pipeline, and the one-at-a-time queue in front of it.
  *
  * Everything here is a function of injected ports: the song fetcher, the timing
- * service, the pitch service, the files on disk and the clock. Nothing in this
+ * service, the pitch service (which also plays the song on a piano), the muxer
+ * that lays that piano under the video, the files on disk and the clock. Nothing in this
  * file starts a process or opens a socket, so the whole pipeline runs in a test
  * against fakes, and the wiring that does reach the world lives in `media.ts`
  * and `main.ts`.
@@ -41,12 +42,12 @@ export class QueueFullError extends Error {
 }
 
 /** The files a job leaves behind, and the name each is served under. */
-export const STORE_FILES = { video: "video.mp4", chart: "chart.json", upload: "upload.bin" } as const;
+export const STORE_FILES = { video: "video.mp4", chart: "chart.json", piano: "piano.mp4", upload: "upload.bin" } as const;
 
 export type StoreFile = keyof typeof STORE_FILES;
 
-/** The files a finished job serves. */
-export type ResultName = "video" | "chart";
+/** The files a finished job serves. `piano` only when its step made one. */
+export type ResultName = "video" | "chart" | "piano";
 
 /** An inclusive slice of a file, already known to be inside it. */
 export interface ByteRange {
@@ -58,7 +59,8 @@ export interface ByteRange {
  * Where a job's files live.
  *
  * One folder per job id. The fetcher writes `video.mp4` and the audio it cut
- * there, the pipeline writes `chart.json`, and the app reads both back by name.
+ * there, the muxer writes `piano.mp4` beside them, the pipeline writes
+ * `chart.json`, and the app reads them back by name.
  * Removing a job's files is one call, the same whether it failed, was cancelled
  * or expired.
  */
@@ -98,6 +100,23 @@ export interface FetchedSong {
 
 export type SongFetcher = (input: FetchSongInput) => Promise<FetchedSong>;
 
+/** What the piano muxer needs: the cover the pitch service played. */
+export interface PianoInput {
+  /** The job's folder, where the fetcher left `video.mp4`. */
+  readonly dir: string;
+  /** The piano cover, MP3 bytes, as long as the song or near it. */
+  readonly piano: Uint8Array;
+  /** Aborted when the job is cancelled or the step's budget runs out. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Writes `piano.mp4` into the job's folder: the video's own picture with the
+ * piano as its only sound, exactly as long as the video. Writes nothing when it
+ * throws.
+ */
+export type PianoMuxer = (input: PianoInput) => Promise<void>;
+
 export interface Limits {
   /** Longest song the service accepts, in seconds. */
   readonly maxSeconds: number;
@@ -113,6 +132,8 @@ export interface Limits {
   readonly timingBudgetMs: number;
   /** What the pitch service may take, the same way. */
   readonly pitchBudgetMs: number;
+  /** What the piano cover may take: the service's call and the mux after it. */
+  readonly pianoBudgetMs: number;
 }
 
 export interface JobDeps {
@@ -123,6 +144,7 @@ export interface JobDeps {
    */
   readonly timers: { readonly [DEFAULT_TIMING]: LyricTimer } & Partial<Record<TimingService, LyricTimer>>;
   readonly pitch: PitchClient;
+  readonly muxPiano: PianoMuxer;
   readonly store: FileStore;
   /** Milliseconds since the epoch. */
   readonly now: () => number;
@@ -172,6 +194,8 @@ interface Job {
   title: string | null;
   duration: number | null;
   error: { code: ErrorCode; message: string } | null;
+  /** Whether the piano step left a `piano.mp4`; a song finishes without one. */
+  piano: boolean;
   readonly createdAt: number;
   readonly cancel: AbortController;
   cancelled: boolean;
@@ -190,7 +214,14 @@ export function createJobs(deps: JobDeps): Jobs {
   let running: Work | null = null;
 
   function view(job: Job): JobView {
-    const files = job.status === "done" ? { video: `/songs/${job.id}/video`, chart: `/songs/${job.id}/chart` } : undefined;
+    const files =
+      job.status === "done"
+        ? {
+            video: `/songs/${job.id}/video`,
+            chart: `/songs/${job.id}/chart`,
+            ...(job.piano ? { piano: `/songs/${job.id}/piano` } : {}),
+          }
+        : undefined;
     return {
       id: job.id,
       status: job.status,
@@ -254,7 +285,7 @@ export function createJobs(deps: JobDeps): Jobs {
     // job cannot finish, whether the call is hung or a tool never exited.
     const watchdog = setTimeout(
       () => abandon(work),
-      deps.limits.fetchBudgetMs + deps.limits.timingBudgetMs + deps.limits.pitchBudgetMs,
+      deps.limits.fetchBudgetMs + deps.limits.timingBudgetMs + deps.limits.pitchBudgetMs + deps.limits.pianoBudgetMs,
     );
     watchdog.unref();
     void run(work).finally(() => {
@@ -281,6 +312,28 @@ export function createJobs(deps: JobDeps): Jobs {
     /** The step's own ceiling, or the whole job's when the owner cancels. */
     function budget(ms: number): AbortSignal {
       return AbortSignal.any([job.cancel.signal, AbortSignal.timeout(ms)]);
+    }
+
+    /**
+     * The piano cover, laid under the video. It is an extra: anything that goes
+     * wrong here costs the song its piano and nothing else, so it is logged on
+     * one line and the job goes on. Only a cancel unwinds past it.
+     */
+    async function piano(audioPath: string): Promise<boolean> {
+      try {
+        const signal = budget(deps.limits.pianoBudgetMs);
+        const cover = await deps.pitch.piano({ path: audioPath }, signal);
+        checkCancelled();
+        await deps.muxPiano({ dir: deps.store.dir(job.id), piano: cover, signal });
+        checkCancelled();
+        if ((await deps.store.stat(job.id, "piano")) === null) throw new Error("the muxer wrote no file");
+        return true;
+      } catch (error) {
+        if (job.cancelled) throw error;
+        const reason = (error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, " | ");
+        deps.log(`job ${job.id}: no piano: ${clip(reason)}`);
+        return false;
+      }
     }
 
     try {
@@ -329,7 +382,14 @@ export function createJobs(deps: JobDeps): Jobs {
       const answer = await deps.pitch.pitch({ path: fetched.audioPath }, budget(deps.limits.pitchBudgetMs));
       checkCancelled();
 
+      // The piano is made inside `building`, not in a step of its own: every
+      // installed app checks `status` against the closed list in the contract,
+      // so a step it does not know would fail the import it is following.
       step("building");
+      deps.log(`job ${job.id}: playing the song on a piano`);
+      job.piano = await piano(fetched.audioPath);
+      checkCancelled();
+
       const chart: SongChart = buildSongChart({
         source: { id: job.id, title: job.title ?? "song", duration: fetched.duration },
         language: timed.language ?? song.language ?? "und",
@@ -376,6 +436,7 @@ export function createJobs(deps: JobDeps): Jobs {
         title: null,
         duration: null,
         error: null,
+        piano: false,
         createdAt: deps.now(),
         cancel: new AbortController(),
         cancelled: false,

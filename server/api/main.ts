@@ -3,10 +3,11 @@
  * The song server, wired up: this is the only file that reads the environment.
  *
  * A song arrives, yt-dlp fetches it, ElevenLabs times the lyrics with the
- * server's own key, the pitch service measures the line, and the chart comes out
- * beside a small mp4. The files live on the volume the deployment mounts, and a
- * restart drops them all: the queue's map is the truth, so boot sweeps the
- * volume instead of adopting songs no process remembers.
+ * server's own key, the pitch service measures the line and plays the song on a
+ * piano, and the chart comes out beside a small mp4 and its piano version. The
+ * files live on the volume the deployment mounts, and a restart drops them all:
+ * the queue's map is the truth, so boot sweeps the volume instead of adopting
+ * songs no process remembers.
  *
  * Settings, all of them required unless a default is shown:
  *
@@ -33,6 +34,8 @@
  *   TIMING_BUDGET_MINUTES default 6  (one forced-alignment call, or a listening
  *                         model's one call per minute of song)
  *   PITCH_BUDGET_MINUTES  default 10 (one pitch call)
+ *   PIANO_BUDGET_MINUTES  default 10 (one piano call and the mux after it; past
+ *                         it the song finishes without a piano version)
  *   VIDEO_MAX_HEIGHT    default 240
  *   YT_DLP_BIN / FFMPEG_BIN / FFPROBE_BIN   defaults yt-dlp / ffmpeg / ffprobe
  *   YT_DLP_CLIENTS      default default,android,ios,web_safari
@@ -46,7 +49,7 @@ import { UPLOAD_SLACK_BYTES, createApp } from "./app";
 import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "./contract";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
-import { audioCutter, songFetcher } from "./media";
+import { audioCutter, pianoMuxer, songFetcher } from "./media";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -125,6 +128,7 @@ async function main(): Promise<void> {
     fetchBudgetMs: number("FETCH_BUDGET_MINUTES", 15) * 60_000,
     timingBudgetMs: number("TIMING_BUDGET_MINUTES", 6) * 60_000,
     pitchBudgetMs: number("PITCH_BUDGET_MINUTES", 10) * 60_000,
+    pianoBudgetMs: number("PIANO_BUDGET_MINUTES", 10) * 60_000,
   };
   const elevenLabsUrl = process.env["ELEVENLABS_URL"]?.trim() || undefined;
   const openRouterKey = process.env["OPENROUTER_API_KEY"]?.trim() || undefined;
@@ -133,6 +137,12 @@ async function main(): Promise<void> {
     .split(",")
     .map((client) => client.trim())
     .filter((client) => client !== "");
+
+  // ffmpeg and ffprobe, as every port that runs them is told where they are.
+  const tools = {
+    ...(process.env["FFMPEG_BIN"] === undefined ? {} : { ffmpeg: process.env["FFMPEG_BIN"] }),
+    ...(process.env["FFPROBE_BIN"] === undefined ? {} : { ffprobe: process.env["FFPROBE_BIN"] }),
+  };
 
   await mkdir(dataDir, { recursive: true });
 
@@ -147,8 +157,7 @@ async function main(): Promise<void> {
       maxSeconds: limits.maxSeconds,
       maxBytes: limits.maxUploadBytes,
       ...(process.env["YT_DLP_BIN"] === undefined ? {} : { ytDlp: process.env["YT_DLP_BIN"] }),
-      ...(process.env["FFMPEG_BIN"] === undefined ? {} : { ffmpeg: process.env["FFMPEG_BIN"] }),
-      ...(process.env["FFPROBE_BIN"] === undefined ? {} : { ffprobe: process.env["FFPROBE_BIN"] }),
+      ...tools,
       clients,
       maxHeight: number("VIDEO_MAX_HEIGHT", 240),
       log,
@@ -160,12 +169,13 @@ async function main(): Promise<void> {
         : {
             openrouter: openRouterTimer({
               apiKey: openRouterKey,
-              cut: audioCutter(process.env["FFMPEG_BIN"] === undefined ? {} : { ffmpeg: process.env["FFMPEG_BIN"] }),
+              cut: audioCutter(tools),
               ...(openRouterModel === undefined ? {} : { model: openRouterModel }),
             }),
           }),
     },
     pitch: pitchClient({ baseUrl: pitchUrl, secret: pitchSecret }),
+    muxPiano: pianoMuxer(tools),
     store,
     now: () => Date.now(),
     log,

@@ -1,16 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SongError } from "../server/api/jobs";
+import { STORE_FILES, SongError } from "../server/api/jobs";
 import {
   AUDIO_FILE,
   buildAudioArgs,
+  buildPianoArgs,
   buildProbeArgs,
   buildStreamsArgs,
   buildVideoArgs,
   buildYtDlpArgs,
   JS_RUNTIME,
+  PIANO_AUDIO_FILE,
+  pianoMuxer,
   songFetcher,
   playerClientArg,
   tail,
@@ -260,6 +263,120 @@ describe("songFetcher's downloader", () => {
         "yt-dlp: client ios failed with 2: Usage: yt-dlp [OPTIONS] URL [URL...] | yt-dlp: error: wrong --extractor-args formatting",
         "yt-dlp: giving up as internal: yt-dlp: error: wrong --extractor-args formatting",
       ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("buildPianoArgs", () => {
+  const args = buildPianoArgs({ video: "/d/video.mp4", piano: "/d/piano.mp3", output: "/d/piano.mp4.part", seconds: 183.4567 });
+
+  test("copies the video's picture and takes its only sound from the piano", () => {
+    expect(args.slice(args.indexOf("-i"), args.indexOf("-i") + 4)).toEqual(["-i", "/d/video.mp4", "-i", "/d/piano.mp3"]);
+    expect(args.filter((arg, at) => args[at - 1] === "-map")).toEqual(["0:v:0", "1:a:0"]);
+    expect(args[args.indexOf("-c:v") + 1]).toBe("copy");
+  });
+
+  test("encodes the piano exactly as the song's own soundtrack, and starts the moov atom first", () => {
+    const song = buildVideoArgs({ input: "/d/source.mp4", output: "/d/video.mp4", hasVideo: true, maxHeight: 240 });
+    for (const flag of ["-c:a", "-b:a", "-ac", "-movflags", "-f"]) {
+      expect(args[args.indexOf(flag) + 1]).toBe(song[song.indexOf(flag) + 1]!);
+    }
+  });
+
+  test("pads a short piano with silence and cuts everything at the video's length", () => {
+    expect(args[args.indexOf("-af") + 1]).toBe("apad");
+    expect(args[args.indexOf("-t") + 1]).toBe("183.457");
+    expect(args).not.toContain("-shortest");
+    expect(args.at(-1)).toBe("/d/piano.mp4.part");
+  });
+});
+
+describe("pianoMuxer", () => {
+  /** A stand-in tool: a shell script that prints `stdout` and exits with `code`. */
+  async function tool(root: string, name: string, script: string): Promise<string> {
+    const path = join(root, name);
+    await writeFile(path, `#!/bin/sh\n${script}\n`);
+    await chmod(path, 0o755);
+    return path;
+  }
+
+  test("writes the piano video into place and leaves no cover or partial file behind", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pitch-piano-"));
+    try {
+      const ffprobe = await tool(root, "ffprobe", "echo 12.5");
+      // The last argument is the output: the stand-in writes it, as ffmpeg would.
+      const ffmpeg = await tool(root, "ffmpeg", 'for last; do :; done; echo muxed > "$last"');
+      const dir = join(root, "job");
+      await Bun.write(join(dir, STORE_FILES.video), "video");
+      await pianoMuxer({ ffmpeg, ffprobe })({ dir, piano: new Uint8Array([1, 2, 3]), signal: new AbortController().signal });
+      expect((await readdir(dir)).sort()).toEqual([STORE_FILES.piano, STORE_FILES.video]);
+      expect(await Bun.file(join(dir, STORE_FILES.piano)).text()).toBe("muxed\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("throws with ffmpeg's complaint and leaves no piano video when the mux fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pitch-piano-"));
+    try {
+      const ffprobe = await tool(root, "ffprobe", "echo 12.5");
+      const ffmpeg = await tool(root, "ffmpeg", 'for last; do :; done; echo half > "$last"; echo "Invalid data found when processing input" >&2; exit 1');
+      const dir = join(root, "job");
+      await Bun.write(join(dir, STORE_FILES.video), "video");
+      const failure = await pianoMuxer({ ffmpeg, ffprobe })({ dir, piano: new Uint8Array([1]), signal: new AbortController().signal }).catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(SongError);
+      expect((failure as SongError).message).toContain("Invalid data found when processing input");
+      expect(await readdir(dir)).toEqual([STORE_FILES.video]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses to mux when the video's length cannot be read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pitch-piano-"));
+    try {
+      const ffprobe = await tool(root, "ffprobe", "echo 'moov atom not found' >&2; exit 1");
+      const ffmpeg = await tool(root, "ffmpeg", "exit 0");
+      const dir = join(root, "job");
+      await Bun.write(join(dir, STORE_FILES.video), "video");
+      await expect(pianoMuxer({ ffmpeg, ffprobe })({ dir, piano: new Uint8Array([1]), signal: new AbortController().signal })).rejects.toThrow(
+        "moov atom not found",
+      );
+      expect(await readdir(dir)).toEqual([STORE_FILES.video]);
+      expect(await readdir(dir)).not.toContain(PIANO_AUDIO_FILE);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // With the real tools: a 3 s picture and a piano 1 s shorter, then one 1 s longer.
+  const real = Bun.which("ffmpeg") !== null && Bun.which("ffprobe") !== null;
+  test.skipIf(!real)("with real ffmpeg, holds the piano video to the video's length whether the piano is short or long", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pitch-piano-"));
+    try {
+      const dir = join(root, "job");
+      const video = join(dir, STORE_FILES.video);
+      await mkdir(dir);
+      const make = (args: string[]) => Bun.spawnSync(["ffmpeg", "-v", "error", "-y", ...args]);
+      make(["-f", "lavfi", "-i", "testsrc=s=320x240:r=15:d=3", "-f", "lavfi", "-i", "sine=f=220:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", video]);
+      const seconds = (path: string): number =>
+        Number.parseFloat(Bun.spawnSync(["ffprobe", ...buildProbeArgs(path)]).stdout.toString().trim());
+      const streams = (path: string): string =>
+        Bun.spawnSync(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,channels", "-of", "csv=p=0", path])
+          .stdout.toString()
+          .trim();
+      for (const pianoSeconds of [2, 4]) {
+        const cover = join(root, `cover-${pianoSeconds}.mp3`);
+        make(["-f", "lavfi", "-i", `sine=f=440:d=${pianoSeconds}`, "-c:a", "libmp3lame", cover]);
+        await pianoMuxer()({ dir, piano: new Uint8Array(await Bun.file(cover).arrayBuffer()), signal: new AbortController().signal });
+        const piano = join(dir, STORE_FILES.piano);
+        expect(Math.abs(seconds(piano) - seconds(video))).toBeLessThan(0.1);
+        expect(streams(piano).split("\n")).toEqual(["h264,video,320,240", "aac,audio,2"]);
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }

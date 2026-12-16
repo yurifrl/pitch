@@ -10,7 +10,8 @@ describe("the phone's contract", () => {
   });
 
   test("ends a job in done or failed, after the four working steps", () => {
-    expect(JOB_STATUSES.slice(1, 5)).toEqual(["fetching", "timing", "pitch", "building"]);
+    // Closed for good: installed apps reject a status outside this list.
+    expect(JOB_STATUSES).toEqual(["queued", "fetching", "timing", "pitch", "building", "done", "failed"]);
   });
 
   test("measures progress in fifths, and reads a progress back as the step it stands for", () => {

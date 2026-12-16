@@ -2,7 +2,8 @@
  * The HTTP face of the song server.
  *
  * Three shapes of request: a song goes in as JSON (a link) or as a multipart
- * upload, a job's state and files come out, and a delete stops one. The phone
+ * upload, a job's state and files (the chart, the video and its piano version)
+ * come out, and a delete stops one. The phone
  * sends no credential at all: the server spends its own ElevenLabs key, from
  * its environment, and nothing gates a request — what keeps strangers out is
  * that the service is reachable only on a private network (the README says
@@ -249,46 +250,57 @@ export function createApp(deps: AppDeps): Hono {
     });
   });
 
-  app.get("/songs/:id/video", async (c) => {
-    const id = c.req.param("id");
-    const info = await deps.jobs.stat(id, "video");
-    if (info === null) return c.json({ error: { code: "not_found", message: "no video for that song" } }, 404);
+  /**
+   * A video, whole or in the ranges the player asks for while it seeks. The
+   * song's own video and its piano version are served alike, so the phone can
+   * swap one for the other mid-song.
+   */
+  function serveVideo(name: "video" | "piano"): (c: Context) => Promise<Response> {
+    const missing = { error: { code: "not_found" as const, message: `no ${name} for that song` } };
+    return async (c) => {
+      const id = c.req.param("id") ?? "";
+      const info = await deps.jobs.stat(id, name);
+      if (info === null) return c.json(missing, 404);
 
-    const range = c.req.header("range");
-    if (range === undefined) {
-      const bytes = await deps.jobs.read(id, "video");
-      if (bytes === null) return c.json({ error: { code: "not_found", message: "no video for that song" } }, 404);
+      const range = c.req.header("range");
+      if (range === undefined) {
+        const bytes = await deps.jobs.read(id, name);
+        if (bytes === null) return c.json(missing, 404);
+        return new Response(bytes, {
+          status: 200,
+          headers: {
+            "content-type": "video/mp4",
+            "content-length": String(bytes.byteLength),
+            "accept-ranges": "bytes",
+            "cache-control": "private, max-age=3600",
+          },
+        });
+      }
+
+      const parsed = parseRange(range, info.size);
+      if (parsed === null) {
+        return new Response(null, {
+          status: 416,
+          headers: { "content-range": `bytes */${info.size}`, "accept-ranges": "bytes" },
+        });
+      }
+      const bytes = await deps.jobs.read(id, name, parsed);
+      if (bytes === null) return c.json(missing, 404);
       return new Response(bytes, {
-        status: 200,
+        status: 206,
         headers: {
           "content-type": "video/mp4",
+          "content-range": `bytes ${parsed.start}-${parsed.end}/${info.size}`,
           "content-length": String(bytes.byteLength),
           "accept-ranges": "bytes",
           "cache-control": "private, max-age=3600",
         },
       });
-    }
+    };
+  }
 
-    const parsed = parseRange(range, info.size);
-    if (parsed === null) {
-      return new Response(null, {
-        status: 416,
-        headers: { "content-range": `bytes */${info.size}`, "accept-ranges": "bytes" },
-      });
-    }
-    const bytes = await deps.jobs.read(id, "video", parsed);
-    if (bytes === null) return c.json({ error: { code: "not_found", message: "no video for that song" } }, 404);
-    return new Response(bytes, {
-      status: 206,
-      headers: {
-        "content-type": "video/mp4",
-        "content-range": `bytes ${parsed.start}-${parsed.end}/${info.size}`,
-        "content-length": String(bytes.byteLength),
-        "accept-ranges": "bytes",
-        "cache-control": "private, max-age=3600",
-      },
-    });
-  });
+  app.get("/songs/:id/video", serveVideo("video"));
+  app.get("/songs/:id/piano", serveVideo("piano"));
 
   app.delete("/songs/:id", (c) => {
     if (!deps.jobs.remove(c.req.param("id"))) {

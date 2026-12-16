@@ -3,11 +3,12 @@
  *
  * Every port is a plain function, so a run needs no process, no socket and no
  * folder on disk: the fetcher answers at once, the "timer" hands back the
- * fixture's words, the pitch client replays the fixture's answer, and the store
+ * fixture's words, the pitch client replays the fixture's answer and a few bytes
+ * of "piano", the muxer files those bytes as the piano video, and the store
  * keeps a job's files in a map.
  */
 
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import type { SongChart } from "../chart/types";
 import { readAnswer, type PitchClient } from "../pitch/client";
 import {
@@ -18,6 +19,7 @@ import {
   type JobDeps,
   type Jobs,
   type Limits,
+  type PianoMuxer,
   type ResultName,
   type SongFetcher,
   type StoreFile,
@@ -42,6 +44,7 @@ export const LIMITS: Limits = {
   fetchBudgetMs: 15 * 60_000,
   timingBudgetMs: 3 * 60_000,
   pitchBudgetMs: 10 * 60_000,
+  pianoBudgetMs: 10 * 60_000,
 };
 
 /**
@@ -89,12 +92,23 @@ export function timerThat(answer: () => Promise<TimingResult>): LyricTimer {
   return { name: "elevenlabs", model: "forced-alignment", time: () => answer() };
 }
 
-/** The fixture's pitch answer, as the real service would send it. */
+/** What the fake service answers for a piano cover: not an MP3, just bytes to follow. */
+export const PIANO_COVER = new TextEncoder().encode("piano cover");
+
+/** The fixture's pitch answer, as the real service would send it, and a piano cover. */
 export async function fixturePitch(): Promise<PitchClient> {
   const answer = readAnswer(await Bun.file(PITCH_FIXTURE).text());
   return {
     health: () => Promise.reject(new Error("a run never asks for health")),
     pitch: () => Promise.resolve(answer),
+    piano: () => Promise.resolve(PIANO_COVER),
+  };
+}
+
+/** A muxer that files the cover itself as the job's piano video, in the memory store. */
+export function memoryMuxer(store: MemoryStore): PianoMuxer {
+  return async ({ dir, piano }) => {
+    store.files.set(`${basename(dir)}/${STORE_FILES.piano}`, piano);
   };
 }
 
@@ -165,6 +179,7 @@ export async function harness(overrides: Partial<JobDeps> = {}): Promise<Harness
     fetchSong,
     timers: { elevenlabs: timerThat(() => Promise.resolve(laTiming())) },
     pitch,
+    muxPiano: memoryMuxer(store),
     store,
     now: () => clock,
     log: (line) => {
