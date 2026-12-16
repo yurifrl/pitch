@@ -5,6 +5,9 @@
  *                pick the job up again after the app was closed, or, marked
  *                `abandon`, a job whose server copy is still to be deleted
  *   video.mp4    the song itself
+ *   piano.mp4    the same video with a piano cover of the song as its sound,
+ *                when the server could make one; a song without it (every song
+ *                saved before there were covers) is complete all the same
  *   meta.json    what is mine and not the song's: best score, when I last sang
  *                it, my octave shift, and a summary of the chart so the list
  *                never parses one
@@ -21,12 +24,14 @@
  */
 
 import { assertValidChart, chartProblems, needsLook, type SongChart } from "../shared/chart";
-import { isJobId } from "../shared/contract";
+import { isJobId, type JobView } from "../shared/contract";
 import type { SongFs } from "./fs";
 
 export const SONG_FILES = {
   job: "job.json",
   video: "video.mp4",
+  /** Optional: the piano version, swapped in for `video` by the singing screen. */
+  piano: "piano.mp4",
   meta: "meta.json",
   chart: "chart.json",
   /** The chart as it arrives, before it is checked and written as `chart.json`. */
@@ -93,6 +98,9 @@ export class ChartVersionError extends LibraryError {
   }
 }
 
+/** A finished job's files (`JobView.files`), as URLs to fetch; `piano` only when the server made one. */
+export type SongDownloads = NonNullable<JobView["files"]>;
+
 export interface Library {
   /** Pending songs first, newest first; then ready songs, last sung or added first. */
   list(): Promise<LibrarySong[]>;
@@ -102,9 +110,10 @@ export interface Library {
   abandon(id: string): Promise<void>;
   /**
    * Downloads a finished job's files into its folder, `chart.json` last. When
-   * `signal` aborts it stops, before the folder stops being a pending job.
+   * `signal` aborts it stops, before the folder stops being a pending job. A
+   * piano version that does not arrive is left out: the song is saved without it.
    */
-  save(id: string, files: { readonly video: string; readonly chart: string }, signal?: AbortSignal): Promise<SongMeta>;
+  save(id: string, files: SongDownloads, signal?: AbortSignal): Promise<SongMeta>;
   /** Deletes a song, or a pending one's leftovers. */
   remove(id: string): Promise<void>;
   chart(id: string): Promise<SongChart>;
@@ -120,6 +129,8 @@ export interface Library {
   meta(id: string): Promise<SongMeta>;
   /** Where the player opens the song's video. */
   videoUri(id: string): string;
+  /** Where the player opens the song's piano version, or null when it has none. */
+  pianoUri(id: string): Promise<string | null>;
   /** Keeps the best score and the date; returns whether it is a new best. */
   recordScore(id: string, score: number, at: Date): Promise<boolean>;
   setOctaveShift(id: string, shift: number): Promise<void>;
@@ -310,6 +321,15 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
     async save(id, files, signal) {
       await fs.download(id, SONG_FILES.video, files.video, signal);
       stopIfAborted(signal);
+      if (files.piano !== undefined) {
+        try {
+          await fs.download(id, SONG_FILES.piano, files.piano, signal);
+        } catch {
+          // The piano version is extra: one that does not arrive costs only itself.
+          await fs.remove(id, SONG_FILES.piano).catch(() => {});
+        }
+        stopIfAborted(signal);
+      }
       await fs.download(id, SONG_FILES.chartPart, files.chart, signal);
       stopIfAborted(signal);
       const text = await fs.read(id, SONG_FILES.chartPart);
@@ -368,6 +388,11 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
 
     videoUri(id) {
       return fs.uri(id, SONG_FILES.video);
+    },
+
+    async pianoUri(id) {
+      const files = await fs.files(id);
+      return files.some((file) => file.name === SONG_FILES.piano) ? fs.uri(id, SONG_FILES.piano) : null;
     },
 
     async recordScore(id, score, at) {

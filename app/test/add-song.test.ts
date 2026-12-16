@@ -3,7 +3,7 @@ import { ApiError, createPitchApi, type NewSongRequest } from "../src/api/client
 import { POLL_MS, addSong, newJobId, type AddDeps, type AddPhase } from "../src/add/add-song";
 import { createAddJobs, type AddJobs } from "../src/add/jobs";
 import { progressOf, statusLine, stepsOf } from "../src/add/steps";
-import { isJobId } from "../src/shared/contract";
+import { isJobId, jobProgress } from "../src/shared/contract";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
 import { BASE, JOB, fakeServer, instantSleep, job, sampleChart } from "./fakes";
@@ -59,6 +59,21 @@ describe("adding a song", () => {
     expect([...fs.data.get(JOB)!.keys()]).toContain(SONG_FILES.chart);
     expect(fs.data.get(JOB)!.has(SONG_FILES.job)).toBe(false);
     expect(server.deleted).toEqual([JOB]);
+  });
+
+  test("keeps the piano version a finished job names, and saves the song without it when it fails to arrive", async () => {
+    const withPiano = job("done", { files: { video: `/songs/${JOB}/video`, chart: `/songs/${JOB}/chart`, piano: `/songs/${JOB}/piano` } });
+    const ok = setup();
+    ok.server.states = [withPiano];
+    expect(await addSong(ok.deps, start, never(), () => {})).toMatchObject({ kind: "done" });
+    expect(await ok.deps.library.pianoUri(JOB)).toBe(`memory://songs/${JOB}/${SONG_FILES.piano}`);
+
+    const broken = setup();
+    broken.server.states = [withPiano];
+    broken.server.pianoStatus = 500;
+    expect(await addSong(broken.deps, start, never(), () => {})).toMatchObject({ kind: "done" });
+    expect(await broken.deps.library.pianoUri(JOB)).toBeNull();
+    expect((await broken.deps.library.list())[0]).toMatchObject({ kind: "ready", id: JOB });
   });
 
   test("a failed job leaves nothing on the phone and carries the server's code", async () => {
@@ -359,8 +374,16 @@ describe("the steps on screen", () => {
     expect(states({ kind: "done", id: "x", title: "t" })).toEqual(["done", "done", "done", "done"]);
   });
 
+  test("say the last step makes the piano version too, which the server does while building", () => {
+    expect(stepsOf({ kind: "processing", job: job("building") })[3]).toMatchObject({
+      status: "building",
+      detail: "Juntando letra e notas, e fazendo a versão de piano",
+      state: "active",
+    });
+  });
+
   test("mark the step a failure stopped on", () => {
-    const failed = job("failed", { progress: 0.6, error: { code: "pitch_failed", message: "m" } });
+    const failed = job("failed", { progress: jobProgress("pitch"), error: { code: "pitch_failed", message: "m" } });
     expect(states({ kind: "failed", failure: "pitch_failed", job: failed })).toEqual(["done", "done", "failed", "waiting"]);
     expect(states({ kind: "failed", failure: "storage", job: job("done") })).toEqual(["done", "done", "done", "failed"]);
   });

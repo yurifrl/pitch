@@ -202,7 +202,9 @@ export async function addSong(
 
     if (job.files === undefined) throw new ApiError("bad_answer", 200, "a finished job named no files");
     onPhase({ kind: "saving", job });
-    const meta = await deps.library.save(id, { video: deps.api.fileUrl(job.files.video), chart: deps.api.fileUrl(job.files.chart) }, signal);
+    const { video, chart, piano } = job.files;
+    const downloads = { video: deps.api.fileUrl(video), chart: deps.api.fileUrl(chart), ...(typeof piano === "string" ? { piano: deps.api.fileUrl(piano) } : {}) };
+    const meta = await deps.library.save(id, downloads, signal);
     // A cancel that lands after this point keeps the song: it is already complete.
     // The server's copy is no longer needed once the phone has it.
     await deps.api.cancel(id).catch(() => {});

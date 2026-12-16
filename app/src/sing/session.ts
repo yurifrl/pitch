@@ -136,7 +136,7 @@ export class SingSession {
       this.restart(this.looping!, wall);
       t = this.clock.now;
     }
-    const playerDone = this.player.duration > 0 && t >= this.player.duration - 0.05 && !this.player.playing;
+    const playerDone = this.player.duration > 0 && t >= this.player.duration - 0.05 && !this.running;
     if (this.section !== null && (t >= this.section.to || playerDone)) {
       this.again(this.section, wall, playerDone);
       t = this.clock.now;
@@ -160,7 +160,7 @@ export class SingSession {
   /** A microphone reading, placed on the song where the song was when its sound was at the microphone. */
   hear(reading: MicReading, wall: number): Judgement | null {
     const age = this.timeline.age(reading.t, wall);
-    if (!this.player.playing) return null;
+    if (!this.running) return null;
     const t = this.read(wall) - age * this.player.rate;
     return this.hearAt(t, reading.rawMidi, reading.midi);
   }
@@ -269,7 +269,12 @@ export class SingSession {
     this.finished = false;
   }
 
+  /** The song is moving: playing, and not held by the player (a file being swapped in), when the clock waits as if paused. */
+  private get running(): boolean {
+    return this.player.playing && this.player.holding !== true;
+  }
+
   private read(wall: number): number {
-    return this.clock.read({ position: this.player.position, playing: this.player.playing, rate: this.player.rate }, wall);
+    return this.clock.read({ position: this.player.position, playing: this.running, rate: this.player.rate }, wall);
   }
 }

@@ -120,6 +120,81 @@ describe("the song library", () => {
   });
 });
 
+describe("a song's piano version", () => {
+  const withPiano = { ...files, piano: `${BASE}/songs/${JOB}/piano` };
+
+  test("is saved beside the video when the job names one, and goes with the song", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.begin({ id: JOB, title: "typed", startedAt: "2026-12-12T09:58:00Z" });
+    await library.save(JOB, withPiano);
+
+    expect([...fs.data.get(JOB)!.keys()].sort()).toEqual([SONG_FILES.chart, SONG_FILES.meta, SONG_FILES.piano, SONG_FILES.video].sort());
+    expect(await library.pianoUri(JOB)).toBe(fs.uri(JOB, SONG_FILES.piano));
+    expect(library.videoUri(JOB)).toBe(fs.uri(JOB, SONG_FILES.video));
+    // Its bytes count with the song's.
+    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB, bytes: expect.any(Number) });
+    expect(await library.usage()).toMatchObject({ songs: 1 });
+
+    await library.remove(JOB);
+    expect(fs.data.has(JOB)).toBe(false);
+    expect(await library.pianoUri(JOB)).toBeNull();
+  });
+
+  test("is simply absent for a job that names none, as for every song saved before there were covers", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.save(JOB, files);
+    expect(fs.data.get(JOB)!.has(SONG_FILES.piano)).toBe(false);
+    expect(await library.pianoUri(JOB)).toBeNull();
+    expect(await library.list()).toEqual([expect.objectContaining({ kind: "ready", id: JOB })]);
+  });
+
+  test("that fails to download costs only itself: the song is saved whole without it", async () => {
+    const server = fakeServer();
+    server.pianoStatus = 404;
+    const fs = memoryFs(server.fetch);
+    const library = createLibrary(fs);
+    await library.begin({ id: JOB, title: "typed", startedAt: "2026-12-12T09:58:00Z" });
+    const meta = await library.save(JOB, withPiano);
+
+    expect(meta.title).toBe("Domingo lento");
+    expect([...fs.data.get(JOB)!.keys()].sort()).toEqual([SONG_FILES.chart, SONG_FILES.meta, SONG_FILES.video].sort());
+    expect(await library.pianoUri(JOB)).toBeNull();
+
+    // The same with the connection dropping at the piano and a disk too full for it.
+    for (const failure of ["network", "storage"] as const) {
+      const other = memoryFs(fakeServer().fetch);
+      const download = other.download;
+      other.download = async (folder, name, url, signal) => {
+        if (name === SONG_FILES.piano) throw new DownloadError(failure, null, "no piano");
+        return download(folder, name, url, signal);
+      };
+      await createLibrary(other).save(A, withPiano);
+      expect(await createLibrary(other).pianoUri(A)).toBeNull();
+      expect(await other.read(A, SONG_FILES.chart)).not.toBeNull();
+    }
+  });
+
+  test("a cancel during its download still stops the save", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.begin({ id: JOB, title: "typed", startedAt: "2026-12-12T09:58:00Z" });
+    const controller = new AbortController();
+    const download = fs.download;
+    fs.download = async (folder, name, url, signal) => {
+      if (name === SONG_FILES.piano) {
+        controller.abort();
+        throw new DownloadError("network", null, "the download was stopped");
+      }
+      return download(folder, name, url, signal);
+    };
+    await expect(library.save(JOB, withPiano, controller.signal)).rejects.toThrow("cancelled");
+    expect(await fs.read(JOB, SONG_FILES.job)).not.toBeNull();
+    expect(await fs.read(JOB, SONG_FILES.chart)).toBeNull();
+  });
+});
+
 describe("a damaged library", () => {
   test("one bad folder costs that song only, never the list", async () => {
     const fs = memoryFs(fakeServer().fetch);

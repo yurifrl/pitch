@@ -56,6 +56,8 @@ export interface FakeServer {
   chart: string;
   /** When set, every request fails as if offline. */
   offline: boolean;
+  /** What `GET /songs/:id/piano` answers: the file (200), or a refusal. */
+  pianoStatus: number;
 }
 
 function headersOf(init: RequestInit | undefined): Record<string, string> {
@@ -89,6 +91,7 @@ export function fakeServer(): FakeServer {
     deleted: [],
     chart: JSON.stringify(sampleChart()),
     offline: false,
+    pianoStatus: 200,
     fetch: async (input, init) => {
       const url = new URL(input);
       const method = init?.method ?? "GET";
@@ -97,7 +100,7 @@ export function fakeServer(): FakeServer {
       if (server.offline) throw new TypeError("Network request failed");
       if (url.pathname === "/health") return json(200, { status: "ok" });
       if (method === "POST" && url.pathname === "/songs") return json(202, { id: JOB });
-      const match = /^\/songs\/([^/]+)(\/video|\/chart)?$/.exec(url.pathname);
+      const match = /^\/songs\/([^/]+)(\/video|\/chart|\/piano)?$/.exec(url.pathname);
       if (match === null || match[1] !== JOB) return json(404, { error: { code: "not_found", message: "no such song" } });
       if (method === "DELETE") {
         server.deleted.push(match[1]);
@@ -105,6 +108,10 @@ export function fakeServer(): FakeServer {
       }
       if (match[2] === "/video") return new Response(new Uint8Array(1000), { status: 200 });
       if (match[2] === "/chart") return new Response(server.chart, { status: 200 });
+      if (match[2] === "/piano") {
+        if (server.pianoStatus !== 200) return json(server.pianoStatus, { error: { code: "not_found", message: "no piano" } });
+        return new Response(new Uint8Array(700), { status: 200 });
+      }
       const state = server.states.length > 1 ? server.states.shift()! : server.states[0]!;
       return json(200, state);
     },

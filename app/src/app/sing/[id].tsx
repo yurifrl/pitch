@@ -7,6 +7,11 @@
  * Params: `id`, the song; `phrase`, a phrase to loop from the start (the
  * results screen's loop buttons); `t`, seconds to start at.
  *
+ * A song with a piano version shows a piano chip beside "Editar frase": on,
+ * that file plays instead of the song's own, swapped under the same player
+ * mid-song (`videoPlayer` in `sing/player.ts`). The choice is a setting, so it
+ * carries to the next song and the next launch.
+ *
  * The microphone is the app's (`mic/`, through `services.tsx`); the headphone
  * check reads where the sound goes from the delay setup's audio route, and the
  * delay measured for those headphones is the latency every reading is placed
@@ -32,7 +37,7 @@ import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession, type Frame } from ".
 import { Stage, STAGE_SIZE } from "../../sing/stage";
 import { useSongPlayer, wallSeconds } from "../../sing/video-player";
 import { pitchPolylines, type Screen } from "../../shared/chart";
-import { BackIcon, EyeIcon, EyeOffIcon, HeadphonesIcon, LoopIcon, OctaveIcon, PauseIcon, PlayIcon } from "../../ui/icons";
+import { BackIcon, EyeIcon, EyeOffIcon, HeadphonesIcon, LoopIcon, OctaveIcon, PauseIcon, PianoIcon, PlayIcon } from "../../ui/icons";
 import { Button, Card, IconButton, text } from "../../ui/kit";
 import { measureText } from "../../ui/measure";
 import { color, font, space } from "../../ui/theme";
@@ -42,8 +47,8 @@ const SPEEDS = [1, 0.75] as const;
 export default function Sing() {
   const router = useRouter();
   const params = useLocalSearchParams<{ id: string; phrase?: string; t?: string }>();
-  const { library, ready } = useServices();
-  const [song, setSong] = useState<{ chart: SongChart; meta: SongMeta } | null>(null);
+  const { library, settings, ready } = useServices();
+  const [song, setSong] = useState<{ chart: SongChart; meta: SongMeta; piano: string | null; pianoChosen: boolean } | null>(null);
   const [failed, setFailed] = useState(false);
   // Read on every visit: back from the editor the chart may have changed, and
   // back from the delay setup the delay. Each read starts the singing afresh.
@@ -57,17 +62,25 @@ export default function Sing() {
     useCallback(() => {
       let live = true;
       void ready
-        .then(() => Promise.all([library.chart(params.id), library.meta(params.id)]))
-        .then(([chart, meta]) => {
+        .then(() =>
+          Promise.all([
+            library.chart(params.id),
+            library.meta(params.id),
+            // Neither is worth not singing over: without them, the song's own sound.
+            library.pianoUri(params.id).catch(() => null),
+            settings.load().then((loaded) => loaded.piano, () => false),
+          ]),
+        )
+        .then(([chart, meta, piano, pianoChosen]) => {
           if (!live) return;
-          setSong({ chart, meta });
+          setSong({ chart, meta, piano, pianoChosen });
           setVisit((n) => n + 1);
         })
         .catch(() => live && setFailed(true));
       return () => {
         live = false;
       };
-    }, [params.id, library, ready]),
+    }, [params.id, library, settings, ready]),
   );
 
   const back = useCallback(() => (router.canGoBack() ? router.back() : router.replace("/")), [router]);
@@ -88,6 +101,8 @@ export default function Sing() {
       id={params.id}
       chart={song.chart}
       meta={song.meta}
+      piano={song.piano}
+      pianoChosen={song.pianoChosen}
       loopPhrase={phrase !== null && Number.isInteger(phrase) && song.chart.phrases[phrase] ? phrase : null}
       startAt={startAt !== null && Number.isFinite(startAt) ? startAt : null}
       checked={checked}
@@ -105,6 +120,8 @@ function Singer({
   id,
   chart,
   meta,
+  piano,
+  pianoChosen,
   loopPhrase,
   startAt,
   checked,
@@ -115,6 +132,10 @@ function Singer({
   id: string;
   chart: SongChart;
   meta: SongMeta;
+  /** The song's piano version, or null when it has none. */
+  piano: string | null;
+  /** The piano switch was left on. */
+  pianoChosen: boolean;
   loopPhrase: number | null;
   startAt: number | null;
   /** The singer has passed the headphone check. */
@@ -127,8 +148,14 @@ function Singer({
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { library, singing } = useServices();
-  const { player, video } = useSongPlayer(singing.playsVideo ? library.videoUri(id) : null, chart.source.duration);
+  const { library, settings, singing } = useServices();
+  const [pianoOn, setPianoOn] = useState(pianoChosen && piano !== null);
+  // The file the song opens with; a switch later swaps the file, never the player.
+  const [opened] = useState(() => (pianoOn && piano !== null ? piano : library.videoUri(id)));
+  const { player, video } = useSongPlayer(singing.playsVideo ? opened : null, chart.source.duration);
+  const swappable = "use" in player ? player : null;
+  // A swap under way stops before expo-video lets the player go with the screen.
+  useEffect(() => () => swappable?.dispose(), [swappable]);
 
   // The headphones on now and the delay measured for them.
   const { route, saved } = useSavedDelay();
@@ -230,6 +257,22 @@ function Singer({
     setShift(next);
     void library.setOctaveShift(id, next).catch(() => {});
   };
+  // The last switch wins: a swap that failed is undone only if nothing was switched since.
+  const pianoTurn = useRef(0);
+  const togglePiano = () => {
+    if (piano === null || swappable === null) return;
+    const next = !pianoOn;
+    pianoTurn.current += 1;
+    const mine = pianoTurn.current;
+    setPianoOn(next);
+    void settings.save("piano", next).catch(() => {});
+    void swappable
+      .use(next ? piano : library.videoUri(id))
+      .catch(() => false)
+      .then((ok) => {
+        if (!ok && mine === pianoTurn.current && mounted.current) setPianoOn(!next);
+      });
+  };
   const seekTo = (share: number) => session.seek(share * duration, wallSeconds());
   const repeatOf = (from: number, to: number) => session.repeat({ from: from * duration, to: to * duration }, wallSeconds());
   const repeating = frame.loop !== null || frame.section !== null;
@@ -260,9 +303,25 @@ function Singer({
           <Text style={styles.clock}>
             {formatDuration(Math.floor(frame.t))} / {formatDuration(duration)}
           </Text>
-          <Pressable onPress={editPhrase} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.edit, pressed && { opacity: 0.7 }]}>
-            <Text style={styles.editText}>Editar frase</Text>
-          </Pressable>
+          <View style={styles.chips}>
+            <Pressable onPress={editPhrase} accessibilityRole="button" hitSlop={8} style={({ pressed }) => [styles.edit, pressed && { opacity: 0.7 }]}>
+              <Text style={styles.editText}>Editar frase</Text>
+            </Pressable>
+            {/* Beside the other chip rather than in the bottom row, which has no room left on a 375-point phone. */}
+            {piano !== null && swappable !== null ? (
+              <Pressable
+                onPress={togglePiano}
+                accessibilityRole="switch"
+                accessibilityLabel="Versão de piano"
+                aria-checked={pianoOn}
+                hitSlop={8}
+                style={({ pressed }) => [styles.edit, pianoOn && styles.pillOn, pressed && { opacity: 0.7 }]}
+              >
+                <PianoIcon size={12} weight={2.4} color={pianoOn ? color.voice : color.ink} />
+                <Text style={[styles.editText, pianoOn && { color: color.voice }]}>Piano</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
         {hidden ? null : (
           <View style={styles.pip}>
@@ -595,7 +654,8 @@ const styles = StyleSheet.create({
   title: { flex: 1, minWidth: 0 },
   titleText: { fontFamily: font.ui, fontWeight: "600", fontSize: 15, lineHeight: 18, color: color.ink },
   clock: { fontFamily: font.ui, fontWeight: "500", fontSize: 11.5, letterSpacing: 0.5, color: color.ink2, marginTop: 2 },
-  edit: { alignSelf: "flex-start", marginTop: 8, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.panel2 },
+  chips: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 },
+  edit: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.panel2 },
   editText: { fontFamily: font.ui, fontWeight: "600", fontSize: 11.5, color: color.ink },
   micFailure: { fontFamily: font.ui, fontWeight: "500", fontSize: 12.5, color: color.off, textAlign: "center", marginTop: 8, marginHorizontal: space.edge },
   pip: {

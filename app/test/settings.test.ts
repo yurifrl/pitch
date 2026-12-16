@@ -11,8 +11,8 @@ import { BASE, fakeServer } from "./fakes";
 
 describe("settings", () => {
   test("default to the owner's server", async () => {
-    expect(await createSettings(new MemoryValues()).load()).toEqual({ serverUrl: DEFAULT_SERVER_URL });
-    expect(await createSettings(new MemoryValues(), "http://localhost:8090").load()).toEqual({ serverUrl: "http://localhost:8090" });
+    expect(await createSettings(new MemoryValues()).load()).toEqual({ serverUrl: DEFAULT_SERVER_URL, piano: false });
+    expect(await createSettings(new MemoryValues(), "http://localhost:8090").load()).toEqual({ serverUrl: "http://localhost:8090", piano: false });
     expect(DEFAULT_SERVER_URL).toBe("https://pitch-api.syscd.space");
   });
 
@@ -30,13 +30,25 @@ describe("settings", () => {
     const settings = createSettings(store);
     await settings.save("serverUrl", "http://10.0.0.2:3000/");
     expect(await store.get(SETTING_KEYS.serverUrl)).toBe("http://10.0.0.2:3000");
-    expect(await settings.load()).toEqual({ serverUrl: "http://10.0.0.2:3000" });
+    expect(await settings.load()).toEqual({ serverUrl: "http://10.0.0.2:3000", piano: false });
 
     await settings.save("serverUrl", "");
-    expect(await settings.load()).toEqual({ serverUrl: DEFAULT_SERVER_URL });
+    expect(await settings.load()).toEqual({ serverUrl: DEFAULT_SERVER_URL, piano: false });
     await expect(settings.save("serverUrl", "not an address")).rejects.toMatchObject({ problem: "invalid" });
     await expect(settings.save("serverUrl", "http://pitch.example.com")).rejects.toMatchObject({ problem: "insecure" });
     await expect(settings.save("serverUrl", "https://u:p@pitch.example.com")).rejects.toMatchObject({ problem: "credentials" });
+  });
+
+  test("keep the piano choice, off until it is turned on, and off again once turned off", async () => {
+    const fs = memoryFs();
+    const settings = createSettings(fileValues(fs));
+    expect((await settings.load()).piano).toBe(false);
+    await settings.save("piano", true);
+    // Across a restart: a new store over the same files.
+    expect(await createSettings(fileValues(fs)).load()).toEqual({ serverUrl: DEFAULT_SERVER_URL, piano: true });
+    await settings.save("piano", false);
+    expect((await settings.load()).piano).toBe(false);
+    expect(await fs.files("values")).toEqual([]);
   });
 
   test("live in plain files on the phone, one per value, apart from the songs", async () => {
@@ -46,7 +58,7 @@ describe("settings", () => {
     await settings.save("serverUrl", "https://pitch.example.com");
     expect(await fs.folders()).toEqual(["values"]);
     expect(await fs.read("values", "pitch.serverUrl.txt")).toBe("https://pitch.example.com");
-    expect(await createSettings(fileValues(fs)).load()).toEqual({ serverUrl: "https://pitch.example.com" });
+    expect(await createSettings(fileValues(fs)).load()).toEqual({ serverUrl: "https://pitch.example.com", piano: false });
     await values.set(SETTING_KEYS.serverUrl, "");
     expect(await fs.files("values")).toEqual([]);
     await expect(values.get("../escape")).rejects.toThrow();

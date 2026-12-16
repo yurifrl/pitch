@@ -216,3 +216,13 @@ export const OctaveIcon = (p: IconProps) => (
     <Path d="m7 9 5-5 5 5M7 15l5 5 5-5" />
   </Line>
 );
+
+/** A keyboard: three white keys and the two black ones between them, for the piano version. */
+export const PianoIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <Path d="M9.2 13.5v6M14.8 13.5v6" />
+    <Rect x="7.6" y="4.5" width="3.2" height="9" rx="0.8" fill={p.color ?? palette.ink} />
+    <Rect x="13.2" y="4.5" width="3.2" height="9" rx="0.8" fill={p.color ?? palette.ink} />
+  </Line>
+);

@@ -5,7 +5,7 @@ import { SongClock, JUMP_SECONDS, MAX_EXTRAPOLATION_SECONDS } from "../src/sing/
 import { createFakeSource } from "../src/mic/fake-source";
 import { DEMO_SINGER, demoChart, singerAt, singThrough } from "../src/sing/demo-song";
 import { drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase, songStrip, stripX, tileAt, tileOnShow, topAt } from "../src/sing/display";
-import { silentPlayer } from "../src/sing/player";
+import { SWAP_MOVED_SECONDS, silentPlayer, videoPlayer, type VideoPort } from "../src/sing/player";
 import { offLabel, resultsOf } from "../src/sing/results";
 import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession } from "../src/sing/session";
 
@@ -470,5 +470,341 @@ describe("repeating a stretch of the song", () => {
     expect(at(0).loop).toBeNull();
     sing.loop(0, 0);
     expect(at(0).section).toBeNull();
+  });
+});
+
+/**
+ * A video player as slow as a phone's at its worst: a new file takes a few
+ * polls to open and starts at 0, starts playing by itself (the web player
+ * does), forgets the speed (a web video's load does), and a seek reports the
+ * old place for a few polls before it lands. `stallPolls` is a browser's
+ * video that knows its length but has too little of the file to play yet: it
+ * says it plays and stands still. `browser` is a browser's video's seek: it
+ * reports the place asked for at once, and lands on the nearest frame (`snap`
+ * past it) only once it is set going. `replaceTicks` makes a file's
+ * `replaceAsync` settle that many turns later, so two can finish out of order,
+ * as on iOS; `stuck` is a file that never opens. After `release` (expo-video
+ * letting the player go when the screen closes) every touch counts in
+ * `touchedAfterRelease` and throws.
+ */
+function fakeVideo(
+  clock: { now: number },
+  options: {
+    openPolls?: number;
+    seekPolls?: number;
+    stallPolls?: number;
+    snap?: number;
+    browser?: boolean;
+    broken?: string;
+    stuck?: string;
+    replaceTicks?: Record<string, number>;
+  } = {},
+) {
+  const openPolls = options.openPolls ?? 4;
+  const seekPolls = options.seekPolls ?? 3;
+  let stall = 0;
+  let base = 0;
+  let since = clock.now;
+  let playing = false;
+  let rate = 1;
+  let opening = 0;
+  let seek: { to: number; polls: number } | null = null;
+  let released = false;
+  const alive = () => {
+    if (!released) return;
+    video.touchedAfterRelease += 1;
+    throw new Error("the player was released");
+  };
+  const at = () => (options.browser === true && seek !== null ? seek.to : base + (playing && stall === 0 ? (clock.now - since) * rate : 0));
+  const rebase = () => {
+    base = at();
+    since = clock.now;
+  };
+  const video = {
+    src: "song.mp4",
+    status: "readyToPlay" as VideoPort["status"],
+    duration: 200,
+    preservesPitch: true,
+    touchedAfterRelease: 0,
+    release() {
+      released = true;
+    },
+    get currentTime() {
+      alive();
+      return at();
+    },
+    set currentTime(to: number) {
+      alive();
+      seek = { to, polls: seekPolls };
+    },
+    get playing() {
+      alive();
+      return playing;
+    },
+    get playbackRate() {
+      return rate;
+    },
+    set playbackRate(next: number) {
+      rebase();
+      rate = next;
+    },
+    play() {
+      alive();
+      if (options.browser === true && seek !== null) {
+        base = seek.to + (options.snap ?? 0);
+        seek = null;
+      }
+      rebase();
+      playing = true;
+    },
+    pause() {
+      alive();
+      rebase();
+      playing = false;
+    },
+    async replaceAsync(uri: string) {
+      alive();
+      for (let tick = 0; tick < (options.replaceTicks?.[uri] ?? 0); tick += 1) await Promise.resolve();
+      video.src = uri;
+      video.status = "loading";
+      video.duration = Number.NaN;
+      base = 0;
+      since = clock.now;
+      rate = 1;
+      playing = true;
+      seek = null;
+      opening = openPolls;
+      stall = options.stallPolls ?? 0;
+    },
+    /** One poll's worth of the player getting on with it. */
+    poll() {
+      if (opening === 0 && stall > 0 && --stall === 0) since = clock.now;
+      if (opening > 0 && video.src !== options.stuck && --opening === 0) {
+        video.status = video.src === options.broken ? "error" : "readyToPlay";
+        video.duration = video.src === options.broken ? Number.NaN : 200;
+      }
+      if (seek !== null && options.browser !== true && video.status === "readyToPlay" && --seek.polls <= 0) {
+        rebase();
+        base = seek.to + (options.snap ?? 0);
+        seek = null;
+      }
+    },
+  };
+  return video;
+}
+
+describe("swapping the song's file mid-song (the piano switch)", () => {
+  const chart = demoChart();
+  /** Where the song goes on after a swap: the held place, plus the little the new file played to show it plays. */
+  const SETTLED = SWAP_MOVED_SECONDS + 0.05;
+
+  /** `onPoll` runs on each of the swap's looks at the file, as a tap on the screen would land between them. */
+  function rig(options: Parameters<typeof fakeVideo>[1] = {}, onPoll: (poll: number) => void = () => {}) {
+    const clock = { now: 100 };
+    const video = fakeVideo(clock, options);
+    const reports: { position: number; playing: boolean; holding: boolean; t: number }[] = [];
+    let session: SingSession | null = null;
+    let polls = 0;
+    const player = videoPlayer(video, "song.mp4", async (ms) => {
+      clock.now += ms / 1000;
+      video.poll();
+      onPoll((polls += 1));
+      // What the screen would see on a frame during the swap.
+      reports.push({ position: player.position, playing: player.playing, holding: player.holding === true, t: session!.frame(clock.now).t });
+    });
+    session = new SingSession(chart, player);
+    const frame = (dt = 1 / 60) => {
+      clock.now += dt;
+      video.poll();
+      return session!.frame(clock.now);
+    };
+    return { clock, video, player, session, reports, frame };
+  }
+
+  test("keeps the place, the playing and the speed, and the clock never jumps", async () => {
+    const { video, player, session, reports, frame, clock } = rig();
+    session.seek(42, clock.now);
+    for (let i = 0; i < 10; i += 1) frame();
+    session.setRate(0.75, clock.now);
+    session.play();
+    for (let i = 0; i < 30; i += 1) frame();
+    const before = frame().t;
+    const held = player.position;
+
+    expect(await player.use("piano.mp4")).toBe(true);
+    expect(video.src).toBe("piano.mp4");
+    expect(reports.length).toBeGreaterThan(5);
+    for (const report of reports) {
+      // Held where it was, paused, until the new file plays there.
+      expect(report.position).toBeGreaterThanOrEqual(held);
+      expect(report.position).toBeLessThanOrEqual(held + 0.05);
+      // The button still says what the singer asked for: playing.
+      expect(report.playing).toBe(true);
+      expect(report.holding).toBe(true);
+      expect(report.t).toBeGreaterThanOrEqual(before - 0.02);
+      expect(report.t).toBeLessThanOrEqual(held + 0.05);
+    }
+    expect(player.playing).toBe(true);
+    expect(player.rate).toBe(0.75);
+    expect(video.preservesPitch).toBe(true);
+    expect(Math.abs(player.position - held)).toBeLessThan(SETTLED);
+
+    // And on from there at the same speed, the clock with it.
+    let last = frame().t;
+    const resumed = last;
+    expect(Math.abs(last - held)).toBeLessThan(SETTLED);
+    for (let i = 0; i < 60; i += 1) {
+      const t = frame().t;
+      expect(t).toBeGreaterThanOrEqual(last);
+      last = t;
+    }
+    expect(last - resumed).toBeCloseTo(60 * (1 / 60) * 0.75, 2);
+  });
+
+  test("a file that says it plays before it has anything to play is held until it really moves", async () => {
+    const { player, session, frame, clock } = rig({ stallPolls: 25 });
+    session.seek(60, clock.now);
+    session.play();
+    for (let i = 0; i < 30; i += 1) frame();
+    const held = player.position;
+    expect(await player.use("piano.mp4")).toBe(true);
+    let last = frame().t;
+    expect(last).toBeLessThanOrEqual(held + SETTLED);
+    for (let i = 0; i < 60; i += 1) {
+      const t = frame().t;
+      expect(t).toBeGreaterThanOrEqual(last);
+      last = t;
+    }
+    expect(last - held).toBeGreaterThan(1);
+    expect(last - held).toBeLessThan(1 + SETTLED);
+  });
+
+  test("a browser's seek that lands a frame further on is not taken for the file playing", async () => {
+    const { player, session, frame, clock } = rig({ browser: true, snap: 0.04, stallPolls: 25 });
+    session.seek(60, clock.now);
+    session.play();
+    for (let i = 0; i < 30; i += 1) frame();
+    const held = player.position;
+    expect(await player.use("piano.mp4")).toBe(true);
+    let last = frame().t;
+    expect(last).toBeLessThanOrEqual(held + SETTLED);
+    for (let i = 0; i < 60; i += 1) {
+      const t = frame().t;
+      expect(t).toBeGreaterThanOrEqual(last);
+      last = t;
+    }
+  });
+
+  test("a pause during the swap is taken at once and kept, and the clock never runs on", async () => {
+    let session: SingSession | null = null;
+    let pausedAt = 0;
+    const { video, player, reports, clock, ...rest } = rig({ openPolls: 20 }, (poll) => {
+      if (poll !== 5) return;
+      session!.pause();
+      pausedAt = poll;
+    });
+    session = rest.session;
+    session.seek(30, clock.now);
+    session.play();
+    for (let i = 0; i < 20; i += 1) rest.frame();
+    const held = player.position;
+    expect(await player.use("piano.mp4")).toBe(true);
+    expect(pausedAt).toBe(5);
+    // Playing until the tap, paused from it on: what the button shows.
+    expect(reports.slice(0, 4).every((report) => report.playing)).toBe(true);
+    expect(reports.slice(4).every((report) => !report.playing)).toBe(true);
+    expect(reports.every((report) => report.t >= held - 0.02 && report.t <= held + 0.05)).toBe(true);
+    expect(player.playing).toBe(false);
+    expect(video.playing).toBe(false);
+    expect(Math.abs(player.position - held)).toBeLessThan(0.05);
+    expect(rest.frame().playing).toBe(false);
+  });
+
+  test("a file that never opens is given up on: the one before plays on from the same place", async () => {
+    const { video, player, session, frame, clock } = rig({ stuck: "piano.mp4" });
+    session.seek(80, clock.now);
+    session.play();
+    for (let i = 0; i < 20; i += 1) frame();
+    const held = player.position;
+    expect(await player.use("piano.mp4")).toBe(false);
+    expect(video.src).toBe("song.mp4");
+    expect(player.playing).toBe(true);
+    expect(player.holding).toBe(false);
+    expect(Math.abs(player.position - held)).toBeLessThan(SETTLED);
+  });
+
+  test("files asked for one after the other arrive in that order, even when the first is slower", async () => {
+    const { video, player, session, clock } = rig({ replaceTicks: { "piano.mp4": 40, "song.mp4": 0 } });
+    session.seek(10, clock.now);
+    session.play();
+    const first = player.use("piano.mp4");
+    const second = player.use("song.mp4");
+    expect(await first).toBe(false);
+    expect(await second).toBe(true);
+    expect(video.src).toBe("song.mp4");
+    expect(player.playing).toBe(true);
+  });
+
+  test("a screen closed mid-swap stops it without touching the released video, and nothing rejects", async () => {
+    let player: ReturnType<typeof rig>["player"] | null = null;
+    let video: ReturnType<typeof rig>["video"] | null = null;
+    const made = rig({ openPolls: 30 }, (poll) => {
+      if (poll !== 3) return;
+      // The screen's cleanup, then expo-video's release.
+      player!.dispose();
+      video!.release();
+    });
+    player = made.player;
+    video = made.video;
+    made.session.seek(10, made.clock.now);
+    made.session.play();
+    expect(await made.player.use("piano.mp4")).toBe(false);
+    expect(made.video.touchedAfterRelease).toBe(0);
+    expect(await made.player.use("song.mp4")).toBe(false);
+    expect(made.video.touchedAfterRelease).toBe(0);
+  });
+
+  test("a paused song stays paused, and a seek or a speed change made during the swap is kept", async () => {
+    const { video, player, session, reports, clock } = rig();
+    session.seek(30, clock.now);
+    const swapping = player.use("piano.mp4");
+    session.seek(50, clock.now);
+    session.setRate(0.75, clock.now);
+    expect(await swapping).toBe(true);
+    for (const report of reports) {
+      expect(report.position).toBe(50);
+      expect(report.t).toBeCloseTo(50, 6);
+    }
+    expect(player.playing).toBe(false);
+    expect(player.position).toBeCloseTo(50, 6);
+    expect(player.rate).toBe(0.75);
+    expect(video.src).toBe("piano.mp4");
+  });
+
+  test("a file that will not open leaves the one before playing, from the same place", async () => {
+    const { video, player, session, frame, clock } = rig({ broken: "piano.mp4" });
+    session.seek(20, clock.now);
+    session.play();
+    for (let i = 0; i < 20; i += 1) frame();
+    const held = player.position;
+    expect(await player.use("piano.mp4")).toBe(false);
+    expect(video.src).toBe("song.mp4");
+    expect(player.playing).toBe(true);
+    expect(Math.abs(player.position - held)).toBeLessThan(SETTLED);
+  });
+
+  test("switched again before the first swap landed, the last one wins and the place still holds", async () => {
+    const { video, player, session, reports, clock } = rig({ openPolls: 6 });
+    session.seek(10, clock.now);
+    session.play();
+    const held = player.position;
+    const first = player.use("piano.mp4");
+    const second = player.use("song.mp4");
+    await Promise.all([first, second]);
+    expect(await second).toBe(true);
+    expect(video.src).toBe("song.mp4");
+    expect(reports.every((report) => report.position >= held && report.position <= held + 0.05)).toBe(true);
+    expect(player.playing).toBe(true);
+    expect(Math.abs(player.position - held)).toBeLessThan(SETTLED);
   });
 });

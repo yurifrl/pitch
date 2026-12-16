@@ -22,13 +22,13 @@ const STEPS: readonly { status: WorkingStatus; title: string; working: string; s
   { status: "fetching", title: "Pegar a música", working: "Baixando no servidor", short: "pegando a música" },
   { status: "timing", title: "Alinhar a letra com o canto", working: "Ouvindo o canto, pelo servidor", short: "alinhando a letra" },
   { status: "pitch", title: "Encontrar as notas", working: "Ouvindo a melodia no servidor", short: "encontrando as notas" },
-  { status: "building", title: "Montar a música", working: "Juntando letra e notas", short: "montando" },
+  { status: "building", title: "Montar a música", working: "Juntando letra e notas, e fazendo a versão de piano", short: "montando" },
 ];
 
 /** When each status was first seen, in milliseconds. */
 export type SeenAt = Partial<Record<JobStatus | "saving", number>>;
 
-/** Index of the step a job is on: -1 while queued, 4 once done. */
+/** Index of the step a job is on: -1 while queued, `STEPS.length` once done. */
 function stepIndex(job: JobView): number {
   if (job.status === "queued") return -1;
   if (job.status === "done") return STEPS.length;
