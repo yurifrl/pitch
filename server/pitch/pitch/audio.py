@@ -1,4 +1,4 @@
-"""Uploaded bytes in, 16 kHz mono float samples out.
+"""Uploaded bytes in, mono float samples out; rendered samples in, MP3 out.
 
 ffmpeg is the decoder on purpose: the owner uploads whatever a phone or a
 YouTube download produced, and the alternative is a wall of per-format
@@ -25,6 +25,16 @@ SAMPLE_RATE = 16000
 DECODE_TIMEOUT_SECONDS = 60.0
 """A decode still running after this is a hang, not a slow song: the longest
 upload the service accepts decodes in a few seconds."""
+
+
+ENCODE_TIMEOUT_SECONDS = 120.0
+"""Loudness-normalising and encoding fifteen minutes of stereo takes well under
+this; past it, ffmpeg is stuck."""
+
+MP3_BITRATE = "128k"
+LOUDNESS_LUFS = -16
+"""About where streaming services put a song, so the piano is neither a whisper
+nor a shout next to the original."""
 
 
 class AudioError(RuntimeError):
@@ -117,3 +127,50 @@ def _ffmpeg_pcm(source: Path, cap_bytes: int, sample_rate: int) -> np.ndarray:
 def _tail(text: str, limit: int = 400) -> str:
     stripped = text.strip()
     return stripped[-limit:] if len(stripped) > limit else stripped
+
+
+def encode_mp3(samples: np.ndarray, *, sample_rate: int) -> bytes:
+    """Stereo float samples in, an MP3 of exactly their length out.
+
+    Loudness-normalised to about -16 LUFS, 44.1 kHz stereo at 128 kbps. The
+    padding and trimming after `loudnorm` pin the length to the sample: the
+    filter works at 192 kHz and moves the timestamps, and a cover that drifted
+    from the song by even a few milliseconds would not line up under the video.
+    """
+    if samples.ndim != 2 or samples.shape[1] != 2 or samples.shape[0] == 0:
+        raise AudioError(f"expected stereo samples, got an array of shape {samples.shape}")
+    if shutil.which("ffmpeg") is None:
+        raise AudioError("ffmpeg is not installed on this host")
+    frames = samples.shape[0]
+    # Pure silence has no loudness to measure: loudnorm's gain comes out
+    # infinite and LAME aborts on it. There is nothing to normalise anyway.
+    loudness = (
+        f"loudnorm=I={LOUDNESS_LUFS}:TP=-1.5:LRA=11,aresample={sample_rate}," if samples.any() else ""
+    )
+    with tempfile.TemporaryDirectory(prefix="pitch-encode-") as folder:
+        source = Path(folder) / "render.f32"
+        target = Path(folder) / "cover.mp3"
+        source.write_bytes(np.ascontiguousarray(samples, dtype="<f4").tobytes())
+        try:
+            # The MP3 goes to a file and `run` drains stderr while ffmpeg works,
+            # so no full pipe can stall it; the timeout is for a genuine hang.
+            done = subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-nostdin", "-y",
+                    "-f", "f32le", "-ar", str(sample_rate), "-ac", "2", "-i", str(source),
+                    # Counted in samples, not seconds: loudnorm shifts the
+                    # timestamps, and a trim by time came out 40 ms short on a
+                    # 288 s song.
+                    "-af", f"{loudness}apad=whole_len={frames},atrim=end_sample={frames}",
+                    "-c:a", "libmp3lame", "-b:a", MP3_BITRATE, "-ar", str(sample_rate), "-ac", "2",
+                    str(target),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=ENCODE_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            raise AudioError(f"ffmpeg did not finish encoding in {ENCODE_TIMEOUT_SECONDS:.0f} s") from None
+        if done.returncode != 0:
+            raise AudioError(f"ffmpeg could not encode the MP3: {_tail(done.stderr.decode('utf-8', 'replace'))}")
+        return target.read_bytes()

@@ -58,6 +58,11 @@ class Settings:
     confidence_threshold: float
     fake_model: bool
     port: int
+    # The piano cover. Empty paths switch it off; paths that do not exist leave
+    # it off too, and /health says which. Either way /pitch is unaffected.
+    piano_model_path: str
+    piano_soundfont_path: str
+    piano_composer: str
 
     @staticmethod
     def load(env: dict[str, str] | None = None) -> "Settings":
@@ -76,4 +81,10 @@ class Settings:
             confidence_threshold=_fraction(source, "PITCH_CONFIDENCE_THRESHOLD", 0.03),
             fake_model=source.get("PITCH_FAKE_MODEL", "") not in ("", "0", "false"),
             port=_positive_int(source, "PITCH_PORT", 8000),
+            # A local Pop2Piano snapshot (config, vocab, weights), as the image
+            # bakes it; nothing is fetched at runtime.
+            piano_model_path=source.get("PITCH_PIANO_MODEL_PATH", "/models/pop2piano"),
+            piano_soundfont_path=source.get("PITCH_PIANO_SOUNDFONT_PATH", "/models/piano.sf2"),
+            # The arranger style the owner picked by ear among the model's 21.
+            piano_composer=source.get("PITCH_PIANO_COMPOSER", "") or "composer7",
         )
