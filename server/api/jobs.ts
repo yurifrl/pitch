@@ -2,11 +2,11 @@
  * The pipeline, and the one-at-a-time queue in front of it.
  *
  * Everything here is a function of injected ports: the song fetcher, the timing
- * service, the pitch service (which also plays the song on a piano), the muxer
- * that lays that piano under the video, the files on disk and the clock. Nothing in this
- * file starts a process or opens a socket, so the whole pipeline runs in a test
- * against fakes, and the wiring that does reach the world lives in `media.ts`
- * and `main.ts`.
+ * service, the pitch service, the piano service when this server has one, the
+ * muxer that lays that piano under the video, the files on disk and the clock.
+ * Nothing in this file starts a process or opens a socket, so the whole
+ * pipeline runs in a test against fakes, and the wiring that does reach the
+ * world lives in `media.ts` and `main.ts`.
  *
  * The ElevenLabs key is the server's own, inside the timer `main.ts` builds from
  * the environment: no job, request or log line ever holds it.
@@ -14,6 +14,7 @@
 
 import { buildSongChart } from "../../chart/build";
 import type { SongChart } from "../../chart/types";
+import type { PianoClient } from "../../piano/client";
 import { PitchError, framesOf, type PitchClient } from "../../pitch/client";
 import { TimingError } from "../../timing/errors";
 import { timeLyrics } from "../../timing/lyrics";
@@ -100,7 +101,7 @@ export interface FetchedSong {
 
 export type SongFetcher = (input: FetchSongInput) => Promise<FetchedSong>;
 
-/** What the piano muxer needs: the cover the pitch service played. */
+/** What the piano muxer needs: the cover the piano service played. */
 export interface PianoInput {
   /** The job's folder, where the fetcher left `video.mp4`. */
   readonly dir: string;
@@ -144,6 +145,11 @@ export interface JobDeps {
    */
   readonly timers: { readonly [DEFAULT_TIMING]: LyricTimer } & Partial<Record<TimingService, LyricTimer>>;
   readonly pitch: PitchClient;
+  /**
+   * The piano service. Absent, the server has none and every song finishes
+   * without a piano version, quietly: `main.ts` says why once, at boot.
+   */
+  readonly piano?: PianoClient;
   readonly muxPiano: PianoMuxer;
   readonly store: FileStore;
   /** Milliseconds since the epoch. */
@@ -170,6 +176,8 @@ export interface NewSong {
 export interface Jobs {
   /** The timing services a song may ask for, the default first. */
   readonly timings: readonly TimingService[];
+  /** Whether this server makes a piano version of each song. */
+  readonly piano: boolean;
   /** Queues a song. Throws `QueueFullError` when the queue is already full. */
   create(id: string, song: NewSong): void;
   get(id: string): JobView | null;
@@ -319,10 +327,10 @@ export function createJobs(deps: JobDeps): Jobs {
      * wrong here costs the song its piano and nothing else, so it is logged on
      * one line and the job goes on. Only a cancel unwinds past it.
      */
-    async function piano(audioPath: string): Promise<boolean> {
+    async function piano(service: PianoClient, audioPath: string): Promise<boolean> {
       try {
         const signal = budget(deps.limits.pianoBudgetMs);
-        const cover = await deps.pitch.piano({ path: audioPath }, signal);
+        const cover = await service.piano({ path: audioPath }, signal);
         checkCancelled();
         await deps.muxPiano({ dir: deps.store.dir(job.id), piano: cover, signal });
         checkCancelled();
@@ -386,9 +394,11 @@ export function createJobs(deps: JobDeps): Jobs {
       // installed app checks `status` against the closed list in the contract,
       // so a step it does not know would fail the import it is following.
       step("building");
-      deps.log(`job ${job.id}: playing the song on a piano`);
-      job.piano = await piano(fetched.audioPath);
-      checkCancelled();
+      if (deps.piano !== undefined) {
+        deps.log(`job ${job.id}: playing the song on a piano`);
+        job.piano = await piano(deps.piano, fetched.audioPath);
+        checkCancelled();
+      }
 
       const chart: SongChart = buildSongChart({
         source: { id: job.id, title: job.title ?? "song", duration: fetched.duration },
@@ -425,6 +435,7 @@ export function createJobs(deps: JobDeps): Jobs {
 
   return {
     timings: TIMING_SERVICES.filter((name) => deps.timers[name] !== undefined),
+    piano: deps.piano !== undefined,
     create(id, song) {
       if (pending.length >= deps.limits.maxQueued) {
         throw new QueueFullError(`the queue already holds ${deps.limits.maxQueued} songs`);

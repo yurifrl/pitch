@@ -78,7 +78,16 @@ describe("access", () => {
     const { app } = await appUnderTest();
     const response = await app.request("/health");
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok", timing: ["elevenlabs"] });
+    expect(await response.json()).toEqual({ status: "ok", timing: ["elevenlabs"], piano: true });
+  });
+
+  test("says whether it has a piano service, in a shape the app's health check still accepts", async () => {
+    const off = await appUnderTest({ piano: undefined });
+    const body = (await (await off.app.request("/health")).json()) as Record<string, unknown>;
+    expect(body).toEqual({ status: "ok", timing: ["elevenlabs"], piano: false });
+    // What app/src/api/client.ts checks: `status` is "ok" and `timing` lists services.
+    expect(body["status"]).toBe("ok");
+    expect(Array.isArray(body["timing"])).toBe(true);
   });
 
   test("lists the timing services it has a key for, and refuses a song that asks for another", async () => {
@@ -101,7 +110,7 @@ describe("access", () => {
     const both = await appUnderTest({
       timers: { elevenlabs: timerThat(() => Promise.resolve(laTiming())), openrouter: { ...timerThat(() => Promise.resolve(laTiming())), name: "openrouter" } },
     });
-    expect(await (await both.app.request("/health")).json()).toEqual({ status: "ok", timing: ["elevenlabs", "openrouter"] });
+    expect(await (await both.app.request("/health")).json()).toEqual({ status: "ok", timing: ["elevenlabs", "openrouter"], piano: true });
     const taken = await both.send("/songs", {
       method: "POST",
       headers: { "content-type": "application/json" },

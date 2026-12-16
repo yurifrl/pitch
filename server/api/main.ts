@@ -3,8 +3,9 @@
  * The song server, wired up: this is the only file that reads the environment.
  *
  * A song arrives, yt-dlp fetches it, ElevenLabs times the lyrics with the
- * server's own key, the pitch service measures the line and plays the song on a
- * piano, and the chart comes out beside a small mp4 and its piano version. The
+ * server's own key, the pitch service measures the line, the piano service (when
+ * there is one) plays the song on a piano, and the chart comes out beside a
+ * small mp4 and its piano version. The
  * files live on the volume the deployment mounts, and a restart drops them all:
  * the queue's map is the truth, so boot sweeps the volume instead of adopting
  * songs no process remembers.
@@ -14,7 +15,12 @@
  *   ELEVENLABS_API_KEY  the key every song's lyric timing is paid with; never
  *                       logged, never sent anywhere but ElevenLabs
  *   PITCH_SECRET        the pitch service's own secret, sent as X-Pitch-Secret
- *   PITCH_URL     e.g. https://pitch.syscd.space
+ *   PITCH_URL           e.g. http://pitch:8000
+ *   PIANO_URL           optional; the piano service, e.g. http://piano:8000.
+ *                       With it and PIANO_SECRET every song also gets a piano
+ *                       version; without either, songs finish without one and
+ *                       the boot log says why
+ *   PIANO_SECRET        the piano service's own secret, sent as X-Piano-Secret
  *   ELEVENLABS_URL      default https://api.elevenlabs.io/v1/forced-alignment
  *   OPENROUTER_API_KEY  optional; with it a song may ask for its lyrics to be
  *                       timed by a listening model through OpenRouter instead
@@ -42,6 +48,7 @@
  */
 
 import { mkdir } from "node:fs/promises";
+import { pianoClient, type PianoClient } from "../../piano/client";
 import { pitchClient } from "../../pitch/client";
 import { elevenLabsTimer } from "../../timing/elevenlabs";
 import { openRouterTimer } from "../../timing/openrouter";
@@ -62,6 +69,11 @@ function required(name: string): string {
   const value = process.env[name]?.trim();
   if (value === undefined || value === "") throw new ConfigError(`${name} is not set; the service cannot run without it`);
   return value;
+}
+
+/** A setting that may be absent: unset and blank are the same. */
+function optional(name: string): string | undefined {
+  return process.env[name]?.trim() || undefined;
 }
 
 function number(name: string, fallback: number): number {
@@ -130,9 +142,13 @@ async function main(): Promise<void> {
     pitchBudgetMs: number("PITCH_BUDGET_MINUTES", 10) * 60_000,
     pianoBudgetMs: number("PIANO_BUDGET_MINUTES", 10) * 60_000,
   };
-  const elevenLabsUrl = process.env["ELEVENLABS_URL"]?.trim() || undefined;
-  const openRouterKey = process.env["OPENROUTER_API_KEY"]?.trim() || undefined;
-  const openRouterModel = process.env["OPENROUTER_MODEL"]?.trim() || undefined;
+  const pianoUrl = optional("PIANO_URL");
+  const pianoSecret = optional("PIANO_SECRET");
+  const piano: PianoClient | undefined =
+    pianoUrl === undefined || pianoSecret === undefined ? undefined : pianoClient({ baseUrl: pianoUrl, secret: pianoSecret });
+  const elevenLabsUrl = optional("ELEVENLABS_URL");
+  const openRouterKey = optional("OPENROUTER_API_KEY");
+  const openRouterModel = optional("OPENROUTER_MODEL");
   const clients = (process.env["YT_DLP_CLIENTS"]?.trim() || "default,android,ios,web_safari")
     .split(",")
     .map((client) => client.trim())
@@ -152,6 +168,12 @@ async function main(): Promise<void> {
   // good — nothing will ever serve or expire it otherwise.
   const swept = await store.clear();
   if (swept > 0) log(`boot: dropped the ${swept} folders a previous process left`);
+  // The one word on a missing piano service: every song after this finishes
+  // without a piano version, and no job logs it again.
+  if (piano === undefined) {
+    const unset = [pianoUrl === undefined ? "PIANO_URL" : null, pianoSecret === undefined ? "PIANO_SECRET" : null].filter((name) => name !== null);
+    log(`boot: the piano is off, ${unset.join(" and ")} ${unset.length === 1 ? "is" : "are"} not set; songs finish without a piano version`);
+  }
   const jobs = createJobs({
     fetchSong: songFetcher({
       maxSeconds: limits.maxSeconds,
@@ -175,6 +197,7 @@ async function main(): Promise<void> {
           }),
     },
     pitch: pitchClient({ baseUrl: pitchUrl, secret: pitchSecret }),
+    ...(piano === undefined ? {} : { piano }),
     muxPiano: pianoMuxer(tools),
     store,
     now: () => Date.now(),
@@ -217,7 +240,7 @@ async function main(): Promise<void> {
     // second idle timeout would cut a slow upload off mid-body.
     idleTimeout: 120,
   });
-  log(`song server listening on ${server.port}, timing by ${jobs.timings.join(" or ")}, data in ${dataDir}${corsOrigins.length === 0 ? "" : `, CORS for ${corsOrigins.join(" ")}`}`);
+  log(`song server listening on ${server.port}, timing by ${jobs.timings.join(" or ")}, piano ${jobs.piano ? `from ${pianoUrl}` : "off"}, data in ${dataDir}${corsOrigins.length === 0 ? "" : `, CORS for ${corsOrigins.join(" ")}`}`);
 }
 
 if (import.meta.main) {

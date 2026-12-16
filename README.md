@@ -140,8 +140,9 @@ model's confidence, which is its salience peak — sigmoid output, so 0 to 1. A 
 unvoiced when that peak is under `PITCH_CONFIDENCE_THRESHOLD`.
 
 Every request needs `X-Pitch-Secret: $PITCH_SECRET`. There is no open mode: with `PITCH_SECRET`
-unset the process refuses to start, and a missing or wrong header is `401`. The caps are checked
-before the audio is decoded (`413`), and an undecodable upload is `400`. ffmpeg decodes whatever
+unset the process refuses to start, and a missing or wrong header is `401`, answered before any of
+the upload is read (the check is middleware, so the multipart parser never spools a stranger's
+file). The caps are checked before the audio is decoded (`413`), and an undecodable upload is `400`. ffmpeg decodes whatever
 the client sends — mp3, m4a, wav, the audio track of a video.
 
 | Environment | Default | What it does |
@@ -153,7 +154,58 @@ the client sends — mp3, m4a, wav, the audio track of a video.
 | `PITCH_MAX_AUDIO_SECONDS` | `900` | decoded length cap, i.e. fifteen minutes |
 | `PITCH_CONFIDENCE_THRESHOLD` | `0.03` | below this a frame is unvoiced |
 | `PITCH_FAKE_MODEL` | off | serve silence without the weights, to check the wiring |
-| `PITCH_PORT` | `8000` | uvicorn's port |
+| `PITCH_PORT` | `8000` | uvicorn's port; a Kubernetes service link (`tcp://…`) is refused, so the deploy sets it |
+
+The guard, the capped upload, the ffmpeg decode, the refusal shape and the setting parsers are not
+this service's own: they live in `server/core/` (the Python package `songcore`), which the piano
+service uses too. Neither service imports the other; both depend on `songcore` through a uv path
+source, which is why both images are built from `server/`.
+
+## The piano service
+
+`server/piano/` turns a song into a piano cover: Pop2Piano (*Pop2Piano: Pop Audio-based Piano
+Cover Generation*, <https://arxiv.org/abs/2211.00895>) reads the whole mix and writes a piano
+arrangement as MIDI on the song's own clock, and an upright piano soundfont plays it through
+tinysoundfont. The answer is an MP3, loudness-normalised to about -16 LUFS, exactly as long as the
+upload to the sample, so it lines up under the video.
+
+It is a service of its own, image `ghcr.io/yurifrl/pitch-piano`, built for **linux/amd64 only**.
+Pop2Piano's processor finds the beats with essentia, which publishes nothing for linux/arm64, and
+its libraries took the note service's image from 847 MB to 1.5 GB when they lived there. Apart, the
+note service stays small and multi-arch, the piano's pod is pinned to amd64 nodes, and when the
+cluster has none only the piano is down.
+
+| Route | What it does |
+| --- | --- |
+| `GET /health` | `{"status":"ok","model":"pop2piano","composer":"composer7","device":"cpu"}` when the model is loaded; `503` and `{"status":"unavailable","detail":"<reason>"}` when it is not. No secret. |
+| `POST /piano` | multipart field `file` (audio) → `200`, `audio/mpeg`, with `X-Duration` (seconds, 3 decimals), `X-Model` (`pop2piano/composer7`) and `X-Seconds-Taken` |
+
+Playing is this service's whole job, so a pod without its model is not ready: a model that does not
+load leaves the process up, says why in its log, and answers `503` with the reason on `/health` and
+`/piano`, rather than crash-looping. Every `POST` needs `X-Piano-Secret: $PIANO_SECRET`, checked
+before the upload is read (`401`); the process refuses to start without the secret. One cover runs
+at a time — a song takes a couple of GB and tens of seconds, and the work cannot be cancelled — so a
+second request is turned away at once, unread, with `503` "the piano is busy with another song; try
+again later". Refusals are `{"detail": "..."}`: `413` past a cap or empty, `400` for what ffmpeg
+cannot decode, `422` when the model finds no beats to arrange, `500` when the model fails unexpectedly or the MP3 cannot be encoded.
+
+| Environment | Default | What it does |
+| --- | --- | --- |
+| `PIANO_SECRET` | — | required; the shared secret above |
+| `PIANO_MODEL_PATH` | `/models/pop2piano` | the Pop2Piano snapshot (config, vocab, weights) |
+| `PIANO_SOUNDFONT_PATH` | `/models/piano.sf2` | the soundfont |
+| `PIANO_COMPOSER` | `composer7` | the arranger style, one of the model's 21 |
+| `PIANO_DEVICE` | `cuda` if a card is visible, else `cpu`; the image sets `cpu` | where the model runs |
+| `PIANO_MAX_UPLOAD_MB` | `64` | upload size cap |
+| `PIANO_MAX_AUDIO_SECONDS` | `900` | decoded length cap, i.e. fifteen minutes |
+| `PIANO_FAKE_MODEL` | off | play silence of the right length without the model, to check the wiring |
+| `PIANO_HOST` | `0.0.0.0` | the address uvicorn listens on |
+| `PIANO_PORT` | `8000` | uvicorn's port; a Service named `piano` injects `PIANO_PORT=tcp://…`, which is refused, so the deploy sets it |
+
+The image fetches the snapshot file by file from a pinned revision (`server/piano/pop2piano.sha256`
+lists each file and its SHA-256) and the soundfont from a dated FreePats release, checking both;
+the Hugging Face libraries run offline. `.github/workflows/pitch-piano.yml` runs both Python suites
+and then pushes `latest`, the commit SHA and `v<version>` from `server/piano/pyproject.toml`.
 
 ## Measuring a song
 
@@ -238,13 +290,15 @@ itself, and `scripts/preview-run.ts` is the command's work.
 
 ## The image and the cluster
 
-`.github/workflows/pitch.yml` runs the pytest suite first and only then builds and pushes
-`ghcr.io/yurifrl/pitch` on pushes to `main` that touch `server/pitch/**`, tagging
+`.github/workflows/pitch.yml` runs the pytest suites (`server/core`, then `server/pitch`) first and
+only then builds and pushes `ghcr.io/yurifrl/pitch` on pushes to `main` that touch `server/pitch/**`
+or `server/core/**`, tagging
 `latest`, the commit SHA and `v<version>` read from `pyproject.toml`. The image is multi-arch
 (linux/amd64 and linux/arm64) because the service is CPU-only. It uses only `GITHUB_TOKEN` with
 `packages: write`.
 
-The Dockerfile is a slim Python base with ffmpeg and PyTorch's **CPU** wheel, running as a non-root
+The Dockerfile (`server/pitch/Dockerfile`, built with `server/` as its context so it can reach
+`server/core`) is a slim Python base with ffmpeg and PyTorch's **CPU** wheel, running as a non-root
 user; the weights are **not** committed: the build downloads them from a commit-pinned URL and
 verifies the SHA-256. `torch` comes from `download.pytorch.org/whl/cpu` rather than PyPI, and that
 is what removed the CUDA base image and its driver pin: 180 MB of weights and a few seconds on a
@@ -252,7 +306,8 @@ couple of cores do not need a card, and the CPU wheel is the one published for b
 
 `uv.lock` is not committed. It is resolved per platform where it is used — CI, and the image build,
 which runs `uv sync` without `--frozen` — and `pyproject.toml` names the three environments that
-are supported (linux/x86_64, linux/aarch64, darwin/arm64). A lock resolved on the owner's Mac is
+are supported (linux/x86_64, linux/aarch64, darwin/arm64; the piano names only linux/x86_64 and
+darwin/arm64). A lock resolved on the owner's Mac is
 what made the image build fail with "torch has no wheel for the current platform".
 
 `deploy/home-systems/pitch.yaml` is the ArgoCD Application for the cluster repo: the support
@@ -283,10 +338,10 @@ repo's `.env` for local runs), copy
 
 `server/api` is what the phone talks to: a link (or an upload) and the lyrics go in, a chart, a
 small mp4 and the same mp4 with a piano in place of the song come out. It imports `chart/`,
-`timing/` and `pitch/` directly, so the chart the app plays is built by the same code
+`timing/`, `pitch/` and `piano/` directly, so the chart the app plays is built by the same code
 `bun scripts/pitch-test.ts` runs; only the processes around that —
-yt-dlp, ffmpeg, the two services — sit behind ports (`fetchSong`, `LyricTimer`, `PitchClient`,
-`muxPiano`, a file store), which is why the whole pipeline runs against fakes in `bun test`.
+yt-dlp, ffmpeg, the three services — sit behind ports (`fetchSong`, `LyricTimer`, `PitchClient`,
+`PianoClient`, `muxPiano`, a file store), which is why the whole pipeline runs against fakes in `bun test`.
 
 The contract is seven endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
 on a create, so it can cancel a song whose answer it never saw):
@@ -299,7 +354,7 @@ on a create, so it can cancel a song whose answer it never saw):
 | `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
 | `GET /songs/:id/piano` | the piano version, served exactly as the video: the same picture, the piano cover as its only sound, the same length to the frame, so the phone swaps one for the other mid-song. `404` for a song that finished without one. |
 | `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, and its folder goes with it. |
-| `GET /health` | `{ status: "ok", timing: [...] }`, for the kubelet's probe and the app's "Testar"; `timing` lists who may time the lyrics on this server. |
+| `GET /health` | `{ status: "ok", timing: [...], piano: true }`, for the kubelet's probe and the app's "Testar"; `timing` lists who may time the lyrics on this server, and `piano` says whether it has a piano service configured (not whether that service is up). |
 
 No request carries a credential: the app holds none. The ElevenLabs key is the server's own,
 `ELEVENLABS_API_KEY` from its environment (required: unset and the process refuses to start). No
@@ -316,14 +371,25 @@ lists both.
 
 The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture
 and probes the length, ElevenLabs aligns the lyrics with the server's key, `timing/lyrics.ts` folds
-the answer into syllables, the pitch service measures the line, and in `building` the note service's
+the answer into syllables, the pitch service measures the line, and in `building` the piano service's
 `POST /piano` plays the same audio on a piano, ffmpeg lays that MP3 under a copy of the video's
 picture as `piano.mp4` (padded with silence or cut, so it is exactly as long as `video.mp4`), and
 `chart/build.ts` turns the timing and the pitch into the chart. The piano has no status of its own on
 purpose: the statuses are a closed list every installed app checks, so a new one would fail their
-imports. It is an extra: whatever goes wrong making it — the service down or refusing, its budget spent, ffmpeg failing — is one log line
+imports. It is an extra: whatever goes wrong making it — the service down, busy or refusing, its budget spent, ffmpeg failing — is one log line
 (`job <id>: no piano: …`), and the song finishes `done` without `files.piano`. Only a cancel stops
-it there. Anything that stops it becomes one of a closed set of codes the phone can act on:
+it there.
+
+**The piano is its own service, and optional.** It runs apart from the note service (`server/piano`,
+image `ghcr.io/yurifrl/pitch-piano`) because its beat tracker has no linux/arm64 build: the
+deployment pins it to amd64 nodes, and when there is none only the piano is down — songs still
+import, without a piano version. The song server reaches it with `PIANO_URL` and sends
+`PIANO_SECRET` as `X-Piano-Secret`. Leave either unset and the piano is off: the boot log says so
+once and names what is missing (`boot: the piano is off, PIANO_URL is not set; …`), `/health`
+answers `piano: false`, and every song skips the step quietly. The client (`piano/client.ts`)
+shares the upload, the secret header, the refusal and the abort with the note service's client
+through `service/client.ts`, and raises its own `PianoError`, so a piano failure can never be read
+as `pitch_failed`. Anything that stops it becomes one of a closed set of codes the phone can act on:
 `youtube_blocked`, `youtube_unavailable`, `too_long`, `unsupported_media`, `elevenlabs_key_refused`
 (a `401` from the aligner, mapped from the status the client now carries), `elevenlabs_failed`,
 `pitch_failed`, `internal`. A failure deletes the files at once and keeps only the record, so a
@@ -341,7 +407,8 @@ credit (a few cents each) and makes the server download from YouTube on the owne
 limits below bound how fast that can happen, not whether it can: one song running, `MAX_QUEUED`
 waiting, `MAX_SONG_SECONDS` per song, `MAX_UPLOAD_MB` per upload, one upload read at a time. The
 one secret left is server to server: the song server sends `PITCH_SECRET` (from its environment) to
-the note service as `X-Pitch-Secret`, and the phone never sees it.
+the note service as `X-Pitch-Secret`, and `PIANO_SECRET` to the piano service as `X-Piano-Secret`
+(the deployment gives both the same value), and the phone never sees either.
 
 **Browsers.** The phone's native app needs no CORS; the web build does. `CORS_ORIGINS` (comma
 separated, default none) lists the browser origins allowed to call the server, written exactly as the
@@ -382,12 +449,13 @@ pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest` and the commit SHA: the serv
 version of its own, so the commit is the version.
 
 `deploy/home-systems/pitch.yaml` is the one ArgoCD Application; the song server in it is one Deployment, one Service, one
-VirtualService, one ExternalSecret (reading `ELEVENLABS_API_KEY` and `PITCH_SECRET` from the item
+VirtualService, one ExternalSecret (reading `ELEVENLABS_API_KEY`, `OPENROUTER_API_KEY` and `PITCH_SECRET` from the item
 `pitch` in the `kubernetes` vault), a 5Gi-capped `emptyDir` for `/data` — the cap evicts the pod rather than filling the
 node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. Nothing
 survives a restart: boot deletes every job folder, because the queue's map is the only record of
-which folders are real. `PITCH_URL` points at the in-cluster
-Service. The chart binds the VirtualService to all three gateways, so the file gives it a route only
+which folders are real. `PITCH_URL` and `PIANO_URL` point at the in-cluster
+Services; the piano's Deployment carries `nodeSelector: kubernetes.io/arch: amd64` and its
+Service has no outside address, like the note service's. The chart binds the VirtualService to all three gateways, so the file gives it a route only
 for what arrives through the `tailscale` gateway: `pitch-api.syscd.space` answers from the LAN and
 the tailnet, and the same host on the cloudflare and dev gateways (`.live`, `.xyz`, `.dev`) answers
 `404`. That is the access control — the service asks no password, and anyone who reached it would
@@ -411,6 +479,11 @@ awkward one.
 | --- | --- | --- |
 | Model code (`DeepUnet`, `E2E`, the mel front end), vendored as one module in `server/pitch/pitch/rmvpe.py` with `LICENSE-RMVPE` beside it | **Apache-2.0** | <https://github.com/Dream-High/RMVPE/blob/main/LICENSE> |
 | Weights `rmvpe.pt` | **MIT text plus a research-use clause** — see below | <https://huggingface.co/lj1995/VoiceConversionWebUI> |
+| Pop2Piano weights and config (`sweetcocoa/pop2piano`), downloaded by the piano image | **None stated** — see below | <https://huggingface.co/sweetcocoa/pop2piano> |
+| Pop2Piano model and processor code, from `transformers` | **Apache-2.0** | <https://github.com/huggingface/transformers> |
+| essentia, the processor's beat tracker, installed in the piano image | **AGPL-3.0** | <https://github.com/MTG/essentia/blob/master/COPYING.txt> |
+| Soundfont UprightPianoKW (FreePats, 2022-02-21), downloaded by the piano image | **CC0 1.0** | <https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html> |
+| tinysoundfont, the synth | **MIT** | <https://pypi.org/project/tinysoundfont/> |
 
 **The weights are the unclear part, and it matters.** `rmvpe.pt` is not published by the paper's
 authors: Dream-High/RMVPE ships the architecture and the training code and no checkpoint, and its
@@ -430,6 +503,14 @@ image download them at build time from
 checked by the Dockerfile). Personal, non-commercial use sits inside "research use only"; a
 commercial product or a redistribution of the weights does not, on this text, have a clear grant.
 
+**The piano's weights have no licence at all,** read on 2026-12-16: the Hugging Face card's
+metadata is empty and the original repository (<https://github.com/sweetcocoa/pop2piano>) declares
+none. No licence means no grant, so the same line is drawn as for RMVPE, only firmer: nothing of
+the model is committed, the image downloads it at build time from a pinned revision, and use stays
+personal and non-commercial. **essentia is AGPL-3.0**: the image runs it unmodified behind HTTP;
+modifying it and serving the result would oblige offering that source to the service's users. The
+soundfont is CC0 and needs nothing.
+
 If that is not acceptable, the drop-in alternatives with settled licences are **torchfcpe** (MIT,
 <https://github.com/CNChTu/FCPE>, the FCPE model) and **torchcrepe** (MIT,
 <https://github.com/maxrmorrison/torchcrepe>). Both are weaker than RMVPE on a polyphonic mix —
@@ -442,13 +523,20 @@ reads cleanly.
 chart/       pitch math, the SongChart document, the chart builder, guide track, click track,
              layout.ts (a phrase on the singing screen) and excerpt.ts (a window of a chart)
 timing/      the LyricTimer interface, the ElevenLabs client, syllable rules, prices
-pitch/       the pitch client: multipart upload in, PitchFrame[] out (and the piano cover's MP3)
+service/     what every service client shares: the multipart upload, the secret header, the
+             refusal (ServiceError) and the health call
+pitch/       the pitch client: multipart upload in, PitchFrame[] out
+piano/       the piano client: multipart upload in, the piano cover's MP3 out
 scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts (preview
              entry), cli.ts and pitch-run.ts (the two pipelines), options.ts (the flag, out-folder
              and fixtures rules every command shares), preview-run.ts (the preview's work),
              preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs), report.ts,
              wav.ts
-server/      pitch/: FastAPI app, vendored RMVPE, Dockerfile, pytest suite
+server/      core/: songcore, what both Python services share (settings, the upload guard,
+             the ffmpeg decode), with its own suite
+             pitch/: the note service — FastAPI app, vendored RMVPE, Dockerfile, pytest suite
+             piano/: the piano service — Pop2Piano, the soundfont render, the MP3, Dockerfile
+             (linux/amd64), pytest suite
              api/: the song server — main.ts (the only file that reads the environment), app.ts
              (the HTTP contract), jobs.ts (the pipeline and its queue), media.ts (yt-dlp and
              ffmpeg, with the argument builders as pure functions), files.ts (the volume), and
@@ -474,7 +562,8 @@ bun run typecheck
 They pin the documented request shapes and their error paths (both services), the syllable rules
 (Portuguese hiatus, diphthong, digraphs, hyphen; five English words), syllable times from
 characters and from proportional spreading, the click track (positions, the higher line-start
-track, the pitch client (header, multipart field, refusals, frame conversion), the layout of a
+track, the pitch client (header, multipart field, refusals, frame conversion), the piano client
+(its own header, the MP3, refusals as `PianoError` and never `PitchError`, health), the layout of a
 phrase (a word on its note's row, no two words overlapping, the strip for words with no note, the
 font shrinking on a tall phrase, pitch lines breaking at silence), excerpt slicing (rebasing,
 clipping at the window's edges, which frames survive), and two end-to-end `--from` runs that check
@@ -484,21 +573,24 @@ The song server is tested without a socket, a song or a key: `test/song-fakes.ts
 a fetcher, a timer and a pitch client that answer from `fixtures/pitch`, and the suite then pins a
 whole run (the chart's notes are the fixture's two, a perfect fifth apart), every step in the
 contract's order with its progress (and none outside the list old apps accept), a piano that fails four ways and still ends `done` without
-`files.piano`, a cancel mid-piano, the piano version served in ranges like the video, the mux run
+`files.piano`, a server with no piano service skipping the step without a word, a cancel mid-piano, the piano version served in ranges like the video, the mux run
 for real with ffmpeg when it is installed (a short and a long piano both held to the video's length), the error path a `401`
 from the aligner takes, the queue refusing the fifth song with `429`, a stale song leaving the disk
 on `prune`, and — through the real HTTP app — that no request needs a credential, CORS for a listed origin and none for another, the `202`, the `206` range, a rejected link,
 an over-long song, a delete mid-download, and — with the real ElevenLabs client posting to a stub —
 that the server's key goes to ElevenLabs exactly once and into no answer, log line or file at all.
 `test/song-server-config.test.ts` starts `server/api/main.ts` without `ELEVENLABS_API_KEY` and
-checks that it refuses to start. `test/song-media.test.ts` covers the pure builders: the link guard
+checks that it refuses to start, and with and without `PIANO_URL`/`PIANO_SECRET` that it says
+once, naming what is missing, when the piano is off. `test/song-media.test.ts` covers the pure builders: the link guard
 against poisoned hosts, encoded ids and junk after the id, and the yt-dlp and ffmpeg argument lists,
 which are arrays and never a shell line.
 
-The service has its own suite:
+The Python services and the layer they share each have their own suite:
 
 ```sh
-cd server/pitch && uv sync && uv run pytest
+cd server/core && uv run pytest
+cd server/pitch && uv run pytest
+cd server/piano && uv run pytest
 ```
 
 ffmpeg must be on the `PATH` (the audio tests decode real bytes). `uv sync` resolves for this
@@ -510,3 +602,12 @@ model, the salience decoding arithmetic, and — when a checkpoint is present at
 `~/.cache/pitch/rmvpe.pt` — the real network on synthetic tones: 220 Hz, 440 Hz and 660 Hz
 come back within 2% and silence comes back unvoiced. That last test is the one that proves the
 port is faithful; it is skipped when the weights are absent, because they are not in this repo.
+
+`server/core`'s suite pins the guard (the secret refused before any multipart parsing, the
+announced size, GET left open, the secret checked before a service's own middleware), the capped
+read, the decode and its timeout, and the setting parsers. The piano's suite covers its settings,
+which notes are kept and how a key struck twice is played, the MP3 held to the sample (288.16 s
+included) and silence encoded without `loudnorm`, the HTTP contract with stub pianos (health ready
+and unready, every refusal, one cover at a time with the second turned away unread), and — when
+`PIANO_MODEL_PATH` and `PIANO_SOUNDFONT_PATH` point at a snapshot and a soundfont — the real model
+on a synthetic beat.

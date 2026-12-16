@@ -7,8 +7,9 @@ import { QueueFullError, STORE_FILES, type Jobs, type PianoMuxer } from "../serv
 import { elevenLabsTimer } from "../timing/elevenlabs";
 import { TimingError } from "../timing/errors";
 import type { LyricTimer, TimerInput, TimingResult } from "../timing/types";
-import { PitchError, type PitchAnswer, type PitchClient } from "../pitch/client";
-import { KEY, LIMITS, PIANO_COVER, SONG_URL, chartOf, fixturePitch, harness, memoryMuxer, laAlignment, laTiming, timerThat } from "./song-fakes";
+import { PianoError } from "../piano/client";
+import type { PitchAnswer } from "../pitch/client";
+import { KEY, LIMITS, PIANO_COVER, SONG_URL, chartOf, fakePiano, fixturePitch, harness, memoryMuxer, laAlignment, laTiming, timerThat } from "./song-fakes";
 
 describe("a full run against fakes", () => {
   test("builds the fixture's chart, note for note", async () => {
@@ -169,7 +170,6 @@ describe("a call that never comes back", () => {
       limits: { ...LIMITS, pitchBudgetMs: 5 },
       pitch: {
         health: () => Promise.reject(new Error("a run never asks for health")),
-        piano: () => Promise.reject(new Error("the pitch step never got this far")),
         pitch: (_audio, signal) => {
           const { promise, reject } = Promise.withResolvers<PitchAnswer>();
           seen.signal = signal;
@@ -215,11 +215,6 @@ describe("a call that never comes back", () => {
 });
 
 describe("the piano, made inside building", () => {
-  /** The fixture's pitch client, with its piano call replaced. */
-  async function pitchWith(piano: PitchClient["piano"]): Promise<PitchClient> {
-    return { ...(await fixturePitch()), piano };
-  }
-
   test("walks the contract's steps in order, making the piano inside building, and names it once made", async () => {
     let jobs: Jobs | null = null;
     const seen: JobView[] = [];
@@ -234,11 +229,8 @@ describe("the piano, made inside building", () => {
         return { audioPath: "audio.m4a", title: "Fixture song", duration: 2 };
       },
       timers: { elevenlabs: timerThat(async () => (look(), laTiming())) },
-      pitch: {
-        ...fixture,
-        pitch: async (audio, signal) => (look(), fixture.pitch(audio, signal)),
-        piano: async (audio, signal) => (look(), fixture.piano(audio, signal)),
-      },
+      pitch: { ...fixture, pitch: async (audio, signal) => (look(), fixture.pitch(audio, signal)) },
+      piano: fakePiano(async () => (look(), PIANO_COVER)),
     });
     jobs = fake.jobs;
     const put = fake.store.put.bind(fake.store);
@@ -271,16 +263,12 @@ describe("the piano, made inside building", () => {
     for (const outcome of ["made", "refused"] as const) {
       let jobs: Jobs | null = null;
       const seen: string[] = [];
-      const fixture = await fixturePitch();
       const fake = await harness({
-        pitch: {
-          ...fixture,
-          piano: async (audio, signal) => {
-            seen.push(jobs?.get("j1")?.status ?? "gone");
-            if (outcome === "refused") throw new PitchError(503, "piano: the service refused the song (HTTP 503)");
-            return fixture.piano(audio, signal);
-          },
-        },
+        piano: fakePiano(async () => {
+          seen.push(jobs?.get("j1")?.status ?? "gone");
+          if (outcome === "refused") throw new PianoError(503, "piano: the service refused the song (HTTP 503)");
+          return PIANO_COVER;
+        }),
         muxPiano: async (input) => {
           seen.push(jobs?.get("j1")?.status ?? "gone");
           await memoryMuxer(fake.store)(input);
@@ -303,11 +291,8 @@ describe("the piano, made inside building", () => {
     const fixture = await fixturePitch();
     const { jobs } = await harness({
       fetchSong: async () => ({ audioPath: "/songs/j1/audio.m4a", title: "Fixture song", duration: 2 }),
-      pitch: {
-        ...fixture,
-        pitch: async (audio, signal) => (asked.push(audio), fixture.pitch(audio, signal)),
-        piano: async (audio, signal) => (asked.push(audio), fixture.piano(audio, signal)),
-      },
+      pitch: { ...fixture, pitch: async (audio, signal) => (asked.push(audio), fixture.pitch(audio, signal)) },
+      piano: fakePiano(async (audio) => (asked.push(audio), PIANO_COVER)),
     });
     jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
@@ -317,10 +302,10 @@ describe("the piano, made inside building", () => {
   const failures: Array<[string, () => Promise<Partial<Parameters<typeof harness>[0]>>, string]> = [
     [
       "the service refuses",
-      async () => ({ pitch: await pitchWith(() => Promise.reject(new PitchError(503, "piano: the service refused the song (HTTP 503)", '{"detail":"piano model not configured"}'))) }),
-      'no piano: piano: the service refused the song (HTTP 503) | {"detail":"piano model not configured"}',
+      async () => ({ piano: fakePiano(() => Promise.reject(new PianoError(503, "piano: the service refused the song (HTTP 503)", '{"detail":"the piano is busy with another song"}'))) }),
+      'no piano: piano: the service refused the song (HTTP 503) | {"detail":"the piano is busy with another song"}',
     ],
-    ["the service is down", async () => ({ pitch: await pitchWith(() => Promise.reject(new TypeError("fetch failed"))) }), "no piano: fetch failed"],
+    ["the service is down", async () => ({ piano: fakePiano(() => Promise.reject(new TypeError("fetch failed"))) }), "no piano: fetch failed"],
     [
       "ffmpeg fails",
       async () => ({ muxPiano: (() => Promise.reject(new Error("ffmpeg could not lay the piano under the video: boom"))) satisfies PianoMuxer }),
@@ -350,7 +335,7 @@ describe("the piano, made inside building", () => {
     const seen: { signal?: AbortSignal } = {};
     const { jobs } = await harness({
       limits: { ...LIMITS, pianoBudgetMs: 5 },
-      pitch: await pitchWith((_audio, signal) => {
+      piano: fakePiano((_audio, signal) => {
         const { promise, reject } = Promise.withResolvers<Uint8Array>();
         seen.signal = signal;
         signal?.addEventListener("abort", () => reject(new Error("out of time")));
@@ -368,7 +353,7 @@ describe("the piano, made inside building", () => {
   test("a cancel during the piano still stops the song and takes its files", async () => {
     const seen: { signal?: AbortSignal } = {};
     const { jobs, store, logs } = await harness({
-      pitch: await pitchWith((_audio, signal) => {
+      piano: fakePiano((_audio, signal) => {
         const { promise, reject } = Promise.withResolvers<Uint8Array>();
         seen.signal = signal;
         signal?.addEventListener("abort", () => reject(new Error("aborted")));
@@ -401,12 +386,43 @@ describe("the piano, made inside building", () => {
     expect(fake.logs.some((entry) => entry.includes("done"))).toBe(false);
   });
 
+  test("a server with no piano service skips it quietly, and every song still ends done", async () => {
+    let muxed = 0;
+    const seen: string[] = [];
+    const fake = await harness({
+      piano: undefined,
+      muxPiano: async () => {
+        muxed += 1;
+      },
+    });
+    const put = fake.store.put.bind(fake.store);
+    fake.store.put = async (id, file, body) => (seen.push(fake.jobs.get(id)?.status ?? "gone"), put(id, file, body));
+    expect(fake.jobs.piano).toBe(false);
+    fake.jobs.create("j1", { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await fake.jobs.idle();
+
+    const view = fake.jobs.get("j1");
+    expect(view?.status).toBe("done");
+    expect(view?.files).toEqual({ video: "/songs/j1/video", chart: "/songs/j1/chart" });
+    // The chart is still written inside `building`, the step a piano would take.
+    expect(seen).toEqual(["building"]);
+    expect(muxed).toBe(0);
+    expect(fake.store.files.has(`j1/${STORE_FILES.piano}`)).toBe(false);
+    // Off is said once, at boot, by main.ts: no job line mentions the piano.
+    expect(fake.logs.filter((line) => line.includes("piano"))).toEqual([]);
+    expect(fake.logs).toContain("job j1: done, 2 phrases");
+  });
+
+  test("a server with a piano service says so", async () => {
+    expect((await harness()).jobs.piano).toBe(true);
+  });
+
   test("the watchdog counts the piano's budget", async () => {
     // Every other budget is spent at once; a piano that answers a little later
     // must still find its job alive, because its own budget is part of the sum.
     const { jobs } = await harness({
       limits: { ...LIMITS, fetchBudgetMs: 1, timingBudgetMs: 1, pitchBudgetMs: 1, pianoBudgetMs: 200 },
-      pitch: await pitchWith(async () => {
+      piano: fakePiano(async () => {
         await Bun.sleep(30);
         return PIANO_COVER;
       }),

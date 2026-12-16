@@ -144,7 +144,10 @@ export function createApp(deps: AppDeps): Hono {
 
   // The service's own liveness, for the kubelet's probe and the app's "Testar".
   // `timing` is what a song may ask for on this server: the app offers no more.
-  app.get("/health", (c) => c.json({ status: "ok", timing: deps.jobs.timings }));
+  // `piano` says whether this server has a piano service configured, so
+  // whether a song can come back with `files.piano` at all. It says nothing of
+  // whether that service is up: a song finds that out, and loses only its piano.
+  app.get("/health", (c) => c.json({ status: "ok", timing: deps.jobs.timings, piano: deps.jobs.piano }));
 
   /** A song may only ask for a timing service this server has a key for. */
   function offered(song: NewSong): NewSong {
