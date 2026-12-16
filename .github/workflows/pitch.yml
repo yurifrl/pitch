@@ -1,8 +1,9 @@
-# Tests, then builds and pushes the pitch image.
+# Tests, then builds and pushes the pitch image (the note service).
 #
-# Only the service triggers it: the timing half of this repository ships no
-# image. The suite runs first and the image job needs it, so a broken service
-# never reaches the registry.
+# Only the service, the layer it shares with the piano (server/core) and this
+# file trigger it: the timing half of this repository ships no image. Both
+# suites run first and the image job needs them, so a broken service never
+# reaches the registry. The piano has its own workflow (pitch-piano.yml).
 name: pitch
 
 on:
@@ -11,6 +12,9 @@ on:
       - main
     paths:
       - 'server/pitch/**'
+      - 'server/core/**'
+      - 'server/.dockerignore'
+      - '.github/workflows/pitch.yml'
 
 concurrency:
   group: pitch-image
@@ -31,9 +35,6 @@ jobs:
     name: pytest
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: server/pitch
 
     steps:
       - name: Checkout
@@ -51,10 +52,14 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
-      - name: Install the environment
-        run: uv sync
+      # The shared layer's own suite, then the service's, each in its own
+      # environment as on the owner's machine.
+      - name: Run the shared layer's suite
+        working-directory: server/core
+        run: uv run pytest -q
 
-      - name: Run the suite
+      - name: Run the service's suite
+        working-directory: server/pitch
         run: uv run pytest -q
 
   image:
@@ -99,7 +104,9 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          context: server/pitch
+          # server/, so the build reaches the shared package in server/core.
+          context: server
+          file: server/pitch/Dockerfile
           # CPU torch ships for both, so the same image runs on the cluster and
           # on an Apple-silicon machine running containers locally.
           platforms: linux/amd64,linux/arm64

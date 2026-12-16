@@ -3,8 +3,8 @@
 The note bookkeeping runs everywhere. Playing needs tinysoundfont and the
 soundfont, and the arrangement needs the Pop2Piano snapshot; neither file is
 committed, so those tests run where they are (the image bakes both in) and are
-skipped elsewhere. Locally, point `PITCH_PIANO_SOUNDFONT_PATH` and
-`PITCH_PIANO_MODEL_PATH` at copies to run them too.
+skipped elsewhere. Locally, point `PIANO_SOUNDFONT_PATH` and
+`PIANO_MODEL_PATH` at copies to run them too.
 """
 
 from __future__ import annotations
@@ -16,16 +16,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from pitch.piano import SAMPLE_RATE, Note, Pianist, PianoUnavailable, fit_to, render, untangle
+from piano.pianist import SAMPLE_RATE, Note, Pianist, PianoUnavailable, fit_to, render, untangle
 
 
 def soundfont() -> Path | None:
-    candidate = Path(os.environ.get("PITCH_PIANO_SOUNDFONT_PATH") or "/models/piano.sf2")
+    candidate = Path(os.environ.get("PIANO_SOUNDFONT_PATH") or "/models/piano.sf2")
     return candidate if candidate.is_file() else None
 
 
 def snapshot() -> Path | None:
-    candidate = Path(os.environ.get("PITCH_PIANO_MODEL_PATH") or "/models/pop2piano")
+    candidate = Path(os.environ.get("PIANO_MODEL_PATH") or "/models/pop2piano")
     return candidate if (candidate / "config.json").is_file() else None
 
 
@@ -86,12 +86,11 @@ def test_a_key_struck_again_while_held_ends_the_first_note_there() -> None:
     ]
 
 
-def test_switched_off_says_so_without_loading_anything() -> None:
-    with pytest.raises(PianoUnavailable, match="switched off"):
+def test_no_paths_says_so_without_loading_anything() -> None:
+    with pytest.raises(PianoUnavailable, match="no model or soundfont path"):
         Pianist.load("", "/models/piano.sf2", "composer7", "cpu")
 
 
-@pytest.mark.skipif(not has("essentia"), reason="the piano's libraries are not installed here")
 def test_missing_files_say_which_without_loading_anything(tmp_path: Path) -> None:
     with pytest.raises(PianoUnavailable, match="no Pop2Piano model at /nowhere"):
         Pianist.load("/nowhere", "/models/piano.sf2", "composer7", "cpu")

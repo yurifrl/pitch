@@ -9,14 +9,14 @@ fetched when the image is built and read from local paths here; nothing is
 downloaded at runtime.
 
 The heavy imports (transformers, essentia through the processor, tinysoundfont)
-happen in `Pianist.load`, not at module import: on a platform without them
-(linux aarch64 has no essentia) the service still starts and serves /pitch.
+happen in `Pianist.load`, not at module import, so a broken install is one more
+reason the model is unavailable (said in /health) rather than a crash loop, and
+the note bookkeeping below is testable without them.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -146,12 +146,7 @@ class Pianist:
     def load(model_path: str, soundfont_path: str, composer: str, device: str) -> "Pianist":
         """The loaded model, or `PianoUnavailable` saying what is missing."""
         if not model_path or not soundfont_path:
-            raise PianoUnavailable("the piano is switched off (no model or soundfont path is set)")
-        # Looked up, not imported: cheap, and the clearest reason on linux
-        # aarch64, where pyproject leaves these out because essentia has no build.
-        missing = [name for name in ("essentia", "transformers", "tinysoundfont") if find_spec(name) is None]
-        if missing:
-            raise PianoUnavailable(f"the piano's libraries are not installed on this platform: {', '.join(missing)}")
+            raise PianoUnavailable("no model or soundfont path is set")
         if not Path(model_path).is_dir():
             raise PianoUnavailable(f"no Pop2Piano model at {model_path}")
         if not Path(soundfont_path).is_file():
@@ -163,11 +158,12 @@ class Pianist:
             # The processor only says it needs essentia when it is first called.
             import essentia.standard  # noqa: F401
         except ImportError as error:
-            raise PianoUnavailable(f"the piano's libraries are not installed here: {error}") from error
+            raise PianoUnavailable(f"the piano's libraries did not import: {error}") from error
         # Anything that goes wrong from here (a damaged or mismatched snapshot,
         # a transformers release that reads it differently, a bad font, a
-        # device that is not there) is a missing piano, not a dead service:
-        # /pitch must keep working, so the reason is reported instead.
+        # device that is not there) is reported, not raised past here: the
+        # process stays up and /health says why it cannot play, which is what
+        # the logs and the cluster need to explain a pod that is not ready.
         try:
             processor = Pop2PianoProcessor.from_pretrained(model_path, local_files_only=True)
             model = Pop2PianoForConditionalGeneration.from_pretrained(model_path, local_files_only=True)

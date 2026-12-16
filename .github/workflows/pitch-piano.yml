@@ -1,0 +1,118 @@
+# Tests, then builds and pushes the pitch-piano image (the piano service).
+#
+# Only the service, the layer it shares with the note service (server/core) and
+# this file trigger it. Both suites run first and the image job needs them, so
+# a broken service never reaches the registry. Modelled on pitch.yml.
+name: pitch-piano
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'server/piano/**'
+      - 'server/core/**'
+      - 'server/.dockerignore'
+      - '.github/workflows/pitch-piano.yml'
+
+concurrency:
+  group: pitch-piano-image
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/pitch-piano
+  # The uv version the Dockerfile uses, so CI and the image resolve alike.
+  UV_VERSION: 0.13.9
+
+jobs:
+  test:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The pinned installer rather than a marketplace action: one less moving
+      # part, and the same version the Dockerfile copies in.
+      - name: Install uv
+        run: |
+          curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # The decode tests shell out to ffmpeg for real; the runner image usually
+      # has it, and installing it says so out loud instead of depending on that.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # The shared layer's own suite, then the service's, each in its own
+      # environment as on the owner's machine.
+      - name: Run the shared layer's suite
+        working-directory: server/core
+        run: uv run pytest -q
+
+      # Without the snapshot and the soundfont on the runner, the model's own
+      # tests skip; everything else (notes, encoding, the HTTP contract) runs.
+      - name: Run the service's suite
+        working-directory: server/piano
+        run: uv run pytest -q
+
+  image:
+    name: Build and push ghcr.io/${{ github.repository_owner }}/pitch-piano
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The version the cluster manifest pins: bump `version` in pyproject.toml
+      # to publish a new tag.
+      - name: Read the service version
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' server/piano/pyproject.toml | head -1)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ github.sha }}
+            type=raw,value=v${{ steps.version.outputs.version }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          # server/, so the build reaches the shared package in server/core.
+          context: server
+          file: server/piano/Dockerfile
+          # amd64 only: essentia, the model's beat tracker, has no linux/arm64
+          # build. The cluster schedules this pod on amd64 nodes only.
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false

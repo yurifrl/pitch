@@ -1,0 +1,90 @@
+[project]
+name = "piano"
+version = "0.1.0"
+description = "A Pop2Piano piano cover of a song, behind HTTP"
+# Capped where a pinned binary stops publishing wheels: a newer interpreter on
+# the build machine otherwise finds no wheel and the build fails (or compiles C
+# it has no compiler for). torch 2.7.1 ships cp312 and cp313; tinysoundfont
+# 0.3.7, the synth, ships up to cp312 only.
+requires-python = ">=3.12,<3.13"
+# Pinned exactly, to the versions the cover was verified with: there is no
+# committed lock to hold them, and a transformers release has already broken
+# this processor once (5.x fails in from_pretrained).
+dependencies = [
+  "fastapi==0.168.0",
+  "numpy==2.5.5",
+  # The guard, the caps and the ffmpeg decode the note service shares (../core).
+  "songcore",
+  # The CPU build, as the note service: Pop2Piano is a T5 of about 300 MB that
+  # arranges a song in tens of seconds on a few cores.
+  "torch==2.7.1",
+  "uvicorn==0.57.0",
+  "transformers==4.57.6",
+  # Pop2Piano's processor finds the beats with essentia. It publishes no build
+  # for linux aarch64 at all (no wheel, no sdist), which is why this service
+  # is linux/amd64 only; 2.1b6.dev1389 is the only essentia with a cp312 linux
+  # wheel.
+  "essentia==2.1b6.dev1389",
+  "librosa==0.11.0",
+  "pretty_midi==0.2.11.post0",
+  # The processor resamples with librosa's `kaiser_best`, which is resampy, and
+  # resampy still imports pkg_resources, gone from setuptools 81.
+  "resampy==0.4.3",
+  "setuptools==80.10.2",
+  "scipy==1.18.1",
+  # The synth that plays the notes on the soundfont, from a wheel: the image
+  # needs no system synthesizer.
+  "tinysoundfont==0.3.7",
+]
+
+[dependency-groups]
+dev = [
+  "httpx>=0.27",
+  "pytest>=8.3",
+]
+
+[tool.uv]
+# Resolved for the platforms this service runs on, and only those: the image is
+# linux/amd64 (essentia has nothing for linux aarch64), and the owner runs the
+# suite and the model on an Apple-silicon Mac. The lock itself is generated
+# where it is used and is not committed (see .gitignore).
+environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+# And every package must have a wheel for both, so `uv lock` fails on one that
+# would need compiling instead of the image build failing later.
+required-environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+# tinysoundfont declares pyaudio for live playback, which this service never
+# does (it renders to a buffer), and pyaudio has no wheels and needs PortAudio
+# headers to build. Its metadata is restated here without it.
+[[tool.uv.dependency-metadata]]
+name = "tinysoundfont"
+version = "0.3.7"
+requires-dist = []
+
+[[tool.uv.index]]
+# PyTorch's own CPU index: same version, no CUDA payload.
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+# The layer both Python services share; a path, so the image build copies it in
+# beside this directory (the build context is server/).
+songcore = { path = "../core" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["piano"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
