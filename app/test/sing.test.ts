@@ -4,9 +4,10 @@ import { SongScoring } from "../src/sing/scoring";
 import { SongClock, JUMP_SECONDS, MAX_EXTRAPOLATION_SECONDS } from "../src/sing/clock";
 import { createFakeSource } from "../src/mic/fake-source";
 import { DEMO_SINGER, demoChart, singerAt, singThrough } from "../src/sing/demo-song";
-import { drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase, songStrip, stripX, tileAt, tileOnShow, topAt } from "../src/sing/display";
+import { GAP_PX_PER_SECOND, drawnMidi, noteAt, phraseAt, phraseView, shiftPhrase, songStrip, stripX, tileAt, tileOnShow, topAt } from "../src/sing/display";
 import { SWAP_MOVED_SECONDS, silentPlayer, videoPlayer, type VideoPort } from "../src/sing/player";
 import { offLabel, resultsOf } from "../src/sing/results";
+import { scrollX, StageScroll, timeAtScroll } from "../src/sing/scroll";
 import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession } from "../src/sing/session";
 
 const playing = (position: number, rate = 1) => ({ position, playing: true, rate });
@@ -414,6 +415,116 @@ describe("the moving strip", () => {
     const half = topAt(tiles, (tile.end + next.start) / 2);
     expect(half).toBeCloseTo((from + to) / 2, 5);
     expect(topAt(tiles, next.start)).toBe(to);
+  });
+});
+
+describe("scrolling the stage", () => {
+  const chart = demoChart();
+  const tiles = songStrip(chart, 0);
+  const duration = chart.source.duration;
+
+  function scrolled(start: number, play: boolean) {
+    let now = 0;
+    const sing = new SingSession(chart, silentPlayer(duration, () => now));
+    sing.seek(start, now);
+    if (play) sing.play();
+    sing.frame(now);
+    const scroll = new StageScroll(sing);
+    return {
+      sing,
+      scroll,
+      at: (seconds: number) => {
+        now = seconds;
+        return sing.frame(now);
+      },
+    };
+  }
+
+  test("the place scrolled to is the place on the strip: the words stay under the finger", () => {
+    for (let t = 0; t <= duration; t += 0.05) {
+      const x = scrollX(tiles, t);
+      expect(scrollX(tiles, timeAtScroll(tiles, x, duration))).toBeCloseTo(x, 3);
+    }
+  });
+
+  test("a word's width is the word's time; before the first word and after the last, a silence's", () => {
+    const word = tiles[0]!.shown.syllables[0]!;
+    const from = scrollX(tiles, word.start);
+    expect(timeAtScroll(tiles, from + word.box.width, duration)).toBeCloseTo(word.end, 3);
+    expect(timeAtScroll(tiles, from - GAP_PX_PER_SECOND, duration)).toBeCloseTo(word.start - 1, 3);
+    const end = tiles.at(-1)!.end;
+    expect(timeAtScroll(tiles, scrollX(tiles, end) + GAP_PX_PER_SECOND, duration)).toBeCloseTo(end + 1, 3);
+  });
+
+  test("scrolling forward goes on in the song, back goes back, by the strip's own scale", () => {
+    const phrase = chart.phrases[2]!;
+    const { scroll, at } = scrolled(phrase.start, false);
+    scroll.begin(tiles, duration);
+    const x = scrollX(tiles, phrase.start);
+    const ahead = scroll.to(40, 0);
+    expect(ahead).toBeGreaterThan(phrase.start);
+    expect(scrollX(tiles, ahead)).toBeCloseTo(x + 40, 3);
+    expect(at(0).t).toBeCloseTo(ahead, 6);
+    const back = scroll.to(-40, 0);
+    expect(back).toBeLessThan(phrase.start);
+    expect(scrollX(tiles, back)).toBeCloseTo(x - 40, 3);
+    expect(at(0).t).toBeCloseTo(back, 6);
+    // Every move is measured from where the stage was taken hold of, not added up.
+    expect(scroll.to(40, 0)).toBeCloseTo(ahead, 6);
+    scroll.end();
+  });
+
+  test("it stops at the start and at the end of the song", () => {
+    const { scroll, at } = scrolled(3, false);
+    scroll.begin(tiles, duration);
+    expect(scroll.to(-1e6, 0)).toBe(0);
+    expect(at(0).t).toBe(0);
+    expect(scroll.to(1e6, 0)).toBe(duration);
+    scroll.end();
+  });
+
+  test("a playing song holds still while held, and plays on from the new place on release", () => {
+    const phrase = chart.phrases[1]!;
+    const { sing, scroll, at } = scrolled(phrase.start, true);
+    at(0.5);
+    scroll.begin(tiles, duration);
+    const to = scroll.to(-60, 0.5);
+    // Held: time passes, the song does not.
+    expect(at(2).t).toBeCloseTo(to, 6);
+    expect(at(2).playing).toBe(false);
+    scroll.end();
+    expect(sing.playing).toBe(true);
+    // From there on it runs at the wall's pace, with no jump either way.
+    let last = at(2).t;
+    expect(last).toBeCloseTo(to, 6);
+    for (let wall = 2; wall < 3; wall += 1 / 60) {
+      const t = at(wall).t;
+      expect(t - last).toBeGreaterThanOrEqual(0);
+      expect(t - last).toBeLessThan(1 / 60 + 1e-6);
+      last = t;
+    }
+    expect(last).toBeCloseTo(to + 1, 1);
+  });
+
+  test("a paused song stays paused after a scroll", () => {
+    const { sing, scroll, at } = scrolled(10, false);
+    scroll.begin(tiles, duration);
+    const to = scroll.to(120, 0);
+    scroll.end();
+    expect(sing.playing).toBe(false);
+    expect(at(5).t).toBeCloseTo(to, 6);
+  });
+
+  test("a scroll is a seek for the score: back forgets what follows", () => {
+    const { sing, scroll, at } = scrolled(0, true);
+    singThrough(chart, (t, midi) => sing.hearAt(t, midi), DEMO_SINGER, 0, chart.phrases[1]!.end + 0.5);
+    at(chart.phrases[1]!.end + 0.5);
+    expect(sing.scoring.syllable(1, 0).colour).not.toBeNull();
+    scroll.begin(tiles, duration);
+    scroll.to(scrollX(tiles, chart.phrases[1]!.start - 0.5) - scrollX(tiles, sing.now), 0);
+    scroll.end();
+    expect(sing.scoring.syllable(1, 0).colour).toBeNull();
+    expect(sing.scoring.syllable(0, 0).colour).not.toBeNull();
   });
 });
 

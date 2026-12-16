@@ -21,7 +21,7 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { VideoView } from "expo-video";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent, type StyleProp, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, Path, RadialGradient, Rect, Stop } from "react-native-svg";
 
@@ -31,8 +31,9 @@ import { EDIT_ROUTE } from "../../editor";
 import { formatDuration } from "../../format";
 import { micFailureSentence, MicError, type MicFailure } from "../../mic/pitch-source";
 import { DELAY_ROUTE, RESULTS_ROUTE, useSavedDelay, useServices, type SongChart, type SongMeta } from "../../sing";
-import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, frameOf, hintFor, lineText, noteAt, noteName, noteParts, songStrip, tileAt, tileOnShow, type PhraseView } from "../../sing/display";
+import { OCTAVE_SHIFTS, drawnMidi, formatCents, formatShift, frameOf, hintFor, lineText, noteAt, noteName, noteParts, songStrip, tileAt, tileOnShow, type PhraseView, type Tile } from "../../sing/display";
 import { resultsOf, saveRun } from "../../sing/results";
+import { StageScroll } from "../../sing/scroll";
 import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession, type Frame } from "../../sing/session";
 import { Stage, STAGE_SIZE } from "../../sing/stage";
 import { useSongPlayer, wallSeconds } from "../../sing/video-player";
@@ -43,6 +44,12 @@ import { measureText } from "../../ui/measure";
 import { color, font, space } from "../../ui/theme";
 
 const SPEEDS = [1, 0.75] as const;
+/** A finger that moved this far is dragging, not pressing. */
+const DRAG_PX = 8;
+/** A wheel's scroll is over once it has been still this long. */
+const WHEEL_QUIET_MS = 160;
+/** Pixels in a wheel "line" (`deltaMode` 1, as Firefox reports a mouse wheel). */
+const WHEEL_LINE_PX = 16;
 
 export default function Sing() {
   const router = useRouter();
@@ -165,6 +172,7 @@ function Singer({
   const source = useMemo(() => singing.pitchSource({ chart, songTime: () => sessionRef.current?.now ?? 0 }), [singing, chart]);
   const session = useMemo(() => new SingSession(chart, player, { latencyMs }), [chart, player, latencyMs]);
   sessionRef.current = session;
+  const scroll = useMemo(() => new StageScroll(session), [session]);
 
   const [micFailure, setMicFailure] = useState<MicFailure | null>(null);
   const [shift, setShift] = useState(meta.octaveShift);
@@ -357,9 +365,15 @@ function Singer({
         </View>
       </View>
 
-      <View style={[styles.stage, { width: stageWidth, height: (STAGE_SIZE.height * stageWidth) / STAGE_SIZE.width }]}>
+      <ScrollingStage
+        scroll={scroll}
+        tiles={tiles}
+        duration={duration}
+        scale={STAGE_SIZE.width / stageWidth}
+        style={[styles.stage, { width: stageWidth, height: (STAGE_SIZE.height * stageWidth) / STAGE_SIZE.width }]}
+      >
         <Stage tiles={tiles} onShow={onShow} t={frame.t} colourOf={colourOf} sung={sung} voice={voice} voiceMidi={voiceMidi} width={stageWidth} />
-      </View>
+      </ScrollingStage>
 
       <Lyrics view={view} screenIndex={screenIndex} screen={screen} t={frame.t} colours={colours} next={nextLine(chart, view, screenIndex)} width={width} />
 
@@ -522,7 +536,7 @@ function ProgressTrack({
     if (!selecting) return;
     const at = shareOf(event);
     setDrawn(null);
-    const dragged = Math.abs(at - down.current) * box.current.width > 8;
+    const dragged = Math.abs(at - down.current) * box.current.width > DRAG_PX;
     if (dragged) return onSection(Math.min(down.current, at), Math.max(down.current, at));
     // A press: the nearer end of the stretch goes there.
     if (section === null) return;
@@ -557,6 +571,96 @@ function ProgressTrack({
         </View>
       ) : null}
       <View pointerEvents="none" style={[styles.knob, { left: pct(share) }]} />
+    </View>
+  );
+}
+
+/**
+ * The stage, scrolled sideways to move the song (`sing/scroll.ts`): a finger,
+ * or the mouse, dragged across it once it has gone further sideways than up or
+ * down (so a press is still a press), and on the web a sideways wheel or
+ * trackpad, or shift and the wheel. The words follow the finger at the stage's
+ * own scale; the song goes there at once, through the seek the bar uses.
+ *
+ * The drag is the bar's responder, measured from where the finger went down
+ * (seen on its way down, without taking the press). The wheel is the page's
+ * own event, as the web has no responder for it; it ends once it is still.
+ * No fling: the stage stops where the finger lets go.
+ */
+function ScrollingStage({
+  scroll,
+  tiles,
+  duration,
+  scale,
+  style,
+  children,
+}: {
+  scroll: StageScroll;
+  tiles: readonly Tile[];
+  duration: number;
+  /** Strip pixels per drawn pixel. */
+  scale: number;
+  style: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  const box = useRef<ElementRef<typeof View>>(null);
+  const down = useRef({ x: 0, y: 0 });
+  const latest = useRef({ tiles, duration, scale });
+  latest.current = { tiles, duration, scale };
+
+  const press = (event: GestureResponderEvent) => {
+    down.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
+    return false;
+  };
+  const sideways = (event: GestureResponderEvent) => {
+    const dx = Math.abs(event.nativeEvent.pageX - down.current.x);
+    return dx > DRAG_PX && dx > Math.abs(event.nativeEvent.pageY - down.current.y);
+  };
+  const drag = (event: GestureResponderEvent) => scroll.to((down.current.x - event.nativeEvent.pageX) * latest.current.scale, wallSeconds());
+
+  useEffect(() => {
+    const node = box.current as unknown as HTMLElement | null;
+    if (Platform.OS !== "web" || typeof node?.addEventListener !== "function") return;
+    let turned = 0;
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    const wheel = (event: WheelEvent) => {
+      const delta = event.deltaX !== 0 ? event.deltaX : event.shiftKey ? event.deltaY : 0;
+      if (delta === 0) return;
+      // Sideways only: the browser would otherwise take it for "back".
+      event.preventDefault();
+      if (!scroll.active) {
+        turned = 0;
+        scroll.begin(latest.current.tiles, latest.current.duration);
+      }
+      turned += delta * (event.deltaMode === 1 ? WHEEL_LINE_PX : 1) * latest.current.scale;
+      scroll.to(turned, wallSeconds());
+      clearTimeout(quiet);
+      quiet = setTimeout(() => scroll.end(), WHEEL_QUIET_MS);
+    };
+    node.addEventListener("wheel", wheel, { passive: false });
+    // Never `end()` here: on the way out a song set going again would play on behind the next screen.
+    return () => {
+      node.removeEventListener("wheel", wheel);
+      clearTimeout(quiet);
+    };
+  }, [scroll]);
+
+  return (
+    <View
+      ref={box}
+      style={style}
+      onStartShouldSetResponderCapture={press}
+      onMoveShouldSetResponder={sideways}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={(event) => {
+        scroll.begin(latest.current.tiles, latest.current.duration);
+        drag(event);
+      }}
+      onResponderMove={drag}
+      onResponderRelease={() => scroll.end()}
+      onResponderTerminate={() => scroll.end()}
+    >
+      {children}
     </View>
   );
 }

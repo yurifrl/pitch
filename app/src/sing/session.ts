@@ -194,6 +194,11 @@ export class SingSession {
     return this.latency;
   }
 
+  /** The singer asked for the song to play (held through a swap or not). */
+  get playing(): boolean {
+    return this.player.playing;
+  }
+
   play(): void {
     this.player.play();
   }
