@@ -1,6 +1,6 @@
 /**
- * The one place the app calls the pure detector (`audio/detector.ts`), its
- * stream filter (`audio/capture.ts`) and its smoother (`audio/smoother.ts`).
+ * The one place the app calls the pure detector (`shared/src/audio/detector.ts`), its
+ * stream filter (`shared/src/audio/capture.ts`) and its smoother (`shared/src/audio/smoother.ts`).
  * Every microphone, real or fake, hands its samples here in whatever chunks it
  * gets them, and gets readings back at a steady hop, each stamped at the
  * centre of the frame it was read from.

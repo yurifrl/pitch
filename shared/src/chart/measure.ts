@@ -1,7 +1,7 @@
 /**
  * A text width estimate for `layoutPhrase` where no font can be measured: on
  * the phone, before a frame is drawn. The same em table as the build-time
- * preview (`scripts/preview-run.ts`), which errs wide on purpose: running wide
+ * preview (`api/scripts/preview-run.ts`), which errs wide on purpose: running wide
  * costs a slightly smaller font, running narrow costs a squeezed word.
  * Pure; no I/O.
  */

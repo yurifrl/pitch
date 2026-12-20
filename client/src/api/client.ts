@@ -167,7 +167,7 @@ export const PROBE_ID = "00000000-0000-0000-0000-000000000000";
  * (browsers, Bun) refuse the redirect before it is followed. React Native
  * ignores the option and follows it: there the second layer refuses to read
  * and use the answer. The song server itself never redirects
- * (`server/api/app.ts`).
+ * (`api/src/app.ts`).
  */
 export const GUARDED_FETCH: RequestInit = { redirect: "error" };
 

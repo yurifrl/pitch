@@ -1,5 +1,5 @@
 /**
- * A microphone that sings by itself: the synth (`audio/synth.ts`) makes the
+ * A microphone that sings by itself: the synth (`shared/src/audio/synth.ts`) makes the
  * samples, and they go through the same adapter, and so the same detector, as
  * a real microphone's. The tests drive it by hand with `feed`; the `?demo`
  * preview lets it run on the wall clock.

@@ -5,7 +5,7 @@
  * The markup, the styles and the drawing are the owner's singing-screen mock,
  * ported whole — the same phone frame, status bar, video pip, note readout,
  * stage, lyric line and controls, with the same numbers. What the mock filled
- * with a hand-written phrase this page fills from `chart/layout.ts`, and what
+ * with a hand-written phrase this page fills from `shared/src/chart/layout.ts`, and what
  * the mock froze at one instant this page moves with the audio.
  *
  * Everything time-dependent arrives as data, so the page's own code only draws
@@ -41,7 +41,7 @@ export interface PageSyllable {
   width: number;
   /** Where an SVG `<text>` puts the baseline. */
   baseline: number;
-  /** The stretch or melisma line past the text, from `chart/layout.ts`. */
+  /** The stretch or melisma line past the text, from `shared/src/chart/layout.ts`. */
   line: SyllableLine | null;
 }
 
@@ -409,7 +409,7 @@ function build(pi, si) {
       q.textContent = '?';
       parts.push(q);
     }
-    // The line past the text comes laid out with the syllable (chart/layout.ts).
+    // The line past the text comes laid out with the syllable (shared/src/chart/layout.ts).
     const line = sy.line;
     let lx0 = null, lx1 = null, sung = null;
     if (line) {

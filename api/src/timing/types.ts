@@ -131,7 +131,7 @@ export interface TimedLyrics {
   cost: { usd: number | null; note: string };
 }
 
-/** Every syllable in order, flattened for `chart/build.ts`. */
+/** Every syllable in order, flattened for `shared/src/chart/build.ts`. */
 export function flattenPhrases(timed: TimedLyrics): AlignedUnit[] {
   const units: AlignedUnit[] = [];
   for (const phrase of timed.phrases) {

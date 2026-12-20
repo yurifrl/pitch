@@ -1,12 +1,12 @@
 /**
  * The singing screen's stage (mock s3), drawn with react-native-svg.
  *
- * The look is the chart preview's (`scripts/preview-page.ts`): note rows with a
+ * The look is the chart preview's (`api/scripts/preview-page.ts`): note rows with a
  * gutter of names, the words at the height of their notes, held notes
  * stretched, melismas stepped, a dashed "now" line and the voice as a glowing
  * line. The line stands still and the words move under it, one phrase after
  * the other, so the picture never swaps. Every position comes from
- * `chart/layout.ts`; this file only draws it. What the preview could not show,
+ * `shared/src/chart/layout.ts`; this file only draws it. What the preview could not show,
  * a singer, is here: a sung syllable wears the colour it was sung in.
  */
 

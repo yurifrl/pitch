@@ -1,6 +1,6 @@
 /**
  * The editor's stage (mock s4): one screen of a phrase on the note rows, laid
- * out by `chart/layout.ts` and only drawn here. A tap on a word selects it; the
+ * out by `shared/src/chart/layout.ts` and only drawn here. A tap on a word selects it; the
  * selected word gets the mock's cream box and dashed edges, and a word the
  * chart is unsure of carries the amber "?".
  */

@@ -1,12 +1,12 @@
 /**
- * The pitch service, as the app and the command use it.
+ * The pitch service, as the client and the command use it.
  *
  * Two endpoints. `/pitch` answers one frame every `hop_ms` of audio, in order:
  * a hertz value (0 when nothing was sung) and the model's confidence. The chart
  * builder wants a time per frame and no confidence, so the conversion lives
- * here, in the thin client, and `chart/` stays a pure function of its input.
- * The upload, the secret and the refusal are made the way every one of our
- * services takes them, in `service/client.ts`.
+ * here, in the thin client, and the shared chart stays a pure function of its
+ * input. The upload, the secret and the refusal are made the way every one of
+ * our services takes them, in `service.ts`.
  */
 
 import type { PitchFrame } from "../../../shared/src/chart/types";

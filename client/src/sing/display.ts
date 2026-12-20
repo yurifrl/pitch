@@ -1,6 +1,6 @@
 /**
  * What the singing screen shows at a moment of the song, worked out from the
- * chart and the clock. Pure: the stage's geometry comes from `chart/layout.ts`,
+ * chart and the clock. Pure: the stage's geometry comes from `shared/src/chart/layout.ts`,
  * and this file only picks the phrase and screen on show, applies the octave
  * shift to what is drawn, and names the notes.
  *

@@ -257,7 +257,7 @@ describe("the piano, made inside building", () => {
 
   test("reports only the statuses old apps know, whether the piano is made or not", async () => {
     // Installed apps validate `status` against their own closed copy of this
-    // list (app/src/api/client.ts, isJobView) and reject a job view holding any
+    // list (client/src/api/client.ts, isJobView) and reject a job view holding any
     // other, which fails the import. So the piano never gets a status of its own.
     const ORIGINAL: readonly string[] = ["queued", "fetching", "timing", "pitch", "building", "done", "failed"];
     for (const outcome of ["made", "refused"] as const) {

@@ -1,7 +1,7 @@
 /**
  * Signals the app itself makes: the voice the `?demo` fake microphone sings
- * (`app/src/mic/fake-source.ts`) and the room noise under the fake delay rig's
- * clicks (`app/src/delay/rig.ts`). The tests use them too; test-only signals
+ * (`client/src/mic/fake-source.ts`) and the room noise under the fake delay rig's
+ * clicks (`client/src/delay/rig.ts`). The tests use them too; test-only signals
  * live in `test/synth.ts`. Pure, deterministic; no I/O.
  */
 

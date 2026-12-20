@@ -85,7 +85,7 @@ describe("access", () => {
     const off = await appUnderTest({ piano: undefined });
     const body = (await (await off.app.request("/health")).json()) as Record<string, unknown>;
     expect(body).toEqual({ status: "ok", timing: ["elevenlabs"], piano: false });
-    // What app/src/api/client.ts checks: `status` is "ok" and `timing` lists services.
+    // What client/src/api/client.ts checks: `status` is "ok" and `timing` lists services.
     expect(body["status"]).toBe("ok");
     expect(Array.isArray(body["timing"])).toBe(true);
   });

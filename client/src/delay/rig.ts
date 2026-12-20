@@ -1,7 +1,7 @@
 /**
  * The headphone delay setup's view of the platform: something that plays a
  * click train and records the microphone while it plays, and says which
- * headphones are on. The maths (`audio/delay.ts`) never sees the platform; the
+ * headphones are on. The maths (`shared/src/audio/delay.ts`) never sees the platform; the
  * platform never sees the maths. `measureDelay` joins them.
  *
  * The delay is taken on the same timeline as every pitch reading: from the

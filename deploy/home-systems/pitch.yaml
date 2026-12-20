@@ -7,9 +7,9 @@
 #   ghcr.io/yurifrl/pitch        the note service  (.github/workflows/pitch.yml)
 #   ghcr.io/yurifrl/pitch-piano  the piano service (.github/workflows/pitch-piano.yml)
 #   ghcr.io/yurifrl/pitch-api    the song server   (.github/workflows/pitch-api.yml)
-#   ghcr.io/yurifrl/pitch-web    the app's web build (.github/workflows/pitch-web.yml)
+#   ghcr.io/yurifrl/pitch-web    the client's web build (.github/workflows/pitch-web.yml)
 # The note and piano services' tags are their versions in
-# server/pitch/pyproject.toml and server/piano/pyproject.toml; the other two
+# services/pitch/pyproject.toml and services/piano/pyproject.toml; the other two
 # are pinned to a commit. Bump a tag here to roll it out.
 #
 # Addresses: pitch.syscd.space is the web page and pitch-api.syscd.space the
@@ -73,7 +73,7 @@ spec:
                 repository: ghcr.io/yurifrl/pitch
                 # Pinned on purpose: the chart's own fallback is `latest` with
                 # Always, which makes a rollout invisible in git. Bump this with
-                # `version` in server/pitch/pyproject.toml.
+                # `version` in services/pitch/pyproject.toml.
                 tag: v0.1.4
                 pullPolicy: IfNotPresent
               containerPort: 8000
@@ -140,7 +140,7 @@ spec:
               image:
                 repository: ghcr.io/yurifrl/pitch-piano
                 # Pinned for the same reason as the note service's tag. Bump this
-                # with `version` in server/piano/pyproject.toml.
+                # with `version` in services/piano/pyproject.toml.
                 tag: v0.1.0
                 pullPolicy: IfNotPresent
               # amd64 only: the beat tracker the model needs has no linux/arm64

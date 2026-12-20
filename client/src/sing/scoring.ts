@@ -1,5 +1,5 @@
 /**
- * The singing screen's one door into live scoring (`audio/score.ts`).
+ * The singing screen's one door into live scoring (`shared/src/audio/score.ts`).
  *
  * The scorer judges a whole song in one pass. The screen also sings a phrase
  * again (a loop, or a seek back), and a phrase sung again is judged again from
