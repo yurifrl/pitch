@@ -1,10 +1,10 @@
 # pitch: the RMVPE pitch line for a song, behind HTTP.
 #
-# Built from server/, not server/pitch/: the service depends on ../core (the
+# Built from services/, not services/pitch/: the service depends on ../core (the
 # layer it shares with the piano service) through a uv path source, and a build
 # context cannot reach outside itself.
 #
-#   docker build -f server/pitch/Dockerfile server
+#   docker build -f docker/Dockerfile.pitch services
 #
 # Ordinary CPU. The model is 180 MB and a song's pitch line takes a few seconds
 # on a couple of cores, so the image carries torch's CPU wheel: no CUDA base, no

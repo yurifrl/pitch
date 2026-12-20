@@ -1,10 +1,10 @@
 # piano: a Pop2Piano piano cover of a song, behind HTTP.
 #
-# Built from server/, not server/piano/: the service depends on ../core (the
+# Built from services/, not services/piano/: the service depends on ../core (the
 # layer it shares with the note service) through a uv path source, and a build
 # context cannot reach outside itself.
 #
-#   docker build --platform linux/amd64 -f server/piano/Dockerfile server
+#   docker build --platform linux/amd64 -f docker/Dockerfile.piano services
 #
 # linux/amd64 only. Pop2Piano's processor finds the beats with essentia, which
 # publishes nothing for linux/arm64, and the model's libraries roughly double

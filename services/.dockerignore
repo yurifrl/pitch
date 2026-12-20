@@ -1,4 +1,4 @@
-# The build context of the Python images (pitch, piano) is server/, so they can
+# The build context of the Python images (pitch, piano) is services/, so they can
 # reach the shared package in core/. Only those three directories are theirs;
 # local environments, caches and locks never go in (the lock is resolved in the
 # build, see the Dockerfiles).

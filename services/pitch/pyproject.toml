@@ -55,7 +55,7 @@ explicit = true
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
 # The layer both Python services share; a path, so the image build copies it in
-# beside this directory (the build context is server/).
+# beside this directory (the build context is services/).
 songcore = { path = "../core" }
 
 [tool.hatch.build.targets.wheel]
