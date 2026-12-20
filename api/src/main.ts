@@ -5,13 +5,17 @@
  * A song arrives, yt-dlp fetches it, ElevenLabs times the lyrics with the
  * server's own key, the pitch service measures the line, the piano service (when
  * there is one) plays the song on a piano, and the chart comes out beside a
- * small mp4 and its piano version. The
- * files live on the volume the deployment mounts, and a restart drops them all:
- * the queue's map is the truth, so boot sweeps the volume instead of adopting
- * songs no process remembers.
+ * small mp4 and its piano version. Every song is a row in Postgres, so a
+ * restart finds them all again; the video and its piano version live on the
+ * volume the deployment mounts, one folder per song. Boot reconciles the two:
+ * a song left mid-flight by a dead process is failed, and a folder no row
+ * claims is deleted.
  *
  * Settings, all of them required unless a default is shown:
  *
+ *   DATABASE_URL        the Postgres the songs live in, e.g.
+ *                       postgres://pitch:…@pg:5432/pitch. Migrations run at
+ *                       boot, before the first request is served
  *   ELEVENLABS_API_KEY  the key every song's lyric timing is paid with; never
  *                       logged, never sent anywhere but ElevenLabs
  *   PITCH_SECRET        the pitch service's own secret, sent as X-Pitch-Secret
@@ -57,6 +61,9 @@ import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "@shared/contract";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
 import { audioCutter, pianoMuxer, songFetcher } from "./media";
+import { closePool, configureDb, getPool } from "./core/db";
+import { runMigrations } from "./core/migrate";
+import { pgSongs } from "./songs";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -109,6 +116,16 @@ function log(line: string): void {
   process.stdout.write(`${new Date().toISOString()} ${line}\n`);
 }
 
+/** The database, host and name only: a connection string also holds a password. */
+function databaseLabel(connectionString: string): string {
+  try {
+    const url = new URL(connectionString);
+    return `${url.host}${url.pathname}`;
+  } catch {
+    return "postgres";
+  }
+}
+
 /**
  * Whether the server turned a body away for its size.
  *
@@ -126,6 +143,7 @@ function oversizedBody(error: unknown): boolean {
 }
 
 async function main(): Promise<void> {
+  const databaseUrl = required("DATABASE_URL");
   const pitchSecret = required("PITCH_SECRET");
   const pitchUrl = required("PITCH_URL");
   const elevenLabsKey = required("ELEVENLABS_API_KEY");
@@ -162,12 +180,12 @@ async function main(): Promise<void> {
 
   await mkdir(dataDir, { recursive: true });
 
+  configureDb({ connectionString: databaseUrl });
+  const pool = getPool();
+  await runMigrations(pool, log);
+  const songs = pgSongs(pool);
+
   const store = diskStore(dataDir);
-  // The map in memory is the truth: whatever a previous process left on the
-  // volume is unreachable, so boot deletes it instead of leaving it there for
-  // good — nothing will ever serve or expire it otherwise.
-  const swept = await store.clear();
-  if (swept > 0) log(`boot: dropped the ${swept} folders a previous process left`);
   // The one word on a missing piano service: every song after this finishes
   // without a piano version, and no job logs it again.
   if (piano === undefined) {
@@ -200,11 +218,20 @@ async function main(): Promise<void> {
     ...(piano === undefined ? {} : { piano }),
     muxPiano: pianoMuxer(tools),
     store,
+    songs,
     now: () => Date.now(),
     log,
     http: (input, init) => fetch(input, init),
     limits,
   });
+
+  // The rows and the volume are put back in step before the first request:
+  // whatever a killed process left mid-flight is failed, and no folder or row
+  // is left that the other side cannot account for.
+  const recovered = await jobs.recover();
+  if (recovered.interrupted > 0) log(`boot: failed the ${recovered.interrupted} songs a previous process left mid-flight`);
+  if (recovered.strays > 0) log(`boot: dropped the ${recovered.strays} folders no song claims`);
+  if (recovered.lost > 0) log(`boot: forgot the ${recovered.lost} songs whose files are gone`);
 
   const app = createApp({ jobs, store, maxUploadBytes: limits.maxUploadBytes, corsOrigins, log });
 
@@ -240,7 +267,9 @@ async function main(): Promise<void> {
     // second idle timeout would cut a slow upload off mid-body.
     idleTimeout: 120,
   });
-  log(`song server listening on ${server.port}, timing by ${jobs.timings.join(" or ")}, piano ${jobs.piano ? `from ${pianoUrl}` : "off"}, data in ${dataDir}${corsOrigins.length === 0 ? "" : `, CORS for ${corsOrigins.join(" ")}`}`);
+  log(
+    `song server listening on ${server.port}, songs in ${databaseLabel(databaseUrl)}, timing by ${jobs.timings.join(" or ")}, piano ${jobs.piano ? `from ${pianoUrl}` : "off"}, data in ${dataDir}${corsOrigins.length === 0 ? "" : `, CORS for ${corsOrigins.join(" ")}`}`,
+  );
 }
 
 if (import.meta.main) {
@@ -249,5 +278,9 @@ if (import.meta.main) {
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
+    // A boot that got as far as the pool leaves open sockets behind, and an
+    // open socket keeps the process alive: let go of them, so a start that
+    // failed is a process that stops.
+    await closePool();
   }
 }

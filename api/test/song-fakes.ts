@@ -7,6 +7,10 @@
  * client answers a few bytes of "piano", the muxer files those bytes as the
  * piano video, and the store
  * keeps a job's files in a map.
+ *
+ * The song's state is the one thing that is not faked: there is no in-memory
+ * `SongStore`, so a run here writes the rows a real run writes. That is why
+ * `harness()` is the piece that needs a database.
  */
 
 import { basename, resolve } from "node:path";
@@ -26,8 +30,10 @@ import {
   type SongFetcher,
   type StoreFile,
 } from "../src/jobs";
-import { DEFAULT_MAX_UPLOAD_BYTES } from "@shared/contract";
+import type { SongStore } from "../src/songs";
+import { DEFAULT_MAX_UPLOAD_BYTES, JOB_ID_LENGTH, isJobId } from "@shared/contract";
 import type { LyricTimer, TimingResult } from "../src/timing/types";
+import { freshSongs } from "./song-db";
 
 export const ROOT = resolve(import.meta.dir, "..");
 
@@ -48,6 +54,15 @@ export const LIMITS: Limits = {
   pitchBudgetMs: 10 * 60_000,
   pianoBudgetMs: 10 * 60_000,
 };
+
+/**
+ * A song id a test can read, in the one shape the contract and the table take:
+ * eleven URL-safe characters. The name is padded rather than hashed so a
+ * failing assertion still says which song it was about.
+ */
+export function songId(name: string): string {
+  return name.padEnd(JOB_ID_LENGTH, "-").slice(0, JOB_ID_LENGTH);
+}
 
 /**
  * The fixture's own words: "la" twice, 440 Hz at 0.2 s and 523 Hz at 1.0 s, so a
@@ -154,25 +169,28 @@ export function memoryStore(): MemoryStore {
         if (name.startsWith(`${id}/`)) files.delete(name);
       }
     },
-    async clear() {
-      const folders = new Set([...files.keys()].map((name) => name.slice(0, name.indexOf("/"))));
-      files.clear();
-      return folders.size;
+    // Id-shaped names only, as the disk store reads the volume: the boot sweep
+    // compares this list against the rows and deletes what it does not find.
+    async folders() {
+      const names = new Set([...files.keys()].map((name) => name.slice(0, name.indexOf("/"))));
+      return [...names].filter((name) => isJobId(name));
     },
   };
 }
 
 /** The chart a finished job wrote, decoded; throws when there is none. */
-export function chartOf(store: MemoryStore, id: string): SongChart {
-  const bytes = store.files.get(`${id}/${STORE_FILES.chart}`);
-  if (bytes === undefined) throw new Error(`job ${id} wrote no chart`);
-  return JSON.parse(new TextDecoder().decode(bytes)) as SongChart;
+export async function chartOf(songs: SongStore, id: string): Promise<SongChart> {
+  const text = await songs.chart(id);
+  if (text === null) throw new Error(`job ${id} wrote no chart`);
+  return JSON.parse(text) as SongChart;
 }
 
 export interface Harness {
   readonly deps: JobDeps;
   readonly jobs: Jobs;
   readonly store: MemoryStore;
+  /** The real Postgres store the run writes to, emptied for this test. */
+  readonly songs: SongStore;
   readonly logs: string[];
   /** Move the clock, so a job can age without waiting a day. */
   at(milliseconds: number): void;
@@ -191,6 +209,7 @@ export async function harness(overrides: Partial<JobDeps> = {}): Promise<Harness
     piano: fakePiano(),
     muxPiano: memoryMuxer(store),
     store,
+    songs: await freshSongs(),
     now: () => clock,
     log: (line) => {
       logs.push(line);
@@ -203,6 +222,7 @@ export async function harness(overrides: Partial<JobDeps> = {}): Promise<Harness
     deps,
     jobs: createJobs(deps),
     store,
+    songs: deps.songs,
     logs,
     at: (milliseconds) => {
       clock = milliseconds;

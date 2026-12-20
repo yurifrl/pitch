@@ -2,11 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DB_READY, TEST_DB_URL } from "./song-db";
 
 const MAIN = resolve(import.meta.dir, "../src/main.ts");
 
+/**
+ * A database for the server to open. The throwaway one when the suite has it;
+ * otherwise an address nothing answers on, which is enough for every setting
+ * read before the first connection.
+ */
+const DATABASE_URL = TEST_DB_URL ?? "postgres://pitch:pitch@127.0.0.1:5432/pitch";
+
 /** Everything the song server needs but the one setting under test. */
 const BASE_ENV = {
+  DATABASE_URL,
   PITCH_SECRET: "pitch-secret-for-the-test",
   PITCH_URL: "http://127.0.0.1:9",
 };
@@ -30,6 +39,14 @@ describe("the song server's start", () => {
     }
   }
 
+  test("refuses to start without DATABASE_URL: the songs live there, not in the process", async () => {
+    const { exitCode, out, left } = await start({ DATABASE_URL: "" });
+    expect(exitCode).toBe(1);
+    expect(out).toContain("DATABASE_URL is not set");
+    expect(out).not.toContain("listening");
+    expect(left).toEqual([]);
+  });
+
   test("refuses to start without ELEVENLABS_API_KEY, before it touches the disk or a port", async () => {
     const { exitCode, out, left } = await start({});
     expect(exitCode).toBe(1);
@@ -39,7 +56,8 @@ describe("the song server's start", () => {
     expect(left).toEqual([]);
   });
 
-  describe("the piano service, optional", () => {
+  // A boot that reaches the port has opened the database and migrated it first.
+  describe.skipIf(!DB_READY)("the piano service, optional", () => {
     /**
      * Boots with a port already taken, so the server logs its whole start and
      * then fails to bind instead of staying up.

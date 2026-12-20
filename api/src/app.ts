@@ -13,7 +13,7 @@
 
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
-import { JOB_ID_HEADER, isJobId, isTimingService, uploadMegabytes, type TimingService } from "@shared/contract";
+import { JOB_ID_HEADER, isJobId, isTimingService, newJobId, uploadMegabytes, type TimingService } from "@shared/contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
 
@@ -219,16 +219,16 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/songs", async (c) => {
     // The id is fixed here so an upload is written into the folder the job will
     // work in: the fetcher only ever finds its own files. The phone may propose
-    // it, so it can cancel a job whose answer it never saw; only a fresh UUID.
+    // it, so it can cancel a job whose answer it never saw; only a fresh one.
     const proposed = c.req.header(JOB_ID_HEADER);
-    if (proposed !== undefined && (!isJobId(proposed) || deps.jobs.get(proposed) !== null)) {
-      throw new RequestError(400, "bad_request", `${JOB_ID_HEADER} must be a new lowercase UUID`);
+    if (proposed !== undefined && (!isJobId(proposed) || (await deps.jobs.get(proposed)) !== null)) {
+      throw new RequestError(400, "bad_request", `${JOB_ID_HEADER} must be a new song id`);
     }
-    const id = proposed ?? crypto.randomUUID();
+    const id = proposed ?? newJobId();
     const multipart = (c.req.header("content-type") ?? "").toLowerCase().startsWith("multipart/form-data");
     const song = multipart ? await receiveUpload(c, id) : songFrom(await jsonBody(c));
     try {
-      deps.jobs.create(id, offered(song));
+      await deps.jobs.create(id, offered(song));
     } catch (error) {
       await deps.store.remove(id).catch(() => {});
       throw error;
@@ -237,17 +237,18 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ id }, 202);
   });
 
-  app.get("/songs/:id", (c) => {
-    const job = deps.jobs.get(c.req.param("id"));
+  app.get("/songs/:id", async (c) => {
+    const job = await deps.jobs.get(c.req.param("id"));
     if (job === null) return c.json({ error: { code: "not_found", message: "no such song" } }, 404);
     return c.json(job);
   });
 
+  // The chart is a column, not a file: the row holds the exact text the
+  // pipeline built, so this hands back those bytes and nothing re-serialized.
   app.get("/songs/:id/chart", async (c) => {
-    const id = c.req.param("id");
-    const bytes = await deps.jobs.read(id, "chart");
-    if (bytes === null) return c.json({ error: { code: "not_found", message: "no chart for that song yet" } }, 404);
-    return new Response(bytes, {
+    const chart = await deps.jobs.chart(c.req.param("id"));
+    if (chart === null) return c.json({ error: { code: "not_found", message: "no chart for that song yet" } }, 404);
+    return new Response(chart, {
       status: 200,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, max-age=3600" },
     });
@@ -305,11 +306,12 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/songs/:id/video", serveVideo("video"));
   app.get("/songs/:id/piano", serveVideo("piano"));
 
-  app.delete("/songs/:id", (c) => {
-    if (!deps.jobs.remove(c.req.param("id"))) {
+  app.delete("/songs/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!(await deps.jobs.remove(id))) {
       return c.json({ error: { code: "not_found", message: "no such song" } }, 404);
     }
-    deps.log(`job ${c.req.param("id")}: deleted`);
+    deps.log(`job ${id}: deleted`);
     return c.body(null, 204);
   });
 

@@ -7,7 +7,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { elevenLabsTimer } from "../src/timing/elevenlabs";
-import { KEY, LIMITS, SONG_URL, chartOf, harness, laAlignment, laTiming, timerThat, type Harness } from "./song-fakes";
+import { KEY, LIMITS, SONG_URL, chartOf, harness, laAlignment, laTiming, songId, timerThat, type Harness } from "./song-fakes";
+import { DB_READY } from "./song-db";
 
 function jobId(body: unknown): string {
   if (typeof body === "object" && body !== null && "id" in body && typeof body.id === "string") return body.id;
@@ -64,7 +65,7 @@ async function queued(under: AppUnderTest): Promise<string> {
   return id;
 }
 
-describe("access", () => {
+describe.skipIf(!DB_READY)("access", () => {
   test("asks no credential: the network the service sits on is the gate", async () => {
     const under = await appUnderTest();
     const id = await queued(under);
@@ -120,7 +121,7 @@ describe("access", () => {
   });
 });
 
-describe("CORS", () => {
+describe.skipIf(!DB_READY)("CORS", () => {
   const WEB = "http://localhost:8081";
   const STRANGER = "https://elsewhere.example";
 
@@ -213,10 +214,10 @@ describe("CORS", () => {
   });
 });
 
-describe("a song through the app", () => {
-  test("takes the job id the phone proposes, once, and only a UUID", async () => {
+describe.skipIf(!DB_READY)("a song through the app", () => {
+  test("takes the job id the phone proposes, once, and only in the shape the contract names", async () => {
     const under = await appUnderTest();
-    const proposed = "6f1d0c9e-2a4b-4c3d-8e5f-0a1b2c3d4e5f";
+    const proposed = songId("proposed");
     const create = (id: string) =>
       under.app.request("/songs", {
         method: "POST",
@@ -228,12 +229,12 @@ describe("a song through the app", () => {
     expect(jobId(await first.json())).toBe(proposed);
     // The phone cancels by that id even if it never saw the answer.
     expect((await under.send(`/songs/${proposed}`, { method: "DELETE" })).status).toBe(204);
-    for (const bad of [proposed.toUpperCase(), "../etc", "job-1"]) {
+    for (const bad of [`${proposed}x`, "../etc", "job-1"]) {
       const refused = await create(bad);
       expect(refused.status).toBe(400);
       expect(errorCode(await refused.json())).toBe("bad_request");
     }
-    const again = "7f1d0c9e-2a4b-4c3d-8e5f-0a1b2c3d4e5f";
+    const again = songId("again");
     expect((await create(again)).status).toBe(202);
     expect((await create(again)).status).toBe(400);
   });
@@ -258,13 +259,39 @@ describe("a song through the app", () => {
     expect(served.headers.get("content-type")).toContain("application/json");
 
     // What came over the wire is byte for byte what the pipeline wrote, and the
-    // chart on disk is the fixture's notes: 440 Hz then 523 Hz.
-    const chart = chartOf(under.fake.store, id);
+    // chart on its row is the fixture's notes: 440 Hz then 523 Hz.
+    const chart = await chartOf(under.fake.songs, id);
     expect(JSON.parse(await served.text())).toEqual(chart);
     expect(chart.phrases.map((phrase) => phrase.syllables.map((cell) => cell.notes.map((note) => note.midi)))).toEqual([
       [[69]],
       [[72]],
     ]);
+  });
+
+  test("answers 404 for the chart of a song still being made, and for one it never heard of", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const under = await appUnderTest({
+      fetchSong: async () => {
+        await gate;
+        return { audioPath: "audio.m4a", title: "Held", duration: 2 };
+      },
+    });
+
+    const created = await under.create({ youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    const id = jobId(await created.json());
+    // The row exists and the song is being made; the chart column is still
+    // empty, and an empty column is not something to serve.
+    const early = await under.send(`/songs/${id}/chart`);
+    expect(early.status).toBe(404);
+    expect(await early.json()).toEqual({ error: { code: "not_found", message: "no chart for that song yet" } });
+    expect((await under.send(`/songs/${songId("unheard")}/chart`)).status).toBe(404);
+
+    release();
+    await under.fake.jobs.idle();
+    expect((await under.send(`/songs/${id}/chart`)).status).toBe(200);
   });
 
   test("serves the video whole and in ranges", async () => {
@@ -355,7 +382,7 @@ describe("a song through the app", () => {
 
     release();
     await under.fake.jobs.idle();
-    expect(under.fake.jobs.get(id)).toBeNull();
+    expect(await under.fake.jobs.get(id)).toBeNull();
   });
 
   test("no answer and no log line carries the server's key, after a whole run", async () => {
@@ -396,7 +423,7 @@ describe("a song through the app", () => {
   });
 });
 
-describe("redirects", () => {
+describe.skipIf(!DB_READY)("redirects", () => {
   // The phone's native downloader follows a redirect and cannot be told not to,
   // so the server never answers one: a song only ever comes from its own address.
   test("never answers 3xx, on any path the phone fetches or a near miss of one", async () => {
@@ -423,7 +450,7 @@ describe("redirects", () => {
   });
 });
 
-describe("a request the app can refuse", () => {
+describe.skipIf(!DB_READY)("a request the app can refuse", () => {
   test("refuses a link that is not a YouTube watch link", async () => {
     const under = await appUnderTest();
     const response = await under.create({ youtubeUrl: "https://evil.example/watch?v=dQw4w9WgXcQ", lyrics: "la" });

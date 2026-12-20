@@ -1,10 +1,11 @@
 /**
  * The file store, on the volume the service mounts.
  *
- * One folder per job id, holding what the fetcher wrote and the chart the
- * pipeline built. Ids are checked here as well as at the edge: a folder name
- * that could step outside the data directory is refused before any path is
- * built, so a hostile id cannot read somebody else's song.
+ * One folder per job id, holding what the fetcher wrote and the video the
+ * pipeline built. The chart is not here: it is a column on the song's row, so
+ * a restart keeps it. Ids are checked here as well as at the edge: a folder
+ * name that could step outside the data directory is refused before any path
+ * is built, so a hostile id cannot read somebody else's song.
  */
 
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
@@ -52,12 +53,10 @@ export function diskStore(root: string): FileStore {
     },
 
     // Only id-shaped folders: whatever else lives in the mounted volume is not
-    // this service's to delete.
-    async clear() {
+    // this service's to read or delete.
+    async folders() {
       const entries = await readdir(base, { withFileTypes: true });
-      const folders = entries.filter((entry) => entry.isDirectory() && isJobId(entry.name));
-      await Promise.all(folders.map((entry) => rm(join(base, entry.name), { recursive: true, force: true })));
-      return folders.length;
+      return entries.filter((entry) => entry.isDirectory() && isJobId(entry.name)).map((entry) => entry.name);
     },
   };
 }
