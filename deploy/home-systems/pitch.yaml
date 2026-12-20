@@ -268,7 +268,7 @@ spec:
                 type: Recreate
               image:
                 repository: ghcr.io/yurifrl/pitch-api
-                tag: d26aaaf2f719e6d8ca873c6f80f2b94d1bc2b03c
+                tag: b140bbe4e77e17f293c791a33971214d9f72952b
                 pullPolicy: IfNotPresent
               containerPort: 8080
               # The container runs as the image's `bun` user (uid 1000); fsGroup
@@ -410,7 +410,7 @@ spec:
               replicas: 1
               image:
                 repository: ghcr.io/yurifrl/pitch-web
-                tag: b2ce859590acb2b4c398a18546be4e5b64750150
+                tag: b140bbe4e77e17f293c791a33971214d9f72952b
                 pullPolicy: IfNotPresent
               containerPort: 8080
               # nginx-unprivileged runs as uid 101.
