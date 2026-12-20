@@ -1,0 +1,19 @@
+{
+  "name": "@pitch/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "server": "bun src/main.ts",
+    "timing": "bun scripts/timing-test.ts",
+    "pitch": "bun scripts/pitch-test.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}
