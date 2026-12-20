@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { CLICK_SAMPLE_RATE, clickSamples } from "../chart/clicks";
-import type { AlignedUnit } from "../chart/types";
+import { CLICK_SAMPLE_RATE, clickSamples } from "../src/chart/clicks";
+import type { AlignedUnit } from "../src/chart/types";
 
 const SAMPLE_RATE = 8000;
 const unit = (text: string, start: number, end: number, line: number): AlignedUnit => ({

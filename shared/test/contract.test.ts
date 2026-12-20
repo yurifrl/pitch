@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ERROR_CODES, JOB_STATUSES, isErrorCode, jobProgress, stepAtProgress } from "../server/api/contract";
+import { ERROR_CODES, JOB_STATUSES, isErrorCode, jobProgress, stepAtProgress } from "../src/contract";
 
 describe("the phone's contract", () => {
   test("knows each error code once", () => {

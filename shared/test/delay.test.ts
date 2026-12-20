@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { DELAY_CLICKS, MAX_SPREAD_MS, clickTrain, findDelay, type ClickTrain } from "../audio/delay";
-import { mix, whiteNoise } from "../audio/synth";
+import { DELAY_CLICKS, MAX_SPREAD_MS, clickTrain, findDelay, type ClickTrain } from "../src/audio/delay";
+import { mix, whiteNoise } from "../src/audio/synth";
 
 const RATE = 48000;
 

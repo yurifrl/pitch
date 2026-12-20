@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { GUIDE_SAMPLE_RATE, guideSamples } from "../chart/guide";
-import type { SongChart } from "../chart/types";
-import { encodeWav } from "../scripts/wav";
+import { GUIDE_SAMPLE_RATE, guideSamples } from "../src/chart/guide";
+import type { SongChart } from "../src/chart/types";
+import { encodeWav } from "../src/wav";
 
 const SAMPLE_RATE = 8000;
 

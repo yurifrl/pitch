@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { GREEN_CENTS, MEAN_SECONDS, SingingScorer, centsFromTarget, colourFor, graceFor, type ScorerOptions } from "../audio/score";
-import { PitchDetector } from "../audio/detector";
-import { PitchSmoother } from "../audio/smoother";
-import { VOICE_HARMONICS } from "../audio/synth";
-import { frames, tone } from "./synth";
-import { midiToHz } from "../chart/pitch";
-import type { ChartPhrase, ChartSyllable } from "../chart/types";
+import { GREEN_CENTS, MEAN_SECONDS, SingingScorer, centsFromTarget, colourFor, graceFor, type ScorerOptions } from "../src/audio/score";
+import { PitchDetector } from "../src/audio/detector";
+import { PitchSmoother } from "../src/audio/smoother";
+import { VOICE_HARMONICS } from "../src/audio/synth";
+import { frames, tone } from "../src/audio/signals";
+import { midiToHz } from "../src/chart/pitch";
+import type { ChartPhrase, ChartSyllable } from "../src/chart/types";
 
 const HOP = 0.01;
 

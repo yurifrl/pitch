@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_SECONDS, excerptWindow, sliceChart, sliceFrames } from "../chart/excerpt";
-import type { ChartPhrase, ChartSyllable, PitchFrame, SongChart } from "../chart/types";
+import { DEFAULT_SECONDS, excerptWindow, sliceChart, sliceFrames } from "../src/chart/excerpt";
+import type { ChartPhrase, ChartSyllable, PitchFrame, SongChart } from "../src/chart/types";
 
 const source = { id: "test", title: "Test song", duration: 300 };
 const provider = { name: "fixture", builtAt: "2026-12-10T00:00:00.000Z" };

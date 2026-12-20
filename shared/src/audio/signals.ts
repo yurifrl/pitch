@@ -1,11 +1,13 @@
 /**
- * Test signals: PCM for the detector and scorer tests. Pure; no I/O.
- * Test-only: lives under test/ so nothing in the app ships it. The signals the
- * app's demo path also makes (a voice, noise, a mix) are in `audio/synth.ts`.
+ * Test signals: PCM for the detector and scorer tests, and for the app's own
+ * microphone tests. Pure; no I/O. It sits beside `synth.ts` rather than under a
+ * test folder because both packages need it, and a test helper cannot be shared
+ * by relative path once they are apart. The signals the app's demo path makes (a
+ * voice, noise, a mix) are in `synth.ts`.
  * Every generator is deterministic, so a failing test fails the same way twice.
  */
 
-import { whiteNoise } from "../audio/synth";
+import { whiteNoise } from "./synth";
 
 export interface ToneOptions {
   sampleRate: number;

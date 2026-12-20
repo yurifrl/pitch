@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { buildSongChart } from "../chart/build";
-import type { AlignedUnit, PitchFrame } from "../chart/types";
+import { buildSongChart } from "../src/chart/build";
+import type { AlignedUnit, PitchFrame } from "../src/chart/types";
 
 const source = { id: "test", title: "Test song", duration: 10 };
 const provider = { name: "fixture", builtAt: "2026-12-10T00:00:00.000Z" };

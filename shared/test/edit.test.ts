@@ -18,8 +18,8 @@ import {
   unsureCount,
   type EditOp,
   type SyllableAt,
-} from "../chart/edit";
-import type { ChartSyllable, SongChart } from "../chart/types";
+} from "../src/chart/edit";
+import type { ChartSyllable, SongChart } from "../src/chart/types";
 
 function syl(text: string, start: number, end: number, midis: number[], confidence = 0.9, wordStart = true): ChartSyllable {
   const step = (end - start) / Math.max(1, midis.length);

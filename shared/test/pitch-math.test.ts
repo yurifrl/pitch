@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { centsOff, foldToOctaveOf } from "../chart/pitch";
+import { centsOff, foldToOctaveOf } from "../src/chart/pitch";
 
 describe("foldToOctaveOf", () => {
   test("moves by whole octaves to within 6 semitones, keeping a tritone where it is", () => {

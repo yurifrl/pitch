@@ -12,8 +12,8 @@ import {
   type MeasureText,
   type PhraseLayout,
   type Screen,
-} from "../chart/layout";
-import type { ChartPhrase, ChartSyllable, PitchFrame } from "../chart/types";
+} from "../src/chart/layout";
+import type { ChartPhrase, ChartSyllable, PitchFrame } from "../src/chart/types";
 
 /** Half an em per character: close enough to a real font for placement tests. */
 const measure: MeasureText = (text, size) => text.length * size * 0.5;
