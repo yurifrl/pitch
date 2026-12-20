@@ -362,11 +362,11 @@ is shown, logged or used as a folder name.
 | | |
 | --- | --- |
 | `POST /songs` | JSON `{ youtubeUrl, lyrics, language?, title? }`, or multipart with a `file` part plus the same text fields. Answers `202 { id }`. |
-| `GET /songs/:id` | `{ id, status, progress, title, duration, error?, files? }`; `progress` runs 0..1 over `queued`, `fetching`, `timing`, `pitch`, `building`, `done`, and `files` (`/songs/<id>/video`, `/songs/<id>/chart`, and `/songs/<id>/piano` when the piano version was made) appears once it is done. A `failed` job keeps the step it died on and carries `error.code`. |
+| `GET /songs/:id` | `{ id, status, progress, title, duration, error?, files?, piano? }`; `progress` runs 0..1 over `queued`, `fetching`, `timing`, `pitch`, `building`, `done`, and `files` (`/songs/<id>/video`, `/songs/<id>/chart`, and `/songs/<id>/piano` once the piano version is made) appears once it is done. `piano`, only on a done song, is `coming` (still being made, after the song), `ready` (named in `files`) or `none` (it failed, or the server has no piano service). A `failed` job keeps the step it died on and carries `error.code`. |
 | `GET /songs/:id/chart` | the SongChart v1 JSON, byte for byte as the pipeline wrote it: the chart is a column on the song's row, not a file. |
 | `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
-| `GET /songs/:id/piano` | the piano version, served exactly as the video: the same picture, the piano cover as its only sound, the same length to the frame, so the phone swaps one for the other mid-song. `404` for a song that finished without one. |
-| `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, and its folder goes with it. |
+| `GET /songs/:id/piano` | the piano version, served exactly as the video: the same picture, the piano cover as its only sound, the same length to the frame, so the phone swaps one for the other mid-song. `404` for a song whose piano is not made (yet, or ever). |
+| `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, a piano still coming is stopped, and the folder goes with them. |
 | `GET /health` | `{ status: "ok", timing: [...], piano: true }`, for the kubelet's probe and the app's "Testar"; `timing` lists who may time the lyrics on this server, and `piano` says whether it has a piano service configured (not whether that service is up). |
 
 No request carries a credential: the app holds none. The ElevenLabs key is the server's own,
@@ -385,14 +385,20 @@ measured by the pitch service either way. The app shows the choice on the import
 The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture
 and probes the length, ElevenLabs aligns the lyrics with the server's key,
 `api/src/timing/lyrics.ts` folds the answer into syllables, the pitch service measures the line,
-and in `building` the piano service's `POST /piano` plays the same audio on a piano, ffmpeg lays
-that MP3 under a copy of the video's picture as `piano.mp4` (padded with silence or cut, so it is
-exactly as long as `video.mp4`), and `shared/src/chart/build.ts` turns the timing and the pitch
-into the chart. The piano has no status of its own on purpose: the statuses are a closed list
-every installed app checks, so a new one would fail their imports. It is an extra: whatever goes
-wrong making it — the service down, busy or refusing, its budget spent, ffmpeg failing — is one
-log line (`job <id>: no piano: …`), and the song finishes `done` without `files.piano`. Only a
-cancel stops it there.
+and in `building` `shared/src/chart/build.ts` turns the timing and the pitch into the chart. The
+song is `done` then, singable, with `piano: "coming"`. The piano is made after it, in the
+background, because a cover takes about as long as the song itself: the piano service's `POST
+/piano` plays the same audio on a piano, and ffmpeg lays that MP3 under a copy of the video's
+picture as `piano.mp4` (padded with silence or cut, so it is exactly as long as `video.mp4`); then
+the song says `piano: "ready"` and `files.piano` appears. The piano service plays one song at a
+time and answers `503` to a second, so the pianos have a queue of their own in `jobs.ts`, one at a
+time, beside the songs' queue and blocking none of it; a `503` that still comes (a request a dead
+process left in the service, another server) is asked again every 15 s within the piano's budget.
+The piano has no status of its own on purpose: the statuses are a closed list every installed app
+checks, so a new one would fail their imports, and an installed app that saves the song at `done`
+and deletes the job just gets no piano — the delete stops it. It is an extra: whatever goes wrong
+making it — the service down, refusing or busy past its budget, ffmpeg failing — is one log line
+(`job <id>: no piano: …`), and the song says `piano: "none"`, still `done`, without `files.piano`.
 
 **Where a song lives: a row in Postgres, and its files on the volume.** `DATABASE_URL` is
 required — the server refuses to start without one — and boot applies every migration in
@@ -406,7 +412,11 @@ their files. Boot puts the two sides back in step before it serves anything: a s
 `done` nor `failed` is one a dead process left, so it is failed as `internal` (`boot: failed the
 N songs a previous process left mid-flight`); a folder no row names is unreachable and goes
 (`boot: dropped the N folders no song claims`); a `done` song whose folder is gone can never be
-played, so the row goes too (`boot: forgot the N songs whose files are gone`).
+played, so the row goes too (`boot: forgot the N songs whose files are gone`). A done song whose
+piano was still `coming` is resumed when its folder still holds `audio.m4a` and `video.mp4` and
+the server still has a piano service (`boot: resumed the N piano versions …`), and is marked
+`none` when not (`boot: gave up on the N piano versions …`): a volume that outlives the pod gets
+its pianos, and an `emptyDir` has already lost the song with its files.
 
 **The piano is its own service, and optional.** It runs apart from the note service
 (`services/piano`, image `ghcr.io/yurifrl/pitch-piano`) because its beat tracker has no
@@ -456,10 +466,12 @@ overhead before the app sees it.
 (`--match-filter duration<=…` and `--max-filesize`), so a song the service would refuse is never
 downloaded; the probe repeats the length check when it lands, as the backstop. Every outbound call
 carries a ceiling of its own — `FETCH_BUDGET_MINUTES` (15) for the download and the cuts made from
-it, `TIMING_BUDGET_MINUTES` (6) for the aligner, `PITCH_BUDGET_MINUTES` (10) for the pitch service,
-`PIANO_BUDGET_MINUTES` (10) for the piano cover and its mux —
-and a running song older than all four put together is failed as `internal` with the slot freed, so
-a call that never answers cannot wedge the queue. Finished songs are dropped after
+it, `TIMING_BUDGET_MINUTES` (6) for the aligner, `PITCH_BUDGET_MINUTES` (10) for the pitch service —
+and a running song older than all three put together is failed as `internal` with the slot freed, so
+a call that never answers cannot wedge the queue. `PIANO_BUDGET_MINUTES` (10) is the piano's own,
+counted from its turn in the piano queue: the cover, the waits while the service is busy and the
+mux; a piano past it (plus a second's grace for a call that never answers its signal) is `none`
+and the next one starts. Finished songs are dropped after
 `JOB_TTL_MINUTES` (1440), row and files alike, on a sweep and on the read that finds them stale.
 
 What it does not do: it never downloads a picture bigger than it serves (`VIDEO_MAX_HEIGHT`, 240,
@@ -638,8 +650,9 @@ skip into a failure, which is what CI sets.
 tracks, the excerpt, the editor, the contract, and the microphone detector with its smoother, its
 delay measurement and its score. `api/test/` holds the commands, the timing half (the ElevenLabs
 client, the OpenRouter timer, the syllable rules), the three service clients, the disk store, the
-song store and the song server. `client/test/` holds the app's own: adding a song, its client for
-the song server, the library, the editor session, the microphone stream, the delay setup, the
+song store and the song server. `client/test/` holds the app's own: adding a song (saved at done, its
+piano fetched later, after an app restart too, and an older server followed as before), its
+client for the song server, the library, the editor session, the microphone stream, the delay setup, the
 meter, the singing screen, the settings and the Expo file store.
 
 They pin the documented request shapes and their error paths (both services), the syllable rules
@@ -656,9 +669,13 @@ The song server is tested without a socket, a song or a key: `api/test/song-fake
 pipeline a fetcher, a timer and a pitch client that answer from `api/fixtures/pitch`, and the
 suite then pins a whole run (the chart's notes are the fixture's two, a perfect fifth apart),
 every step in the contract's order with its progress (and none outside the list old apps accept),
-a piano that fails four ways and still ends `done` without `files.piano`, a server with no piano
-service skipping the step without a word, a cancel mid-piano, the piano version served in ranges
-like the video, the mux run for real with ffmpeg when it is installed (a short and a long piano
+a song `done` with `piano: "coming"` before its piano exists and `ready` with the file served
+after, a piano that fails five ways (a service busy past its budget among them) and leaves the
+song `done` with `piano: "none"`, a busy service asked again until the piano comes, two songs
+finishing together both getting one, a piano that never answers given up on without holding the
+next, a server with no piano service saying `none` without a word, a delete while the piano plays
+or waits its turn leaving nothing, a restart resuming a piano left coming or giving up on it, the
+piano version served in ranges like the video, the mux run for real with ffmpeg when it is installed (a short and a long piano
 both held to the video's length), the error path a `401` from the aligner takes, the queue
 refusing the fifth song with `429`, a stale song leaving the disk on `prune`, and — through the
 real HTTP app — that no request needs a credential, CORS for a listed origin and none for another,
