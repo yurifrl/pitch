@@ -26,7 +26,7 @@ describe.skipIf(!DB_READY)("the song store", () => {
       reached: "queued",
       title: null,
       duration: null,
-      piano: false,
+      piano: null,
       error: null,
       createdAt: NOON,
       finishedAt: null,
@@ -41,11 +41,11 @@ describe.skipIf(!DB_READY)("the song store", () => {
     await songs.create({ id, createdAt: NOON });
 
     await songs.update(id, { status: "pitch", reached: "pitch", title: "La", duration: 2 });
-    await songs.update(id, { piano: true });
+    await songs.update(id, { piano: "coming" });
     // A step that only moves the status rewrites nothing beside it.
     await songs.update(id, { status: "building", reached: "building" });
 
-    expect(await songs.get(id)).toMatchObject({ status: "building", reached: "building", title: "La", duration: 2, piano: true });
+    expect(await songs.get(id)).toMatchObject({ status: "building", reached: "building", title: "La", duration: 2, piano: "coming" });
   });
 
   test("an error is one thing to the phone and two columns here, and can be taken back off", async () => {
@@ -111,6 +111,18 @@ describe.skipIf(!DB_READY)("the song store", () => {
     expect(await songs.forgetLost([kept])).toBe(1);
 
     expect((await songs.ids()).sort()).toEqual([kept, failed].sort());
+  });
+
+  test("a restart finds the done songs whose piano is still coming, and only those", async () => {
+    const songs = await freshSongs();
+    const [coming, ready, none, building] = [songId("coming"), songId("ready"), songId("none"), songId("building")];
+    for (const id of [coming, ready, none, building]) await songs.create({ id, createdAt: NOON });
+    await songs.update(coming, { status: "done", reached: "done", piano: "coming", finishedAt: NOON + 1 });
+    await songs.update(ready, { status: "done", reached: "done", piano: "ready", finishedAt: NOON + 1 });
+    await songs.update(none, { status: "done", reached: "done", piano: "none", finishedAt: NOON + 1 });
+    await songs.update(building, { status: "building", reached: "building" });
+
+    expect(await songs.pianosComing()).toEqual([coming]);
   });
 
   test("expiry takes the stopped songs asked for before the cut, and nothing else", async () => {

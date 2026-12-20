@@ -177,7 +177,7 @@ export function buildAudioArgs(input: string, output: string): string[] {
   return ["-v", "error", "-y", "-i", input, "-vn", "-ac", "1", "-ar", "44100", "-c:a", "aac", "-b:a", "128k", "-f", "mp4", output];
 }
 
-export const AUDIO_FILE = "audio.m4a";
+export const AUDIO_FILE = STORE_FILES.audio;
 
 /** Where the piano cover the service answered waits for the mux; gone once it is done. */
 export const PIANO_AUDIO_FILE = "piano.mp3";

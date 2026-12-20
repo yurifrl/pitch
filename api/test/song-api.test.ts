@@ -252,6 +252,7 @@ describe.skipIf(!DB_READY)("a song through the app", () => {
       title: "La",
       duration: 2,
       files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart`, piano: `/songs/${id}/piano` },
+      piano: "ready",
     });
 
     const served = await under.send(`/songs/${id}/chart`);
@@ -343,8 +344,7 @@ describe.skipIf(!DB_READY)("a song through the app", () => {
     const id = await queued(under);
 
     const view = await (await under.send(`/songs/${id}`)).json();
-    expect(view).toMatchObject({ status: "done", files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` } });
-    expect(JSON.stringify(view)).not.toContain("piano");
+    expect(view).toEqual(expect.objectContaining({ status: "done", piano: "none", files: { video: `/songs/${id}/video`, chart: `/songs/${id}/chart` } }));
     const piano = await under.send(`/songs/${id}/piano`, { headers: { range: "bytes=0-" } });
     expect(piano.status).toBe(404);
     expect(await piano.json()).toEqual({ error: { code: "not_found", message: "no piano for that song" } });

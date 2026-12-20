@@ -44,8 +44,9 @@
  *   TIMING_BUDGET_MINUTES default 6  (one forced-alignment call, or a listening
  *                         model's one call per minute of song)
  *   PITCH_BUDGET_MINUTES  default 10 (one pitch call)
- *   PIANO_BUDGET_MINUTES  default 10 (one piano call and the mux after it; past
- *                         it the song finishes without a piano version)
+ *   PIANO_BUDGET_MINUTES  default 10 (one piano version, made after its song is
+ *                         done: the call, the waits while the service is busy,
+ *                         and the mux; past it the song keeps no piano version)
  *   VIDEO_MAX_HEIGHT    default 240
  *   YT_DLP_BIN / FFMPEG_BIN / FFPROBE_BIN   defaults yt-dlp / ffmpeg / ffprobe
  *   YT_DLP_CLIENTS      default default,android,ios,web_safari
@@ -159,6 +160,9 @@ async function main(): Promise<void> {
     timingBudgetMs: number("TIMING_BUDGET_MINUTES", 6) * 60_000,
     pitchBudgetMs: number("PITCH_BUDGET_MINUTES", 10) * 60_000,
     pianoBudgetMs: number("PIANO_BUDGET_MINUTES", 10) * 60_000,
+    // A cover takes minutes, so asking a busy piano service again any sooner
+    // only adds refusals to its log.
+    pianoRetryMs: 15_000,
   };
   const pianoUrl = optional("PIANO_URL");
   const pianoSecret = optional("PIANO_SECRET");
@@ -232,6 +236,8 @@ async function main(): Promise<void> {
   if (recovered.interrupted > 0) log(`boot: failed the ${recovered.interrupted} songs a previous process left mid-flight`);
   if (recovered.strays > 0) log(`boot: dropped the ${recovered.strays} folders no song claims`);
   if (recovered.lost > 0) log(`boot: forgot the ${recovered.lost} songs whose files are gone`);
+  if (recovered.pianosResumed > 0) log(`boot: resumed the ${recovered.pianosResumed} piano versions a previous process left coming`);
+  if (recovered.pianosDropped > 0) log(`boot: gave up on the ${recovered.pianosDropped} piano versions whose song's files are gone`);
 
   const app = createApp({ jobs, store, maxUploadBytes: limits.maxUploadBytes, corsOrigins, log });
 

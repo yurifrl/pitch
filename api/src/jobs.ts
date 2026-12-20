@@ -12,14 +12,15 @@
  * the environment: no job, request or log line ever holds it.
  */
 
+import { join } from "node:path";
 import { buildSongChart } from "@shared/chart/build";
 import type { SongChart } from "@shared/chart/types";
-import type { PianoClient } from "./clients/piano";
+import { PianoError, type PianoClient } from "./clients/piano";
 import { PitchError, framesOf, type PitchClient } from "./clients/pitch";
 import { TimingError } from "./timing/errors";
 import { timeLyrics } from "./timing/lyrics";
 import { flattenPhrases, type FetchLike, type LyricTimer } from "./timing/types";
-import { DEFAULT_TIMING, TIMING_SERVICES, jobProgress, type ErrorCode, type JobStatus, type JobView, type ProgressStep, type TimingService } from "@shared/contract";
+import { DEFAULT_TIMING, TIMING_SERVICES, jobProgress, type ErrorCode, type JobStatus, type JobView, type PianoState, type ProgressStep, type TimingService } from "@shared/contract";
 import type { SongRow, SongStore } from "./songs";
 
 export type { ErrorCode, JobStatus, JobView } from "@shared/contract";
@@ -44,11 +45,11 @@ export class QueueFullError extends Error {
 }
 
 /** The files a job leaves on the volume, and the name each is served under. */
-export const STORE_FILES = { video: "video.mp4", piano: "piano.mp4", upload: "upload.bin" } as const;
+export const STORE_FILES = { video: "video.mp4", piano: "piano.mp4", upload: "upload.bin", audio: "audio.m4a" } as const;
 
 export type StoreFile = keyof typeof STORE_FILES;
 
-/** The files a finished job serves from the volume. `piano` only when its step made one. */
+/** The files a finished job serves from the volume. `piano` only once it is made. */
 export type ResultName = "video" | "piano";
 
 /** An inclusive slice of a file, already known to be inside it. */
@@ -61,8 +62,8 @@ export interface ByteRange {
  * Where a job's files live.
  *
  * One folder per job id. The fetcher writes `video.mp4` and the audio it cut
- * there, the muxer writes `piano.mp4` beside them, and the app reads them back
- * by name. The chart is not one of them: it is a column on the song's row, so
+ * (`audio.m4a`) there, the muxer writes `piano.mp4` beside them once the song
+ * is done, and the app reads them back by name. The chart is not one of them: it is a column on the song's row, so
  * a restart keeps it.
  * Removing a job's files is one call, the same whether it failed, was cancelled
  * or expired.
@@ -72,7 +73,7 @@ export interface FileStore {
   dir(id: string): string;
   put(id: string, file: StoreFile, body: string | Uint8Array | Blob): Promise<void>;
   /** The file's size, or null when there is no such file. */
-  stat(id: string, name: ResultName): Promise<{ size: number } | null>;
+  stat(id: string, name: StoreFile): Promise<{ size: number } | null>;
   read(id: string, name: ResultName, range?: ByteRange): Promise<Uint8Array>;
   remove(id: string): Promise<void>;
   /** Every job folder on the volume, by id. Read at boot, against the rows. */
@@ -131,8 +132,13 @@ export interface Limits {
   readonly timingBudgetMs: number;
   /** What the pitch service may take, the same way. */
   readonly pitchBudgetMs: number;
-  /** What the piano cover may take: the service's call and the mux after it. */
+  /**
+   * What one piano version may take, from its turn in the piano queue: the
+   * service's call, the waits while it is busy, and the mux after it.
+   */
   readonly pianoBudgetMs: number;
+  /** How long to wait before asking a busy piano service again. */
+  readonly pianoRetryMs: number;
 }
 
 export interface JobDeps {
@@ -191,6 +197,10 @@ export interface Recovery {
   readonly strays: number;
   /** Done songs whose files are gone, now forgotten. */
   readonly lost: number;
+  /** Pianos a dead process left coming, queued again: the song's audio was still there. */
+  readonly pianosResumed: number;
+  /** Pianos a dead process left coming that cannot be made now, marked as not coming. */
+  readonly pianosDropped: number;
 }
 
 export interface Jobs {
@@ -207,7 +217,7 @@ export interface Jobs {
   read(id: string, name: ResultName, range?: ByteRange): Promise<Uint8Array | null>;
   /** Cancels a queued or running job, or deletes a finished one. */
   remove(id: string): Promise<boolean>;
-  /** Resolves once nothing is queued or running. */
+  /** Resolves once nothing is queued or running, the background pianos included. */
   idle(): Promise<void>;
   /** Deletes every song past its ttl, files included. */
   prune(): Promise<void>;
@@ -220,6 +230,20 @@ export interface Jobs {
 
 /** Raised after a cancel arrived, to unwind the step that was running. */
 class Cancelled extends Error {}
+
+/** Resolves after `ms`, or as soon as `signal` aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done(): void {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done);
+  });
+}
 
 /**
  * A song this process is making: what the request asked for, and the handle
@@ -236,12 +260,32 @@ interface Work {
   reached: ProgressStep;
 }
 
+/**
+ * A done song's piano version, waiting for its turn or being made. The piano
+ * service plays one song at a time, so the pianos form a queue of their own,
+ * behind no song and in front of none: a song is singable before its piano
+ * starts.
+ */
+interface PianoWork {
+  readonly id: string;
+  /** The audio the song was made from, in its folder. */
+  readonly audioPath: string;
+  readonly cancel: AbortController;
+  /** The song was deleted: nothing about it may be written any more. */
+  cancelled: boolean;
+  /** The row says how it ended (or the watchdog said it), so nothing else does. */
+  settled: boolean;
+}
+
 export function createJobs(deps: JobDeps): Jobs {
   /** Only the songs this process is making: the queued ones and the running one. */
   const live = new Map<string, Work>();
   const pending: Work[] = [];
   const waiters: Array<() => void> = [];
   let running: Work | null = null;
+  /** The pianos waiting for the service, and the one it is playing. */
+  const pianos: PianoWork[] = [];
+  let playing: PianoWork | null = null;
 
   function view(row: SongRow): JobView {
     const files =
@@ -249,7 +293,7 @@ export function createJobs(deps: JobDeps): Jobs {
         ? {
             video: `/songs/${row.id}/video`,
             chart: `/songs/${row.id}/chart`,
-            ...(row.piano ? { piano: `/songs/${row.id}/piano` } : {}),
+            ...(row.piano === "ready" ? { piano: `/songs/${row.id}/piano` } : {}),
           }
         : undefined;
     return {
@@ -260,6 +304,7 @@ export function createJobs(deps: JobDeps): Jobs {
       duration: row.duration,
       ...(row.error === null ? {} : { error: row.error }),
       ...(files === undefined ? {} : { files }),
+      ...(files === undefined || row.piano === null ? {} : { piano: row.piano }),
     };
   }
 
@@ -271,14 +316,19 @@ export function createJobs(deps: JobDeps): Jobs {
     return row.finishedAt !== null && deps.now() - row.createdAt >= deps.limits.ttlMs;
   }
 
-  /** Forget a song, row and files; never called for the one that is running. */
+  /** Forget a song, row and files, and stop its piano; never called for the one that is running. */
   async function drop(id: string): Promise<void> {
+    stopPiano(id);
     await deps.songs.remove(id);
     await deps.store.remove(id).catch(() => {});
   }
 
+  function busy(): boolean {
+    return running !== null || pending.length > 0 || playing !== null || pianos.length > 0;
+  }
+
   function settle(): void {
-    if (running !== null || pending.length > 0) return;
+    if (busy()) return;
     for (const wake of waiters.splice(0)) wake();
   }
 
@@ -316,10 +366,11 @@ export function createJobs(deps: JobDeps): Jobs {
     }
     running = work;
     // Every step's budget, plus the download they all wait on: past that the
-    // job cannot finish, whether the call is hung or a tool never exited.
+    // job cannot finish, whether the call is hung or a tool never exited. The
+    // piano is not one of them: it is made after the song is done.
     const watchdog = setTimeout(
       () => abandon(work),
-      deps.limits.fetchBudgetMs + deps.limits.timingBudgetMs + deps.limits.pitchBudgetMs + deps.limits.pianoBudgetMs,
+      deps.limits.fetchBudgetMs + deps.limits.timingBudgetMs + deps.limits.pitchBudgetMs,
     );
     watchdog.unref();
     void run(work).finally(() => {
@@ -346,28 +397,6 @@ export function createJobs(deps: JobDeps): Jobs {
     /** The step's own ceiling, or the whole job's when the owner cancels. */
     function budget(ms: number): AbortSignal {
       return AbortSignal.any([work.cancel.signal, AbortSignal.timeout(ms)]);
-    }
-
-    /**
-     * The piano cover, laid under the video. It is an extra: anything that goes
-     * wrong here costs the song its piano and nothing else, so it is logged on
-     * one line and the job goes on. Only a cancel unwinds past it.
-     */
-    async function piano(service: PianoClient, audioPath: string): Promise<boolean> {
-      try {
-        const signal = budget(deps.limits.pianoBudgetMs);
-        const cover = await service.piano({ path: audioPath }, signal);
-        checkCancelled();
-        await deps.muxPiano({ dir: deps.store.dir(id), piano: cover, signal });
-        checkCancelled();
-        if ((await deps.store.stat(id, "piano")) === null) throw new Error("the muxer wrote no file");
-        return true;
-      } catch (error) {
-        if (work.cancelled) throw error;
-        const reason = (error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, " | ");
-        deps.log(`job ${id}: no piano: ${clip(reason)}`);
-        return false;
-      }
     }
 
     try {
@@ -416,15 +445,7 @@ export function createJobs(deps: JobDeps): Jobs {
       const answer = await deps.pitch.pitch({ path: fetched.audioPath }, budget(deps.limits.pitchBudgetMs));
       checkCancelled();
 
-      // The piano is made inside `building`, not in a step of its own: every
-      // installed app checks `status` against the closed list in the contract,
-      // so a step it does not know would fail the import it is following.
       await step("building");
-      if (deps.piano !== undefined) {
-        deps.log(`job ${id}: playing the song on a piano`);
-        if (await piano(deps.piano, fetched.audioPath)) await deps.songs.update(id, { piano: true });
-        checkCancelled();
-      }
 
       const chart: SongChart = buildSongChart({
         source: { id, title, duration: fetched.duration },
@@ -440,15 +461,19 @@ export function createJobs(deps: JobDeps): Jobs {
       checkCancelled();
 
       // The chart and the step that owns it land together: a song is done only
-      // with the chart the app will ask for next.
+      // with the chart the app will ask for next. Its piano comes after, in the
+      // background: `piano` on the job says whether to wait for it.
       work.reached = "done";
       await deps.songs.update(id, {
         chart: `${JSON.stringify(chart, null, 2)}\n`,
         status: "done",
         reached: "done",
+        piano: deps.piano === undefined ? "none" : "coming",
         finishedAt: deps.now(),
       });
       deps.log(`job ${id}: done, ${chart.phrases.length} phrases`);
+      // A delete that landed while the row was written took the song already.
+      if (deps.piano !== undefined && !work.cancelled) queuePiano(id, fetched.audioPath);
     } catch (error) {
       // A cancel took the row away already; only the folder is left to go.
       if (work.cancelled) {
@@ -464,6 +489,108 @@ export function createJobs(deps: JobDeps): Jobs {
     } finally {
       work.settled = true;
       live.delete(id);
+    }
+  }
+
+  /** Puts a done song's piano behind the ones already waiting: the service plays one at a time. */
+  function queuePiano(id: string, audioPath: string): void {
+    pianos.push({ id, audioPath, cancel: new AbortController(), cancelled: false, settled: false });
+    pumpPiano();
+  }
+
+  /**
+   * Stops a song's piano, waiting or playing: the song is being deleted, and
+   * its row and folder go with it. A playing one unwinds at its next
+   * checkpoint and frees the service's turn then.
+   */
+  function stopPiano(id: string): void {
+    const work = playing?.id === id ? playing : pianos.find((waiting) => waiting.id === id);
+    if (work === undefined) return;
+    work.cancelled = true;
+    work.cancel.abort();
+    const at = pianos.indexOf(work);
+    if (at >= 0) pianos.splice(at, 1);
+  }
+
+  function pumpPiano(): void {
+    if (playing !== null || deps.piano === undefined) return;
+    const work = pianos.shift();
+    if (work === undefined) {
+      settle();
+      return;
+    }
+    playing = work;
+    const service = deps.piano;
+    // Its budget, and a little more for the call to notice: a port that never
+    // answers its signal costs that song its piano, not the pianos behind it.
+    const watchdog = setTimeout(() => {
+      if (work.settled || work.cancelled) return;
+      work.settled = true;
+      work.cancel.abort();
+      deps.log(`job ${work.id}: no piano: it took longer than its budget allows`);
+      void deps.songs.update(work.id, { piano: "none" }).catch(() => {});
+      if (playing !== work) return;
+      playing = null;
+      pumpPiano();
+    }, deps.limits.pianoBudgetMs + PIANO_GRACE_MS);
+    watchdog.unref();
+    void play(work, service).finally(() => {
+      clearTimeout(watchdog);
+      if (playing !== work) return;
+      playing = null;
+      pumpPiano();
+    });
+  }
+
+  /**
+   * The piano cover, laid under the video. It is an extra: anything that goes
+   * wrong here costs the song its piano and nothing else, so it is logged on
+   * one line and the row says `none`. A delete stops it and leaves nothing.
+   */
+  async function play(work: PianoWork, service: PianoClient): Promise<void> {
+    const { id } = work;
+    const signal = AbortSignal.any([work.cancel.signal, AbortSignal.timeout(deps.limits.pianoBudgetMs)]);
+    let outcome: PianoState = "none";
+    try {
+      deps.log(`job ${id}: playing the song on a piano`);
+      const cover = await coverOf(service, work.audioPath, signal);
+      if (work.cancelled) throw new Cancelled();
+      await deps.muxPiano({ dir: deps.store.dir(id), piano: cover, signal });
+      if (work.cancelled) throw new Cancelled();
+      if ((await deps.store.stat(id, "piano")) === null) throw new Error("the muxer wrote no file");
+      outcome = "ready";
+    } catch (error) {
+      if (work.cancelled) {
+        // The delete took the row and the folder; a mux that finished after it
+        // wrote into a folder that must not come back.
+        await deps.store.remove(id).catch(() => {});
+        return;
+      }
+      if (!work.settled) {
+        const reason = (error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, " | ");
+        deps.log(`job ${id}: no piano: ${clip(reason)}`);
+      }
+    }
+    if (work.settled) return;
+    work.settled = true;
+    await deps.songs.update(id, { piano: outcome }).catch(() => {});
+  }
+
+  /**
+   * The cover from the service. It plays one song at a time and answers 503
+   * while it is busy (another server's song, or a request a dead process left
+   * it) or still loading its model; that is waited out within the budget, and
+   * the last refusal is what the log line says when the budget runs out.
+   */
+  async function coverOf(service: PianoClient, audioPath: string, signal: AbortSignal): Promise<Uint8Array> {
+    for (;;) {
+      try {
+        return await service.piano({ path: audioPath }, signal);
+      } catch (error) {
+        if (!(error instanceof PianoError && error.status === 503) || signal.aborted) throw error;
+        await pause(deps.limits.pianoRetryMs, signal);
+        if (signal.aborted) throw error;
+      }
     }
   }
 
@@ -538,12 +665,13 @@ export function createJobs(deps: JobDeps): Jobs {
     },
 
     idle() {
-      if (running === null && pending.length === 0) return Promise.resolve();
+      if (!busy()) return Promise.resolve();
       return new Promise<void>((resolve) => waiters.push(resolve));
     },
 
     async prune() {
       const gone = await deps.songs.expire(deps.now() - deps.limits.ttlMs);
+      for (const id of gone) stopPiano(id);
       await Promise.all(gone.map((id) => deps.store.remove(id).catch(() => {})));
     },
 
@@ -559,7 +687,24 @@ export function createJobs(deps: JobDeps): Jobs {
       await Promise.all(strays.map((id) => deps.store.remove(id).catch(() => {})));
 
       const lost = await deps.songs.forgetLost(folders);
-      return { interrupted: interrupted.length, strays: strays.length, lost };
+
+      // A done song whose piano a dead process was making is resumed when its
+      // folder still holds the audio and the video the piano is made from (a
+      // volume that outlives the pod), and is told it will get none when not.
+      // Every song left here has its folder: `forgetLost` took the rest.
+      let pianosResumed = 0;
+      let pianosDropped = 0;
+      for (const id of await deps.songs.pianosComing()) {
+        const whole = (await deps.store.stat(id, "audio")) !== null && (await deps.store.stat(id, "video")) !== null;
+        if (deps.piano !== undefined && whole) {
+          queuePiano(id, join(deps.store.dir(id), STORE_FILES.audio));
+          pianosResumed += 1;
+        } else {
+          await deps.songs.update(id, { piano: "none" });
+          pianosDropped += 1;
+        }
+      }
+      return { interrupted: interrupted.length, strays: strays.length, lost, pianosResumed, pianosDropped };
     },
   };
 }
@@ -580,6 +725,9 @@ export function describe(error: unknown, step: JobStatus): { code: ErrorCode; me
     step === "pitch" ? "pitch_failed" : step === "timing" ? "elevenlabs_failed" : step === "fetching" ? "youtube_unavailable" : "internal";
   return { code: fallback, message: clip(error instanceof Error ? error.message : String(error)) };
 }
+
+/** What a piano's watchdog allows past its budget, for a call that does answer its signal to unwind. */
+const PIANO_GRACE_MS = 1_000;
 
 /** Long enough to recognise a failure in the app, short enough to show. */
 const MESSAGE_LIMIT = 400;

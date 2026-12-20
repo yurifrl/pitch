@@ -11,7 +11,7 @@
  * clock the pipeline was handed stays the only clock in the service.
  */
 
-import type { ErrorCode, JobStatus, ProgressStep, TimingService } from "@shared/contract";
+import type { ErrorCode, JobStatus, PianoState, ProgressStep, TimingService } from "@shared/contract";
 import type { Queryable } from "./core/db";
 
 /** A song the server has been asked to make, before anything is known about it. */
@@ -34,7 +34,8 @@ export interface SongRow {
   readonly title: string | null;
   /** Seconds. */
   readonly duration: number | null;
-  readonly piano: boolean;
+  /** Where its piano version stands; null until the song is done. */
+  readonly piano: PianoState | null;
   readonly error: { readonly code: ErrorCode; readonly message: string } | null;
   readonly createdAt: number;
   /** When the song stopped, done or failed; null while it still has work. */
@@ -47,7 +48,7 @@ export interface SongPatch {
   readonly reached?: ProgressStep;
   readonly title?: string | null;
   readonly duration?: number | null;
-  readonly piano?: boolean;
+  readonly piano?: PianoState | null;
   readonly error?: { readonly code: ErrorCode; readonly message: string } | null;
   readonly finishedAt?: number | null;
   /** The chart as the pipeline built it, byte for byte. */
@@ -77,13 +78,19 @@ export interface SongStore {
    * one promises a file nobody can serve. Returns how many went.
    */
   forgetLost(folders: readonly string[]): Promise<number>;
+  /**
+   * Every done song whose piano is still `coming`. Called once at boot: the
+   * process that was making those pianos is gone, so each is resumed or given
+   * up on.
+   */
+  pianosComing(): Promise<string[]>;
   /** Delete every stopped song asked for before `before`. Returns their ids. */
   expire(before: number): Promise<string[]>;
 }
 
 /** The columns `SongRow` is read from; the chart is asked for by itself. */
 const COLUMNS =
-  "id, status, reached, title, duration, piano, error_code, error_message, created_at, finished_at";
+  "id, status, reached, title, duration, piano_state, error_code, error_message, created_at, finished_at";
 
 /** The column each patch field writes, in the order `update` builds its set list. */
 const PATCH_COLUMNS: Record<keyof SongPatch, string> = {
@@ -91,7 +98,7 @@ const PATCH_COLUMNS: Record<keyof SongPatch, string> = {
   reached: "reached",
   title: "title",
   duration: "duration",
-  piano: "piano",
+  piano: "piano_state",
   error: "error_code",
   finishedAt: "finished_at",
   chart: "chart",
@@ -103,7 +110,7 @@ interface Row {
   reached: ProgressStep;
   title: string | null;
   duration: number | null;
-  piano: boolean;
+  piano_state: PianoState | null;
   error_code: ErrorCode | null;
   error_message: string | null;
   created_at: Date;
@@ -117,7 +124,7 @@ function toSong(row: Row): SongRow {
     reached: row.reached,
     title: row.title,
     duration: row.duration,
-    piano: row.piano,
+    piano: row.piano_state,
     error: row.error_code === null || row.error_message === null ? null : { code: row.error_code, message: row.error_message },
     createdAt: row.created_at.getTime(),
     finishedAt: row.finished_at === null ? null : row.finished_at.getTime(),
@@ -207,6 +214,11 @@ export function pgSongs(db: Queryable): SongStore {
         [folders],
       );
       return rowCount ?? 0;
+    },
+
+    async pianosComing() {
+      const { rows } = await db.query<{ id: string }>("select id from songs where status = 'done' and piano_state = 'coming'");
+      return rows.map((row) => row.id);
     },
 
     async expire(before) {

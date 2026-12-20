@@ -243,43 +243,50 @@ describe.skipIf(!DB_READY)("a call that never comes back", () => {
   });
 });
 
-describe.skipIf(!DB_READY)("the piano, made inside building", () => {
-  test("walks the contract's steps in order, making the piano inside building, and names it once made", async () => {
-    let jobs: Jobs | null = null;
-    const seen: JobView[] = [];
-    const look = async (): Promise<void> => {
-      const view = await jobs?.get(SONG);
-      if (view !== null && view !== undefined) seen.push(view);
-    };
-    const fixture = await fixturePitch();
-    const fake = await harness({
-      fetchSong: async () => {
-        await look();
-        return { audioPath: "audio.m4a", title: "Fixture song", duration: 2 };
-      },
-      timers: { elevenlabs: timerThat(async () => (await look(), laTiming())) },
-      pitch: { ...fixture, pitch: async (audio, signal) => (await look(), fixture.pitch(audio, signal)) },
-      piano: fakePiano(async () => (await look(), PIANO_COVER)),
-    });
-    jobs = fake.jobs;
-    await look();
-    await fake.jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
-    await look();
-    await fake.jobs.idle();
-    await look();
+/** A promise to hold a fake on, and the hand that lets it go. */
+function gate(): { readonly wait: Promise<void>; readonly open: () => void } {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  return { wait: promise, open: () => resolve() };
+}
 
-    const walked = seen.map((view) => view.status).filter((status, at, all) => all[at - 1] !== status);
-    expect(walked).toEqual(["queued", "fetching", "timing", "pitch", "building", "done"]);
-    // Installed apps check `status` against this exact list and reject a job
-    // view with anything else, so a run with a piano may never report more.
-    const ORIGINAL = ["queued", "fetching", "timing", "pitch", "building", "done", "failed"];
-    for (const view of seen) expect(ORIGINAL).toContain(view.status);
-    for (const view of seen) expect(view.progress).toBe(jobProgress(view.status as Parameters<typeof jobProgress>[0]));
-    expect(seen.map((view) => view.progress)).toEqual([...seen.map((view) => view.progress)].sort((a, b) => a - b));
-    expect(seen.filter((view) => view.status !== "done").every((view) => view.files === undefined)).toBe(true);
-    expect(seen.at(-1)?.files).toEqual({ video: `/songs/${SONG}/video`, chart: `/songs/${SONG}/chart`, piano: `/songs/${SONG}/piano` });
-    expect(fake.store.files.get(`${SONG}/${STORE_FILES.piano}`)).toEqual(PIANO_COVER);
+/** The service's own refusal while it plays another song. */
+function busy(): PianoError {
+  return new PianoError(503, "piano: the service refused the song (HTTP 503)", '{"detail":"the piano is busy with another song"}');
+}
+
+describe.skipIf(!DB_READY)("the piano, made after the song is done", () => {
+  test("a song is done and singable before its piano exists, and the view says one is coming", async () => {
+    const started = gate();
+    const release = gate();
+    const fake = await harness({
+      piano: fakePiano(async () => {
+        started.open();
+        await release.wait;
+        return PIANO_COVER;
+      }),
+    });
+    await fake.jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await started.wait;
+
+    // The piano is playing, and the song is already done with its chart.
+    const early = await fake.jobs.get(SONG);
+    expect(early).toMatchObject({ status: "done", progress: 1, piano: "coming" });
+    expect(early?.files).toEqual({ video: `/songs/${SONG}/video`, chart: `/songs/${SONG}/chart` });
+    expect(await fake.songs.chart(SONG)).not.toBeNull();
+    expect(await fake.jobs.stat(SONG, "piano")).toBeNull();
+    expect(fake.logs).toContain(`job ${SONG}: done, 2 phrases`);
+
+    release.open();
+    await fake.jobs.idle();
+
+    // Later it says ready, names the file, and serves it.
+    const late = await fake.jobs.get(SONG);
+    expect(late).toMatchObject({ status: "done", piano: "ready" });
+    expect(late?.files).toEqual({ video: `/songs/${SONG}/video`, chart: `/songs/${SONG}/chart`, piano: `/songs/${SONG}/piano` });
+    expect(await fake.jobs.read(SONG, "piano")).toEqual(PIANO_COVER);
     expect(fake.logs).toContain(`job ${SONG}: playing the song on a piano`);
+    // The order the log tells: the song first, its piano after.
+    expect(fake.logs.indexOf(`job ${SONG}: done, 2 phrases`)).toBeLessThan(fake.logs.indexOf(`job ${SONG}: playing the song on a piano`));
   });
 
   test("reports only the statuses old apps know, whether the piano is made or not", async () => {
@@ -289,27 +296,41 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
     const ORIGINAL: readonly string[] = ["queued", "fetching", "timing", "pitch", "building", "done", "failed"];
     for (const outcome of ["made", "refused"] as const) {
       let jobs: Jobs | null = null;
-      const seen: string[] = [];
+      const seen: JobView[] = [];
+      const look = async (): Promise<void> => {
+        const view = await jobs?.get(SONG);
+        if (view !== null && view !== undefined) seen.push(view);
+      };
+      const fixture = await fixturePitch();
       const fake = await harness({
+        fetchSong: async () => (await look(), { audioPath: "audio.m4a", title: "Fixture song", duration: 2 }),
+        timers: { elevenlabs: timerThat(async () => (await look(), laTiming())) },
+        pitch: { ...fixture, pitch: async (audio, signal) => (await look(), fixture.pitch(audio, signal)) },
         piano: fakePiano(async () => {
-          seen.push((await jobs?.get(SONG))?.status ?? "gone");
-          if (outcome === "refused") throw new PianoError(503, "piano: the service refused the song (HTTP 503)");
+          await look();
+          if (outcome === "refused") throw new PianoError(500, "piano: the service refused the song (HTTP 500)");
           return PIANO_COVER;
         }),
         muxPiano: async (input) => {
-          seen.push((await jobs?.get(SONG))?.status ?? "gone");
+          await look();
           await memoryMuxer(fake.store)(input);
         },
       });
       jobs = fake.jobs;
       await fake.jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
-      seen.push((await fake.jobs.get(SONG))?.status ?? "gone");
+      await look();
       await fake.jobs.idle();
-      seen.push((await fake.jobs.get(SONG))?.status ?? "gone");
+      await look();
 
-      expect(seen.filter((status) => !ORIGINAL.includes(status))).toEqual([]);
-      expect(seen.at(-1)).toBe("done");
-      expect(seen.slice(1, -1)).toEqual(outcome === "made" ? ["building", "building"] : ["building"]);
+      const walked = seen.map((view) => view.status).filter((status, at, all) => all[at - 1] !== status);
+      expect(walked).toEqual(["queued", "fetching", "timing", "pitch", "done"]);
+      for (const view of seen) expect(ORIGINAL).toContain(view.status);
+      for (const view of seen) expect(view.progress).toBe(jobProgress(view.status as Parameters<typeof jobProgress>[0]));
+      expect(seen.filter((view) => view.status !== "done").every((view) => view.files === undefined && view.piano === undefined)).toBe(true);
+      // The piano is asked for, and muxed, only once the song is done.
+      expect(seen.filter((view) => view.status === "done").map((view) => view.piano)).toEqual(
+        outcome === "made" ? ["coming", "coming", "ready"] : ["coming", "none"],
+      );
     }
   });
 
@@ -329,8 +350,8 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
   const failures: Array<[string, () => Promise<Partial<Parameters<typeof harness>[0]>>, string]> = [
     [
       "the service refuses",
-      async () => ({ piano: fakePiano(() => Promise.reject(new PianoError(503, "piano: the service refused the song (HTTP 503)", '{"detail":"the piano is busy with another song"}'))) }),
-      'no piano: piano: the service refused the song (HTTP 503) | {"detail":"the piano is busy with another song"}',
+      async () => ({ piano: fakePiano(() => Promise.reject(new PianoError(422, "piano: the service refused the song (HTTP 422)", '{"detail":"not audio"}'))) }),
+      'no piano: piano: the service refused the song (HTTP 422) | {"detail":"not audio"}',
     ],
     ["the service is down", async () => ({ piano: fakePiano(() => Promise.reject(new TypeError("fetch failed"))) }), "no piano: fetch failed"],
     [
@@ -339,10 +360,15 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
       "no piano: ffmpeg could not lay the piano under the video: boom",
     ],
     ["the muxer writes nothing", async () => ({ muxPiano: (async () => {}) satisfies PianoMuxer }), "no piano: the muxer wrote no file"],
+    [
+      "the service stays busy past the budget",
+      async () => ({ limits: { ...LIMITS, pianoBudgetMs: 30 }, piano: fakePiano(() => Promise.reject(busy())) }),
+      'no piano: piano: the service refused the song (HTTP 503) | {"detail":"the piano is busy with another song"}',
+    ],
   ];
 
   for (const [what, deps, line] of failures) {
-    test(`a song still ends done, without a piano, when ${what}`, async () => {
+    test(`a song stays done, and says no piano is coming, when ${what}`, async () => {
       const { jobs, store, logs } = await harness(await deps());
       await jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
       await jobs.idle();
@@ -351,12 +377,54 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
       expect(view?.status).toBe("done");
       expect(view?.progress).toBe(1);
       expect(view?.error).toBeUndefined();
+      expect(view?.piano).toBe("none");
       expect(view?.files).toEqual({ video: `/songs/${SONG}/video`, chart: `/songs/${SONG}/chart` });
       expect(store.files.has(`${SONG}/${STORE_FILES.piano}`)).toBe(false);
       expect(logs.filter((entry) => entry.includes("no piano"))).toEqual([`job ${SONG}: ${line}`]);
       expect(logs).toContain(`job ${SONG}: done, 2 phrases`);
     });
   }
+
+  test("a busy service is asked again until it is free, and the piano still comes", async () => {
+    let asked = 0;
+    const { jobs, logs } = await harness({
+      piano: fakePiano(async () => {
+        asked += 1;
+        if (asked < 3) throw busy();
+        return PIANO_COVER;
+      }),
+    });
+    await jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await jobs.idle();
+
+    expect(asked).toBe(3);
+    expect((await jobs.get(SONG))?.piano).toBe("ready");
+    expect(logs.some((entry) => entry.includes("no piano"))).toBe(false);
+  });
+
+  test("two songs finishing close together both get a piano, one at a time", async () => {
+    const [first, second] = [songId("p1"), songId("p2")];
+    let playing = 0;
+    let most = 0;
+    const { jobs } = await harness({
+      // The service as it is: one song at a time, and 503 to a second.
+      piano: fakePiano(async () => {
+        if (playing > 0) throw busy();
+        playing += 1;
+        most = Math.max(most, playing);
+        await Bun.sleep(20);
+        playing -= 1;
+        return PIANO_COVER;
+      }),
+    });
+    await jobs.create(first, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await jobs.create(second, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await jobs.idle();
+
+    expect(most).toBe(1);
+    expect((await jobs.get(first))?.piano).toBe("ready");
+    expect((await jobs.get(second))?.piano).toBe("ready");
+  });
 
   test("a piano that runs out of its budget costs only the piano", async () => {
     const seen: { signal?: AbortSignal } = {};
@@ -375,33 +443,88 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
     expect(seen.signal?.aborted).toBe(true);
     const view = await jobs.get(SONG);
     expect(view?.status).toBe("done");
+    expect(view?.piano).toBe("none");
     expect(view?.files?.piano).toBeUndefined();
   });
 
-  test("a cancel during the piano still stops the song and takes its files", async () => {
-    const seen: { signal?: AbortSignal } = {};
-    const { jobs, store, logs } = await harness({
-      piano: fakePiano(async (_audio, signal) => {
-        seen.signal = signal;
-        // The delete is awaited here rather than left in flight: `idle()` knows
-        // about the run, not about a request the owner made against it. The
-        // call then fails the way an aborted request to the service fails.
-        await jobs.remove(SONG);
-        throw new Error("aborted");
+  test("a piano that never answers is given up on, and the next song's piano still comes", async () => {
+    const second = songId("j2");
+    let asked = 0;
+    const { jobs, logs } = await harness({
+      limits: { ...LIMITS, pianoBudgetMs: 5 },
+      // The first cover ignores its signal for good; the second is a normal one.
+      piano: fakePiano(() => {
+        asked += 1;
+        return asked === 1 ? Promise.withResolvers<Uint8Array>().promise : Promise.resolve(PIANO_COVER);
       }),
     });
     await jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await jobs.create(second, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
     await jobs.idle();
 
-    expect(seen.signal?.aborted).toBe(true);
-    expect(await jobs.get(SONG)).toBeNull();
-    expect(store.files.size).toBe(0);
-    expect(logs.some((entry) => entry.includes("no piano") || entry.includes("done"))).toBe(false);
+    expect((await jobs.get(SONG))?.piano).toBe("none");
+    expect(logs.filter((entry) => entry.includes("no piano"))).toEqual([`job ${SONG}: no piano: it took longer than its budget allows`]);
+    expect((await jobs.get(second))?.piano).toBe("ready");
   });
 
-  test("a cancel that lands while the muxer runs stops the song too", async () => {
+  test("a delete while the piano plays stops it and leaves nothing", async () => {
+    const started = gate();
+    const seen: { signal?: AbortSignal } = {};
     const fake = await harness({
-      // The cancel arrives mid-mux, and the muxer still finishes its file.
+      piano: fakePiano((_audio, signal) => {
+        seen.signal = signal;
+        started.open();
+        const { promise, reject } = Promise.withResolvers<Uint8Array>();
+        signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        return promise;
+      }),
+    });
+    await fake.jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await started.wait;
+    // What an old app does at done: save, then DELETE the job.
+    expect(await fake.jobs.remove(SONG)).toBe(true);
+    await fake.jobs.idle();
+
+    expect(seen.signal?.aborted).toBe(true);
+    expect(await fake.jobs.get(SONG)).toBeNull();
+    expect(await fake.songs.get(SONG)).toBeNull();
+    expect(fake.store.files.size).toBe(0);
+    expect(fake.logs.some((entry) => entry.includes("no piano"))).toBe(false);
+  });
+
+  test("a delete while the piano waits its turn takes it out of the queue unplayed", async () => {
+    const [first, second] = [songId("p1"), songId("p2")];
+    const started = gate();
+    const release = gate();
+    const played: string[] = [];
+    const fake = await harness({
+      fetchSong: async ({ dir }) => ({ audioPath: `${dir}/audio.m4a`, title: "Fixture song", duration: 2 }),
+      piano: fakePiano(async (audio) => {
+        played.push("path" in audio ? audio.path : "?");
+        started.open();
+        await release.wait;
+        return PIANO_COVER;
+      }),
+    });
+    await fake.jobs.create(first, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await fake.jobs.create(second, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await started.wait;
+    // The first piano holds the service; wait until the second song is done
+    // and its piano queued behind it.
+    while ((await fake.jobs.get(second))?.status !== "done") await Bun.sleep(1);
+    await fake.jobs.remove(second);
+    release.open();
+    await fake.jobs.idle();
+
+    expect(played).toEqual([`/songs/${first}/audio.m4a`]);
+    expect((await fake.jobs.get(first))?.piano).toBe("ready");
+    expect(await fake.jobs.get(second)).toBeNull();
+    expect([...fake.store.files.keys()]).toEqual([`${first}/${STORE_FILES.piano}`]);
+  });
+
+  test("a delete that lands while the muxer runs leaves nothing either", async () => {
+    const fake = await harness({
+      // The delete arrives mid-mux, and the muxer still finishes its file.
       muxPiano: async (input) => {
         await fake.jobs.remove(SONG);
         await memoryMuxer(fake.store)(input);
@@ -412,10 +535,10 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
 
     expect(await fake.jobs.get(SONG)).toBeNull();
     expect(fake.store.files.size).toBe(0);
-    expect(fake.logs.some((entry) => entry.includes("done"))).toBe(false);
+    expect(fake.logs.some((entry) => entry.includes("no piano"))).toBe(false);
   });
 
-  test("a server with no piano service skips it quietly, and every song still ends done", async () => {
+  test("a server with no piano service says none is coming, quietly", async () => {
     let muxed = 0;
     const fake = await harness({
       piano: undefined,
@@ -429,6 +552,7 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
 
     const view = await fake.jobs.get(SONG);
     expect(view?.status).toBe("done");
+    expect(view?.piano).toBe("none");
     expect(view?.files).toEqual({ video: `/songs/${SONG}/video`, chart: `/songs/${SONG}/chart` });
     expect(await fake.songs.chart(SONG)).not.toBeNull();
     expect(muxed).toBe(0);
@@ -442,15 +566,13 @@ describe.skipIf(!DB_READY)("the piano, made inside building", () => {
     expect((await harness()).jobs.piano).toBe(true);
   });
 
-  test("the watchdog counts the piano's budget", async () => {
-    // Every other budget is spent at once; a piano that answers a little later
-    // must still find its job alive, because its own budget is part of the sum.
-    // The watchdog is a real timer inside `createJobs`, so only a real wait of
-    // its own can tell a sum that includes the piano from one that does not.
+  test("the song's watchdog leaves the piano's budget out: the piano no longer holds the song", async () => {
+    // The piano takes longer than every song budget put together; were it still
+    // part of the song, the watchdog would fail the song under it.
     const { jobs } = await harness({
-      limits: { ...LIMITS, fetchBudgetMs: 1, timingBudgetMs: 1, pitchBudgetMs: 1, pianoBudgetMs: 200 },
+      limits: { ...LIMITS, fetchBudgetMs: 50, timingBudgetMs: 50, pitchBudgetMs: 50, pianoBudgetMs: 1_000 },
       piano: fakePiano(async () => {
-        await Bun.sleep(30);
+        await Bun.sleep(200);
         return PIANO_COVER;
       }),
     });

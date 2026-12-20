@@ -53,6 +53,7 @@ export const LIMITS: Limits = {
   timingBudgetMs: 3 * 60_000,
   pitchBudgetMs: 10 * 60_000,
   pianoBudgetMs: 10 * 60_000,
+  pianoRetryMs: 5,
 };
 
 /**
@@ -156,7 +157,7 @@ export function memoryStore(): MemoryStore {
             : new Uint8Array(await body.arrayBuffer());
       files.set(keyOf(id, file), bytes);
     },
-    async stat(id, file: ResultName) {
+    async stat(id, file: StoreFile) {
       const bytes = files.get(keyOf(id, file));
       return bytes === undefined ? null : { size: bytes.byteLength };
     },

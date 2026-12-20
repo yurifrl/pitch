@@ -33,7 +33,7 @@ export function diskStore(root: string): FileStore {
       await Bun.write(pathOf(id, file), body);
     },
 
-    async stat(id, name: ResultName) {
+    async stat(id, name: StoreFile) {
       try {
         const found = await stat(pathOf(id, name));
         return { size: found.size };
