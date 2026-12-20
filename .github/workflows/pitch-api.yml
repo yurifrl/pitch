@@ -35,6 +35,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    # The server suite owns a throwaway database on this Postgres and applies
+    # the migrations into it itself, so the service starts empty. The flag on
+    # the step below makes an unreachable Postgres fail the job instead of
+    # quietly skipping the tests that need one.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -60,6 +77,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Run the suites
+        env:
+          PITCH_TEST_PG_BASE: postgres://postgres:postgres@localhost:5432
+          PITCH_REQUIRE_TEST_DB: '1'
         run: |
           cd shared && bun test
           cd ../api && bun test

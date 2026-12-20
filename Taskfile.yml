@@ -1,5 +1,10 @@
 version: "3"
 
+vars:
+  # The dev Postgres is docker-compose.yml's and its port is fixed at 55433,
+  # so there is nothing to look for; `DATABASE_URL=... task dev:api` still wins.
+  DEV_DATABASE_URL: '{{.DATABASE_URL | default "postgres://postgres:postgres@localhost:55433/pitch_dev"}}'
+
 tasks:
   envs:op:
     desc: Process .env.op with 1Password CLI and output to .env
@@ -14,6 +19,25 @@ tasks:
       - cd shared && bun install
       - cd api && bun install
       - cd client && bun install
+
+  # The database: docker-compose.yml's Postgres, dev only, on :55433. There is
+  # no init script and no seed — the server applies its own migrations at boot,
+  # and the suite's preload builds its throwaway database the same way.
+
+  db:up:
+    desc: Start the dev Postgres on :55433 (`task db:down` stops it)
+    cmds:
+      - docker compose up postgres
+
+  db:down:
+    desc: Stop the dev Postgres (the data stays in the pitch-postgres-data volume)
+    cmds:
+      - docker compose down
+
+  db:psql:
+    desc: Open psql on the dev database (through the container, so the host needs no client)
+    cmds:
+      - docker compose exec postgres psql -U postgres -d pitch_dev
 
   # Local development: the note service, the song server and the client, each in
   # its own terminal. The two services read their secrets from .env
@@ -30,11 +54,12 @@ tasks:
       - .venv/bin/python -m pitch
 
   dev:api:
-    desc: Run the song server on :8090, talking to the note service on :8000
+    desc: Run the song server on :8090, talking to the note service on :8000 and the dev Postgres on :55433 (`task db:up`)
     dir: api
     dotenv: ['{{.ROOT_DIR}}/.env']
     env:
       PITCH_URL: http://localhost:8000
+      DATABASE_URL: '{{.DEV_DATABASE_URL}}'
       DATA_DIR: '{{.ROOT_DIR}}/out/data'
       PORT: "8090"
       CORS_ORIGINS: http://localhost:8081,http://localhost:8082

@@ -1,0 +1,27 @@
+# Local dev dependency for pitch. DEV ONLY.
+#
+#   postgres  localhost:55433   database=pitch_dev  user=postgres
+#
+# The port is 55433 because budget holds 55432 and syscd-app holds 5432, so
+# all three can run at once. Nothing is mounted in: the server applies its own
+# migrations at boot, so an empty database is the whole of what this hands it.
+name: pitch
+
+services:
+  postgres:
+    image: postgres:18
+    container_name: pitch-postgres
+    ports:
+      - "55433:5432"
+    environment:
+      POSTGRES_DB: pitch_dev
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      # Apple container volumes contain lost+found; init into a subdirectory.
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pitch-postgres-data:/var/lib/postgresql/data
+
+volumes:
+  pitch-postgres-data:
+    name: pitch-postgres-data
