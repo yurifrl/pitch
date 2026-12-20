@@ -3,8 +3,10 @@ import {
   ERROR_CODES,
   JOB_ID_LENGTH,
   JOB_STATUSES,
+  PIANO_STATES,
   isErrorCode,
   isJobId,
+  isPianoState,
   jobProgress,
   newJobId,
   stepAtProgress,
@@ -38,6 +40,14 @@ describe("the phone's contract", () => {
     expect(isJobId("has a space")).toBe(false);
     expect(isJobId("dots.and/sl")).toBe(false);
     expect(isJobId(undefined)).toBe(false);
+  });
+
+  test("says a piano is coming, ready or not coming, and nothing else", () => {
+    expect(PIANO_STATES).toEqual(["coming", "ready", "none"]);
+    for (const state of PIANO_STATES) expect(isPianoState(state)).toBe(true);
+    // A state a newer server adds is not one this app acts on: it reads as absent.
+    expect(isPianoState("queued")).toBe(false);
+    expect(isPianoState(undefined)).toBe(false);
   });
 
   test("ends a job in done or failed, after the four working steps", () => {

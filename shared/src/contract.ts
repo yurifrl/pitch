@@ -125,6 +125,26 @@ export function isTimingService(value: unknown): value is TimingService {
   return typeof value === "string" && (TIMING_SERVICES as readonly string[]).includes(value);
 }
 
+/**
+ * Where a done song's piano version stands, as `JobView.piano`. The piano is
+ * made after the song is `done`, in the background, so a song is singable
+ * without waiting for it:
+ *
+ *   coming  still being made; `files.piano` appears when it is ready
+ *   ready   made, and named in `files.piano`
+ *   none    it will not come: it failed, or the server has no piano service
+ *
+ * A server too old to say leaves the field out, and the app treats the song as
+ * it always did: `files.piano` at `done`, or no piano.
+ */
+export const PIANO_STATES = ["coming", "ready", "none"] as const;
+
+export type PianoState = (typeof PIANO_STATES)[number];
+
+export function isPianoState(value: unknown): value is PianoState {
+  return typeof value === "string" && (PIANO_STATES as readonly string[]).includes(value);
+}
+
 /** What `GET /songs/:id` answers. */
 export interface JobView {
   readonly id: string;
@@ -137,11 +157,13 @@ export interface JobView {
   /**
    * `piano` is the same video with the song's sound replaced by a piano cover
    * of it, same length, so the phone swaps one for the other mid-song. It is
-   * absent when the cover could not be made: a song never fails for it. It is
-   * made during `building`, not in a step of its own: the steps are a closed
+   * absent until the cover is ready, and for good when it could not be made: a
+   * song never fails for it. It has no step of its own: the steps are a closed
    * set every installed app checks, so a new one would fail their imports.
    */
   readonly files?: { readonly video: string; readonly chart: string; readonly piano?: string };
+  /** Only on a `done` song: whether its piano version is coming, ready, or will not come. */
+  readonly piano?: PianoState;
 }
 
 /** The body of every refusal: a request the server turned away, or a route it lacks. */
