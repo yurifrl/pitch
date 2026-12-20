@@ -16,10 +16,19 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import { Pressable, StyleSheet, Text, View, useWindowDimensions, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { canEdit, needsLook, nextUnsure, noteLabel, unsureCount, type EditOp, type SyllableAt } from "../../../shared/src/chart/edit";
-import { layoutPhrase, type PhraseLayout } from "../../../shared/src/chart/layout";
+import {
+  canEdit,
+  layoutPhrase,
+  needsLook,
+  nextUnsure,
+  noteLabel,
+  unsureCount,
+  type EditOp,
+  type PhraseLayout,
+  type SongChart,
+  type SyllableAt,
+} from "../shared/chart";
 import { useServices } from "../services";
-import type { SongChart } from "../shared/chart";
 import { BackIcon, ChevronIcon } from "../ui/icons";
 import { IconButton, Tag, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";

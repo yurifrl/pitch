@@ -1,9 +1,11 @@
 /**
- * The repo's pure chart package, as the app uses it. Re-exported from one place
- * so the relative path out of `app/` is written once.
+ * The shared package's chart half, as the client uses it: the song's shape,
+ * the note maths, the stage's geometry and the editor's operations.
+ * Re-exported from one place, so the relative path out of `client/` is written
+ * once.
  */
 export type { ChartNote, ChartPhrase, ChartSyllable, PitchFrame, SongChart } from "../../../shared/src/chart/types";
-export { foldToOctaveOf, midiToHz, midiToNoteName } from "../../../shared/src/chart/pitch";
+export { centsOff, foldToOctaveOf, midiToHz, midiToNoteName, noteParts } from "../../../shared/src/chart/pitch";
 export { estimateTextWidth } from "../../../shared/src/chart/measure";
 export {
   STAGE,
@@ -26,4 +28,19 @@ export {
   type ScreenSyllable,
   type Stage,
 } from "../../../shared/src/chart/layout";
-export { assertValidChart, chartProblems, needsLook } from "../../../shared/src/chart/edit";
+export {
+  assertValidChart,
+  canEdit,
+  canUndo,
+  chartProblems,
+  needsLook,
+  nextUnsure,
+  noteLabel,
+  record,
+  startHistory,
+  undo,
+  unsureCount,
+  type EditOp,
+  type History,
+  type SyllableAt,
+} from "../../../shared/src/chart/edit";

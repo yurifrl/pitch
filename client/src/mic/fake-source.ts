@@ -5,7 +5,7 @@
  * preview lets it run on the wall clock.
  */
 
-import { contour, voiceStream } from "../../../shared/src/audio/synth";
+import { contour, voiceStream } from "../shared/audio";
 import { createPitchStream, type PitchStream } from "./pitch-stream";
 import type { MicReading, PitchSource } from "./pitch-source";
 

@@ -8,8 +8,15 @@
 import { Pressable, StyleSheet, View } from "react-native";
 import Svg, { Circle, G, Line, Path, Rect, Text as SvgText } from "react-native-svg";
 
-import { MARKER_FONT, MARKER_GAP, rowY as stageRowY, timeToX, type Screen, type ScreenSyllable } from "../../../shared/src/chart/layout";
-import type { ChartPhrase } from "../shared/chart";
+import {
+  MARKER_FONT,
+  MARKER_GAP,
+  rowY as stageRowY,
+  timeToX,
+  type ChartPhrase,
+  type Screen,
+  type ScreenSyllable,
+} from "../shared/chart";
 import { color, font } from "../ui/theme";
 
 const INK = "rgba(239,232,218,.9)";

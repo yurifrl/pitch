@@ -7,8 +7,7 @@
  * history lives only in memory: after a resume, undo starts from the draft.
  */
 
-import { canUndo, record, startHistory, undo, type EditOp, type History } from "../../../shared/src/chart/edit";
-import type { SongChart } from "../shared/chart";
+import { canUndo, record, startHistory, undo, type EditOp, type History, type SongChart } from "../shared/chart";
 import type { Library, SongMeta } from "../storage/library";
 
 export interface EditorSession {

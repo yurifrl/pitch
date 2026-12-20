@@ -10,7 +10,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { clickTrain, DELAY_CLICKS, MAX_SPREAD_MS } from "../../../shared/src/audio/delay";
+import { clickTrain, DELAY_CLICKS, MAX_SPREAD_MS } from "../shared/audio";
 import { refusalSentence, useDelaySetup, useSavedDelay, type DelaySetup } from "../delay/use-delay";
 import { BackIcon, BluetoothIcon, HeadphonesIcon, ResetIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, Tag, text } from "../ui/kit";

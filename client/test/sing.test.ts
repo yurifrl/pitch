@@ -270,7 +270,7 @@ describe("tight gaps and headphone delay", () => {
   });
 
   test("with a 120 ms delay, the adapter scores what one whole-song scorer does", async () => {
-    const { SingingScorer } = await import("../../shared/src/audio/score");
+    const { SingingScorer } = await import("../src/shared/audio");
     const late = { ...DEMO_SINGER, lateBy: 0.16 };
     const scoring = new SongScoring(chart, { latencyMs: 120 });
     const whole = new SingingScorer(chart, { latencyMs: 120 });
@@ -344,7 +344,7 @@ describe("results", () => {
   });
 
   test("the score equals the scorer's own for the same singing", async () => {
-    const { SingingScorer } = await import("../../shared/src/audio/score");
+    const { SingingScorer } = await import("../src/shared/audio");
     const whole = new SingingScorer(chart);
     singThrough(chart, (t, midi) => whole.feed(t, midi === null ? null : { midi }));
     expect(run().score).toBeCloseTo(whole.final().score, 6);

@@ -9,8 +9,8 @@ import { useReducer, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
-import { colourFor, GREEN_CENTS } from "../../../shared/src/audio/score";
-import { centsOff, midiToHz } from "../../../shared/src/chart/pitch";
+import { colourFor, GREEN_CENTS } from "../shared/audio";
+import { centsOff, midiToHz } from "../shared/chart";
 import { createMeterSession, type SessionRange } from "../meter/session";
 import { noteLabel, stageTop } from "../meter/stage";
 import { formatCents, StageView, stageHeight, TONE } from "../meter/stage-view";

@@ -3,7 +3,7 @@
  * moment land, and the smooth line through the voice. Pure; `Stage.tsx` draws it.
  */
 
-import { noteParts } from "../../../shared/src/chart/pitch";
+import { noteParts } from "../shared/chart";
 import type { MicReading } from "../mic/pitch-source";
 import { TRAIL_GAP_SECONDS } from "./session";
 

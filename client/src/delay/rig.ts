@@ -10,8 +10,7 @@
  * recording too, so it is never counted twice.
  */
 
-import { clickTrain, findDelay, type ClickTrain, type DelayResult } from "../../../shared/src/audio/delay";
-import { mix, whiteNoise } from "../../../shared/src/audio/synth";
+import { clickTrain, findDelay, mix, whiteNoise, type ClickTrain, type DelayResult } from "../shared/audio";
 
 export interface AudioRoute {
   /** Stable for the same headphones: the key a delay is kept under. */

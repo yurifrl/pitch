@@ -4,7 +4,7 @@
  * and an octave shift are kept. Reach the library through `useServices()`.
  *
  *   const { library } = useServices();
- *   const chart = await library.chart(id);        // SongChart v1, from chart/
+ *   const chart = await library.chart(id);        // SongChart v1, from shared/
  *   const video = library.videoUri(id);           // file:// on the phone
  *   const meta = await library.meta(id);          // title, octaveShift, bestScore
  *   await library.recordScore(id, 79, new Date()); // after a song: best score + last sung

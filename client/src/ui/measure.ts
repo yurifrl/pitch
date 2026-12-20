@@ -7,8 +7,7 @@
 
 import { Platform } from "react-native";
 
-import type { MeasureText } from "../../../shared/src/chart/layout";
-import { estimateTextWidth } from "../../../shared/src/chart/measure";
+import { estimateTextWidth, type MeasureText } from "../shared/chart";
 import { font } from "./theme";
 
 let measure: MeasureText | null = null;

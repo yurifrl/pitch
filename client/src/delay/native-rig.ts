@@ -12,7 +12,7 @@
 
 import { AudioContext, AudioManager } from "react-native-audio-api";
 
-import type { ClickTrain } from "../../../shared/src/audio/delay";
+import type { ClickTrain } from "../shared/audio";
 import { configureSession, openNativeMic } from "../mic/native-audio";
 import { assemble, outputKind, recorderOffset, type AudioRoute, type ClickRig, type Recording } from "./rig";
 

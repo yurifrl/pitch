@@ -4,7 +4,7 @@
  * on the context's clock and the recording lines up to the sample.
  */
 
-import type { ClickTrain } from "../../../shared/src/audio/delay";
+import type { ClickTrain } from "../shared/audio";
 import { openWebMic } from "../mic/web-audio";
 import { assemble, type AudioRoute, type ClickRig, type Recording } from "./rig";
 

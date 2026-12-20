@@ -11,10 +11,10 @@
  * scorer folds every reading to the target's octave anyway.
  */
 
-import { SingingScorer, type Colour, type Judgement, type PhraseResult } from "../../../shared/src/audio/score";
+import { SingingScorer, type Colour, type Judgement, type PhraseResult } from "../shared/audio";
 import type { ChartPhrase, SongChart } from "../shared/chart";
 
-export type { Colour, Judgement } from "../../../shared/src/audio/score";
+export type { Colour, Judgement } from "../shared/audio";
 
 /** Longest stretch one reading stands for; the scorer's own default. */
 const MAX_GAP_SECONDS = 0.1;

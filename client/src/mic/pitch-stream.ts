@@ -13,9 +13,7 @@
  * to this file, not to every source and screen.
  */
 
-import { MicFrames } from "../../../shared/src/audio/capture";
-import { PitchDetector } from "../../../shared/src/audio/detector";
-import { PitchSmoother } from "../../../shared/src/audio/smoother";
+import { MicFrames, PitchDetector, PitchSmoother } from "../shared/audio";
 import type { MicReading } from "./pitch-source";
 
 /** A reading every 10 ms: a hundred a second, well over the 30 the plan asks. */

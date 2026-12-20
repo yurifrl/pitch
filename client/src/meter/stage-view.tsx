@@ -7,8 +7,8 @@
 
 import Svg, { Circle, Defs, G, Line, LinearGradient, Path, Rect, Stop, Text as SvgText } from "react-native-svg";
 
-import { centsOff } from "../../../shared/src/chart/pitch";
-import { colourFor } from "../../../shared/src/audio/score";
+import { centsOff } from "../shared/chart";
+import { colourFor } from "../shared/audio";
 import { color, font } from "../ui/theme";
 import type { MicReading } from "../mic/pitch-source";
 import { TRAIL_SECONDS, type SessionRange } from "./session";
