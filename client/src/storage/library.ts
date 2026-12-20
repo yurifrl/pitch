@@ -225,9 +225,21 @@ function stopIfAborted(signal: AbortSignal | undefined): void {
 }
 
 export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): Library {
-  /** The song folders: named by a job id, and only that shape. Anything else under the root is not read. */
+  /**
+   * The song folders: named by a job id, and only that shape. A folder named
+   * anything else is deleted, as `entry()` deletes one that is neither a song
+   * nor a job: songs made before ids got short are dropped, not migrated, and
+   * a folder the list never reads would otherwise sit there, uncounted by
+   * `usage()`, for good. A delete that fails costs nothing: the name is left
+   * out of the list either way.
+   */
   async function songFolders(): Promise<string[]> {
-    return (await fs.folders()).filter((name) => isJobId(name));
+    const ours: string[] = [];
+    for (const name of await fs.folders()) {
+      if (isJobId(name)) ours.push(name);
+      else await fs.remove(name).catch(() => {});
+    }
+    return ours;
   }
 
   async function meta(id: string): Promise<SongMeta> {

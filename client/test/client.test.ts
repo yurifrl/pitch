@@ -182,8 +182,9 @@ describe("the redirect guard", () => {
 });
 
 describe("the job id", () => {
-  test("is taken from the server only as a UUID", async () => {
-    for (const id of ["job-1", "../../etc", "", 42, JOB.toUpperCase(), `${JOB}/video`]) {
+  test("is taken from the server only as an id of the one shape", async () => {
+    // A UUID among them: the shape ids had before, refused now like any other malformed one.
+    for (const id of ["job-1", "../../etc", "", 42, "4b1c6a52-0d7e-4c8a-9a51-2f7e3c1d9b20", `${JOB}/video`]) {
       const api = createPitchApi({ baseUrl: BASE }, async () => Response.json({ id }, { status: 202 }));
       const made = api.createSong({ source: { kind: "youtube", url: "https://youtu.be/dQw4w9WgXcQ" }, lyrics: "l", language: "pt" });
       await expect(made).rejects.toMatchObject({ code: "bad_answer" });

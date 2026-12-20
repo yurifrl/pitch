@@ -23,9 +23,9 @@ export function isDemo(): boolean {
   return typeof window !== "undefined" && typeof window.location !== "undefined" && /[?&]demo\b/.test(window.location.search);
 }
 
-/** Demo songs are named like real ones, by a UUID: the library reads no other folder. */
+/** Demo songs are named like real ones, by a song id: the library reads no other folder. */
 function demoId(n: number): string {
-  return `d0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  return `demo${String(n).padStart(7, "0")}`;
 }
 
 const DOMINGO = demoId(5);

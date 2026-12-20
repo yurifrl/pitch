@@ -156,8 +156,8 @@ export function isPlainHttp(url: string): boolean {
   return /^http:\/\//i.test(url.trim());
 }
 
-/** An id no job will ever have: the one `probe` asks for. */
-export const PROBE_ID = "00000000-0000-0000-0000-000000000000";
+/** The id `probe` asks for: eleven zeros, which no id the server mints will ever be. */
+export const PROBE_ID = "00000000000";
 
 /**
  * The redirect guard, in two layers, as syscd-app's provider calls have it: a

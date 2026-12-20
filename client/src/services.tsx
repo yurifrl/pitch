@@ -8,13 +8,14 @@ import Constants from "expo-constants";
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AppState, Platform } from "react-native";
 
-import { abortableSleep, newJobId } from "./add/add-song";
+import { abortableSleep } from "./add/add-song";
 import { createAddJobs, type AddEntry, type AddJobs } from "./add/jobs";
 import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
 import type { ClickRig } from "./delay/rig";
 import { createDelayStore, type DelayStore } from "./delay/store";
 import type { PitchSource } from "./mic/pitch-source";
 import type { SongChart } from "@shared/chart/types";
+import { newJobId } from "@shared/contract";
 import type { RunResult } from "./sing/results";
 import { createSettings, defaultServerUrl, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";

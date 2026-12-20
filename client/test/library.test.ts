@@ -70,7 +70,7 @@ describe("the song library", () => {
     expect(fs.data.has(HALF)).toBe(false);
   });
 
-  test("reads only folders named by a job id, and leaves the rest alone", async () => {
+  test("reads only folders named by a job id, and reclaims the rest", async () => {
     const fs = memoryFs(fakeServer().fetch);
     const library = createLibrary(fs);
     await library.save(A, files);
@@ -78,8 +78,23 @@ describe("the song library", () => {
     await fs.write("other", "notes.txt", "mine");
     expect((await library.list()).map((song) => song.id)).toEqual([A]);
     expect((await library.usage()).songs).toBe(1);
-    expect(fs.data.has("not-a-job")).toBe(true);
-    expect(fs.data.has("other")).toBe(true);
+    expect(fs.data.has("not-a-job")).toBe(false);
+    expect(fs.data.has("other")).toBe(false);
+  });
+
+  test("reclaims a whole song saved under an id from before ids got short", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const library = createLibrary(fs);
+    await library.save(A, files);
+    const alone = await library.usage();
+    const old = "4b1c6a52-0d7e-4c8a-9a51-2f7e3c1d9b20";
+    await fs.write(old, SONG_FILES.chart, JSON.stringify(sampleChart()));
+    await fs.write(old, SONG_FILES.meta, JSON.stringify(await library.meta(A)));
+    await fs.write(old, SONG_FILES.video, "x".repeat(2000));
+
+    expect((await library.list()).map((song) => song.id)).toEqual([A]);
+    expect(fs.data.has(old)).toBe(false);
+    expect(await library.usage()).toEqual(alone);
   });
 
   test("deletes a song and counts the space the rest use", async () => {

@@ -5,12 +5,12 @@ import type { SongChart } from "@shared/chart/types";
 import { jobProgress, type JobView } from "@shared/contract";
 
 export const BASE = "https://pitch.example";
-/** The job the fake server hands out: a UUID, the only shape the app accepts. */
-export const JOB = "4b1c6a52-0d7e-4c8a-9a51-2f7e3c1d9b20";
+/** The job the fake server hands out: eleven URL-safe characters, the only shape the app accepts. */
+export const JOB = "7cGqR_2sMvA";
 
 /** A job id of the right shape, distinct per `n`. */
 export function jobId(n: number): string {
-  return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  return `song${String(n).padStart(7, "0")}`;
 }
 
 export function sampleChart(title = "Domingo lento"): SongChart {

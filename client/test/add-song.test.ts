@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError, createPitchApi, type NewSongRequest } from "../src/api/client";
-import { POLL_MS, addSong, newJobId, type AddDeps, type AddPhase } from "../src/add/add-song";
+import { POLL_MS, addSong, type AddDeps, type AddPhase } from "../src/add/add-song";
 import { createAddJobs, type AddJobs } from "../src/add/jobs";
 import { progressOf, statusLine, stepsOf } from "../src/add/steps";
-import { isJobId, jobProgress } from "@shared/contract";
+import { jobProgress } from "@shared/contract";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
 import { BASE, JOB, fakeServer, instantSleep, job, sampleChart } from "./fakes";
@@ -237,7 +237,7 @@ describe("adding a song", () => {
   test("follows a server that chose its own id", async () => {
     const { deps, fs } = setup();
     deps.api.createSong = async () => JOB;
-    const end = await addSong({ ...deps, newId: () => "11111111-1111-4111-8111-111111111111" }, start, never(), () => {});
+    const end = await addSong({ ...deps, newId: () => "mInePr0p0sd" }, start, never(), () => {});
     expect(end).toMatchObject({ kind: "done", id: JOB });
     expect([...fs.data.keys()]).toEqual([JOB]);
   });
@@ -249,12 +249,6 @@ describe("adding a song", () => {
     const end = await addSong(deps, { kind: "resume", id: JOB }, never(), () => {});
     expect(end.kind).toBe("done");
     expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB });
-  });
-
-  test("makes job ids of the one shape the server takes", () => {
-    const ids = new Set(Array.from({ length: 50 }, newJobId));
-    expect(ids.size).toBe(50);
-    for (const id of ids) expect(isJobId(id)).toBe(true);
   });
 });
 
