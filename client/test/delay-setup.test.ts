@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clickTrain } from "../src/shared/audio";
+import { clickTrain } from "@shared/audio/delay";
 import { assemble, createFakeRig, FAKE_ROUTE, measureDelay, outputKind, recorderOffset, type ClickRig } from "../src/delay/rig";
 import { createDelayStore } from "../src/delay/store";
 import { MemoryValues } from "../src/storage/values";

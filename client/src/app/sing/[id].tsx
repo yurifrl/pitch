@@ -37,7 +37,7 @@ import { StageScroll } from "../../sing/scroll";
 import { LOOP_LEAD_SECONDS, LOOP_TAIL_SECONDS, SingSession, type Frame } from "../../sing/session";
 import { Stage, STAGE_SIZE } from "../../sing/stage";
 import { useSongPlayer, wallSeconds } from "../../sing/video-player";
-import { pitchPolylines, type Screen } from "../../shared/chart";
+import { pitchPolylines, type Screen } from "@shared/chart/layout";
 import { BackIcon, EyeIcon, EyeOffIcon, HeadphonesIcon, LoopIcon, OctaveIcon, PauseIcon, PianoIcon, PlayIcon } from "../../ui/icons";
 import { Button, Card, IconButton, text } from "../../ui/kit";
 import { measureText } from "../../ui/measure";

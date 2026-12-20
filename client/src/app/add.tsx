@@ -18,7 +18,7 @@ import { failureSentence, isSettingsFailure } from "../api/failures";
 import { lyricLines } from "../format";
 import { useAddEntry, useServices } from "../services";
 import { SING_ROUTE } from "../sing";
-import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_TIMING, uploadMegabytes, youtubeWatchUrl, type TimingService } from "../shared/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_TIMING, uploadMegabytes, youtubeWatchUrl, type TimingService } from "@shared/contract";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";

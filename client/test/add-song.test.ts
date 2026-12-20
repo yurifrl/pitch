@@ -3,7 +3,7 @@ import { ApiError, createPitchApi, type NewSongRequest } from "../src/api/client
 import { POLL_MS, addSong, newJobId, type AddDeps, type AddPhase } from "../src/add/add-song";
 import { createAddJobs, type AddJobs } from "../src/add/jobs";
 import { progressOf, statusLine, stepsOf } from "../src/add/steps";
-import { isJobId, jobProgress } from "../src/shared/contract";
+import { isJobId, jobProgress } from "@shared/contract";
 import { memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
 import { BASE, JOB, fakeServer, instantSleep, job, sampleChart } from "./fakes";

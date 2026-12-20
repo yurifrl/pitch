@@ -6,7 +6,7 @@ import { checkServer, checkTitle } from "../src/settings/check";
 import { DEFAULT_SERVER_URL, DEV_SERVER_URL, SETTING_KEYS, createSettings, defaultServerUrl } from "../src/settings/settings";
 import { memoryFs } from "../src/storage/fs";
 import { MemoryValues, fileValues } from "../src/storage/values";
-import { DEFAULT_MAX_UPLOAD_BYTES, ERROR_CODES, uploadMegabytes } from "../src/shared/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES, ERROR_CODES, uploadMegabytes } from "@shared/contract";
 import { BASE, fakeServer } from "./fakes";
 
 describe("settings", () => {

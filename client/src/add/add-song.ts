@@ -19,7 +19,7 @@
 
 import { ApiError, type NewSongRequest, type PitchApi } from "../api/client";
 import type { AppFailure } from "../api/failures";
-import type { JobView } from "../shared/contract";
+import type { JobView } from "@shared/contract";
 import { DownloadError } from "../storage/fs";
 import { ChartVersionError, LibraryError, type Library } from "../storage/library";
 

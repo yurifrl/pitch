@@ -11,7 +11,7 @@
  *   await library.setOctaveShift(id, -1);          // kept per song, never in the chart
  */
 
-export type { ChartNote, ChartPhrase, ChartSyllable, SongChart } from "../shared/chart";
+export type { ChartNote, ChartPhrase, ChartSyllable, SongChart } from "@shared/chart/types";
 export type { Library, SongMeta } from "../storage/library";
 export { useServices } from "../services";
 

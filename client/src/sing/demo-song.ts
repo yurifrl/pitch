@@ -7,7 +7,7 @@
  * (`mic/fake-source.ts`) sings `singerAt` through the real detector.
  */
 
-import type { ChartSyllable, SongChart } from "../shared/chart";
+import type { ChartSyllable, SongChart } from "@shared/chart/types";
 import { resultsOf, type RunResult } from "./results";
 import { SongScoring } from "./scoring";
 

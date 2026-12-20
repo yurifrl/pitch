@@ -1,22 +1,15 @@
 /**
  * The editor's stage (mock s4): one screen of a phrase on the note rows, laid
- * out by `shared/src/chart/layout.ts` and only drawn here. A tap on a word selects it; the
- * selected word gets the mock's cream box and dashed edges, and a word the
- * chart is unsure of carries the amber "?".
+ * out by `@shared/chart/layout` and only drawn here. A tap on a word selects
+ * it; the selected word gets the mock's cream box and dashed edges, and a
+ * word the chart is unsure of carries the amber "?".
  */
 
 import { Pressable, StyleSheet, View } from "react-native";
 import Svg, { Circle, G, Line, Path, Rect, Text as SvgText } from "react-native-svg";
 
-import {
-  MARKER_FONT,
-  MARKER_GAP,
-  rowY as stageRowY,
-  timeToX,
-  type ChartPhrase,
-  type Screen,
-  type ScreenSyllable,
-} from "../shared/chart";
+import { MARKER_FONT, MARKER_GAP, rowY as stageRowY, timeToX, type Screen, type ScreenSyllable } from "@shared/chart/layout";
+import type { ChartPhrase } from "@shared/chart/types";
 import { color, font } from "../ui/theme";
 
 const INK = "rgba(239,232,218,.9)";

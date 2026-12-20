@@ -12,10 +12,10 @@
  */
 
 import type { FetchLike } from "./api/client";
-import type { SongChart } from "./shared/chart";
+import type { SongChart } from "@shared/chart/types";
 import { demoChart as editorChart } from "./editor/demo";
 import { demoChart as singingChart } from "./sing/demo-song";
-import { jobProgress, type JobView, type ProgressStep } from "./shared/contract";
+import { jobProgress, type JobView, type ProgressStep } from "@shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
 

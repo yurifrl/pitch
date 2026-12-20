@@ -5,7 +5,8 @@
  * the first version": no history beyond the best score).
  */
 
-import { lineWords, type ChartPhrase, type SongChart } from "../shared/chart";
+import { lineWords } from "@shared/chart/layout";
+import type { ChartPhrase, SongChart } from "@shared/chart/types";
 import type { Colour, SongScore } from "./scoring";
 
 export interface ColouredPart {

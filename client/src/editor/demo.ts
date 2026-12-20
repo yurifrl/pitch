@@ -5,7 +5,7 @@
  * own to sing, so the draft and "Pronto" run on the same code as on the phone.
  */
 
-import type { ChartSyllable, SongChart } from "../shared/chart";
+import type { ChartSyllable, SongChart } from "@shared/chart/types";
 
 /** text (a leading "-" continues a word), start, end, notes, confidence. */
 type Row = readonly [string, number, number, readonly number[], number?];

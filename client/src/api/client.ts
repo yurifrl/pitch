@@ -18,7 +18,7 @@ import {
   type JobView,
   type TimingService,
   JOB_STATUSES,
-} from "../shared/contract";
+} from "@shared/contract";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 

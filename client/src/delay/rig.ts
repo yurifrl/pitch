@@ -1,7 +1,7 @@
 /**
  * The headphone delay setup's view of the platform: something that plays a
  * click train and records the microphone while it plays, and says which
- * headphones are on. The maths (`shared/src/audio/delay.ts`) never sees the platform; the
+ * headphones are on. The maths (`@shared/audio/delay`) never sees the platform; the
  * platform never sees the maths. `measureDelay` joins them.
  *
  * The delay is taken on the same timeline as every pitch reading: from the
@@ -10,7 +10,8 @@
  * recording too, so it is never counted twice.
  */
 
-import { clickTrain, findDelay, mix, whiteNoise, type ClickTrain, type DelayResult } from "../shared/audio";
+import { clickTrain, findDelay, type ClickTrain, type DelayResult } from "@shared/audio/delay";
+import { mix, whiteNoise } from "@shared/audio/synth";
 
 export interface AudioRoute {
   /** Stable for the same headphones: the key a delay is kept under. */

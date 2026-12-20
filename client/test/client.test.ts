@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError, PROBE_ID, checkServerUrl, createPitchApi, isPlainHttp, normalizeServerUrl } from "../src/api/client";
-import { ERROR_CODES } from "../src/shared/contract";
+import { ERROR_CODES } from "@shared/contract";
 import { DownloadError, memoryFs } from "../src/storage/fs";
 import { BASE, JOB, fakeServer } from "./fakes";
 

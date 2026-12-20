@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { frameSizeFor } from "../src/shared/audio";
-import { sine } from "../../shared/src/audio/signals";
+import { frameSizeFor } from "@shared/audio/detector";
+import { sine } from "@shared/audio/signals";
 import { createFakeSource } from "../src/mic/fake-source";
 import { createPitchStream } from "../src/mic/pitch-stream";
 import type { MicReading } from "../src/mic/pitch-source";

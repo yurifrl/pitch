@@ -1,6 +1,6 @@
 /**
- * The one place the app calls the pure detector (`shared/src/audio/detector.ts`), its
- * stream filter (`shared/src/audio/capture.ts`) and its smoother (`shared/src/audio/smoother.ts`).
+ * The one place the app calls the pure detector (`@shared/audio/detector`), its
+ * stream filter (`@shared/audio/capture`) and its smoother (`@shared/audio/smoother`).
  * Every microphone, real or fake, hands its samples here in whatever chunks it
  * gets them, and gets readings back at a steady hop, each stamped at the
  * centre of the frame it was read from.
@@ -13,7 +13,9 @@
  * to this file, not to every source and screen.
  */
 
-import { MicFrames, PitchDetector, PitchSmoother } from "../shared/audio";
+import { MicFrames } from "@shared/audio/capture";
+import { PitchDetector } from "@shared/audio/detector";
+import { PitchSmoother } from "@shared/audio/smoother";
 import type { MicReading } from "./pitch-source";
 
 /** A reading every 10 ms: a hundred a second, well over the 30 the plan asks. */

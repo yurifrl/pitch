@@ -6,14 +6,15 @@
  * stretched, melismas stepped, a dashed "now" line and the voice as a glowing
  * line. The line stands still and the words move under it, one phrase after
  * the other, so the picture never swaps. Every position comes from
- * `shared/src/chart/layout.ts`; this file only draws it. What the preview could not show,
+ * `@shared/chart/layout`; this file only draws it. What the preview could not show,
  * a singer, is here: a sung syllable wears the colour it was sung in.
  */
 
 import { memo } from "react";
 import Svg, { Circle, ClipPath, Defs, G, Line, Path, Rect, Text as SvgText } from "react-native-svg";
 
-import { MARKER_FONT, MARKER_GAP, STAGE, midiToNoteName, syllableLine, timeToX, type ScreenSyllable } from "../shared/chart";
+import { MARKER_FONT, MARKER_GAP, STAGE, syllableLine, timeToX, type ScreenSyllable } from "@shared/chart/layout";
+import { midiToNoteName } from "@shared/chart/pitch";
 import { color, font } from "../ui/theme";
 import { activeSyllable as activeOf, stripX, topAt, type PhraseView, type Tile } from "./display";
 import type { Colour } from "./scoring";

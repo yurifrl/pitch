@@ -25,7 +25,7 @@ import { phraseAt } from "./display";
 import type { SongPlayer } from "./player";
 import { SongScoring, type Judgement, type SongScore } from "./scoring";
 import type { MicReading } from "../mic/pitch-source";
-import type { ChartPhrase, SongChart } from "../shared/chart";
+import type { ChartPhrase, SongChart } from "@shared/chart/types";
 
 /** A looped phrase starts this long before its first syllable, to breathe in. */
 export const LOOP_LEAD_SECONDS = 1.2;

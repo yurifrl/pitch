@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { SingingScorer } from "@shared/audio/score";
 import { SongScoring } from "../src/sing/scoring";
 import { SongClock, JUMP_SECONDS, MAX_EXTRAPOLATION_SECONDS } from "../src/sing/clock";
 import { createFakeSource } from "../src/mic/fake-source";
@@ -269,8 +270,7 @@ describe("tight gaps and headphone delay", () => {
     expect(skipping.frame(now).whole).toBe(false);
   });
 
-  test("with a 120 ms delay, the adapter scores what one whole-song scorer does", async () => {
-    const { SingingScorer } = await import("../src/shared/audio");
+  test("with a 120 ms delay, the adapter scores what one whole-song scorer does", () => {
     const late = { ...DEMO_SINGER, lateBy: 0.16 };
     const scoring = new SongScoring(chart, { latencyMs: 120 });
     const whole = new SingingScorer(chart, { latencyMs: 120 });
@@ -343,8 +343,7 @@ describe("results", () => {
     expect(result.missed.map((phrase) => phrase.index)).toEqual(chart.phrases.map((_, i) => i));
   });
 
-  test("the score equals the scorer's own for the same singing", async () => {
-    const { SingingScorer } = await import("../src/shared/audio");
+  test("the score equals the scorer's own for the same singing", () => {
     const whole = new SingingScorer(chart);
     singThrough(chart, (t, midi) => whole.feed(t, midi === null ? null : { midi }));
     expect(run().score).toBeCloseTo(whole.final().score, 6);

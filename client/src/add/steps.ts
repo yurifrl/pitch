@@ -4,7 +4,7 @@
  * seen in, nothing else.
  */
 
-import { stepAtProgress, type JobStatus, type JobView } from "../shared/contract";
+import { stepAtProgress, type JobStatus, type JobView } from "@shared/contract";
 import type { AddPhase } from "./add-song";
 
 export type StepState = "done" | "active" | "waiting" | "failed";

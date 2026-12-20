@@ -1,11 +1,11 @@
 /**
- * A microphone that sings by itself: the synth (`shared/src/audio/synth.ts`) makes the
+ * A microphone that sings by itself: the synth (`@shared/audio/synth`) makes the
  * samples, and they go through the same adapter, and so the same detector, as
  * a real microphone's. The tests drive it by hand with `feed`; the `?demo`
  * preview lets it run on the wall clock.
  */
 
-import { contour, voiceStream } from "../shared/audio";
+import { contour, voiceStream } from "@shared/audio/synth";
 import { createPitchStream, type PitchStream } from "./pitch-stream";
 import type { MicReading, PitchSource } from "./pitch-source";
 

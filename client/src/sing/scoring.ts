@@ -1,5 +1,5 @@
 /**
- * The singing screen's one door into live scoring (`shared/src/audio/score.ts`).
+ * The singing screen's one door into live scoring (`@shared/audio/score`).
  *
  * The scorer judges a whole song in one pass. The screen also sings a phrase
  * again (a loop, or a seek back), and a phrase sung again is judged again from
@@ -11,10 +11,10 @@
  * scorer folds every reading to the target's octave anyway.
  */
 
-import { SingingScorer, type Colour, type Judgement, type PhraseResult } from "../shared/audio";
-import type { ChartPhrase, SongChart } from "../shared/chart";
+import { SingingScorer, type Colour, type Judgement, type PhraseResult } from "@shared/audio/score";
+import type { ChartPhrase, SongChart } from "@shared/chart/types";
 
-export type { Colour, Judgement } from "../shared/audio";
+export type { Colour, Judgement } from "@shared/audio/score";
 
 /** Longest stretch one reading stands for; the scorer's own default. */
 const MAX_GAP_SECONDS = 0.1;

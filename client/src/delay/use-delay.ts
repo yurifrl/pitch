@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import type { DelayResult } from "../shared/audio";
+import type { DelayResult } from "@shared/audio/delay";
 import { MicError, micFailureSentence } from "../mic/pitch-source";
 import { useServices } from "../services";
 import { measureDelay, type AudioRoute } from "./rig";

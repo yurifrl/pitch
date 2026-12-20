@@ -23,8 +23,9 @@
  * Pure apart from the `SongFs` port it is given.
  */
 
-import { assertValidChart, chartProblems, needsLook, type SongChart } from "../shared/chart";
-import { isJobId, type JobView } from "../shared/contract";
+import { assertValidChart, chartProblems, needsLook } from "@shared/chart/edit";
+import type { SongChart } from "@shared/chart/types";
+import { isJobId, type JobView } from "@shared/contract";
 import type { SongFs } from "./fs";
 
 export const SONG_FILES = {

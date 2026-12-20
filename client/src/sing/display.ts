@@ -1,6 +1,6 @@
 /**
  * What the singing screen shows at a moment of the song, worked out from the
- * chart and the clock. Pure: the stage's geometry comes from `shared/src/chart/layout.ts`,
+ * chart and the clock. Pure: the stage's geometry comes from `@shared/chart/layout`,
  * and this file only picks the phrase and screen on show, applies the octave
  * shift to what is drawn, and names the notes.
  *
@@ -9,22 +9,19 @@
  */
 
 import {
-  estimateTextWidth,
-  foldToOctaveOf,
   layoutPhrase,
   lineWords,
-  midiToHz,
-  midiToNoteName,
   phraseMarks,
   screenWords,
   songRows,
   timeToX,
-  type ChartPhrase,
   type MeasureText,
   type PhraseLayout,
   type Screen,
-  type SongChart,
-} from "../shared/chart";
+} from "@shared/chart/layout";
+import { estimateTextWidth } from "@shared/chart/measure";
+import { foldToOctaveOf, midiToHz, midiToNoteName } from "@shared/chart/pitch";
+import type { ChartPhrase, SongChart } from "@shared/chart/types";
 
 /** The octave shifts the control cycles through. */
 export const OCTAVE_SHIFTS = [-1, 0, 1] as const;

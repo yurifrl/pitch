@@ -15,14 +15,14 @@ export interface MicReading {
   t: number;
   /**
    * The note to draw and show: fractional MIDI, steadied by the smoother
-   * (`shared/src/audio/smoother.ts`), or null when silent, not a note, or not yet held.
+   * (`@shared/audio/smoother`), or null when silent, not a note, or not yet held.
    * Never for scoring: the smoother's delay varies from reading to reading.
    */
   midi: number | null;
   /**
    * The detector's own reading of the frame, unsmoothed: fractional MIDI, or
    * null when the frame was silent or not a note. The only one the scorer
-   * takes (`shared/src/audio/score.ts`).
+   * takes (`@shared/audio/score`).
    */
   rawMidi: number | null;
   /** How periodic the frame was, 0..1; 0 when unvoiced. */

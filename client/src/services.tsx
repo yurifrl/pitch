@@ -14,7 +14,7 @@ import { createPitchApi, type FetchLike, type PitchApi } from "./api/client";
 import type { ClickRig } from "./delay/rig";
 import { createDelayStore, type DelayStore } from "./delay/store";
 import type { PitchSource } from "./mic/pitch-source";
-import type { SongChart } from "./shared/chart";
+import type { SongChart } from "@shared/chart/types";
 import type { RunResult } from "./sing/results";
 import { createSettings, defaultServerUrl, type Settings, type SettingsStore } from "./settings/settings";
 import { memoryFs, type SongFs } from "./storage/fs";

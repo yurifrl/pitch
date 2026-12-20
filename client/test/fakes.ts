@@ -1,8 +1,8 @@
 /** A fake song server and a sample chart, for the app's tests. */
 
 import type { FetchLike } from "../src/api/client";
-import type { SongChart } from "../src/shared/chart";
-import { jobProgress, type JobView } from "../src/shared/contract";
+import type { SongChart } from "@shared/chart/types";
+import { jobProgress, type JobView } from "@shared/contract";
 
 export const BASE = "https://pitch.example";
 /** The job the fake server hands out: a UUID, the only shape the app accepts. */
