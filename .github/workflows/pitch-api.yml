@@ -1,9 +1,9 @@
 # Tests, then builds and pushes the song server image.
 #
-# The suite runs from the repository root, because the server is one module tree
-# with the chart, the timing and the pitch client — a change to any of them can
-# break the service. It never touches the network; the one test that shells out
-# to ffmpeg gets it installed below. The whole suite is what gates the image.
+# Two suites run: the shared package (the chart, the audio, the contract) and
+# the server itself, because the server imports the first and a change to it
+# can break the service. Neither touches the network; the one test that shells
+# out to ffmpeg gets it installed below. Both are what gate the image.
 name: pitch-api
 
 on:
@@ -11,16 +11,10 @@ on:
     branches:
       - main
     paths:
-      - 'server/api/**'
-      - 'chart/**'
-      - 'timing/**'
-      - 'pitch/**'
-      - 'piano/**'
-      - 'service/**'
-      - 'test/**'
-      - 'package.json'
-      - 'bun.lock'
-      - 'tsconfig.json'
+      - 'api/**'
+      - 'shared/**'
+      - 'docker/Dockerfile.api'
+      - '.dockerignore'
       - '.github/workflows/pitch-api.yml'
 
 concurrency:
@@ -48,11 +42,16 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Install the shared package
+        run: cd shared && bun install --frozen-lockfile
+
+      - name: Install the server
+        run: cd api && bun install --frozen-lockfile
 
       - name: Typecheck
-        run: bun run typecheck
+        run: |
+          cd shared && bun run typecheck
+          cd ../api && bun run typecheck
 
       # One test mixes the click track into the song for real; the runner image
       # usually has ffmpeg, and installing it says so out loud instead of
@@ -60,8 +59,10 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
-      - name: Run the suite
-        run: bun test
+      - name: Run the suites
+        run: |
+          cd shared && bun test
+          cd ../api && bun test
 
   image:
     name: Build and push ghcr.io/${{ github.repository_owner }}/pitch-api
@@ -98,10 +99,10 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          # The repository root: the image copies chart/, piano/, pitch/,
-          # service/, timing/ and server/api/ out of it. .dockerignore keeps the rest out.
+          # The repository root: the image copies shared/src and api/ out of it.
+          # .dockerignore keeps the rest out.
           context: .
-          file: server/api/Dockerfile
+          file: docker/Dockerfile.api
           # The standalone yt-dlp builds exist for both, so the same image runs
           # on the cluster and on an Apple-silicon machine running containers.
           platforms: linux/amd64,linux/arm64

@@ -11,8 +11,8 @@
 #   repo secret EXPO_TOKEN — a personal access token from
 #     https://expo.dev/settings/access-tokens
 #     (`gh secret set EXPO_TOKEN --repo yurifrl/pitch`);
-#   `ascAppId` in app/eas.json — the app's id in App Store Connect; the app has
-#     to exist there, and the first interactive `eas submit` creates it.
+#   `ascAppId` in client/eas.json — the app's id in App Store Connect; the app
+#     has to exist there, and the first interactive `eas submit` creates it.
 # Apple signing and the App Store Connect key live in EAS credentials.
 name: App release
 
@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 60
     defaults:
       run:
-        working-directory: app
+        working-directory: client
     env:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
     steps:

@@ -3,7 +3,7 @@ node_modules/
 .env
 # Local runs' output; a worktree may hold it as a symlink, so no trailing slash.
 out
-# Build output (the web export lands in app/dist).
+# Build output (the web export lands in client/dist).
 dist/
 # Where the song server keeps a job's files when it runs locally.
 data/

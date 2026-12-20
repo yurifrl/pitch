@@ -1,8 +1,8 @@
 # Tests, then builds and pushes the pitch-piano image (the piano service).
 #
-# Only the service, the layer it shares with the note service (server/core) and
-# this file trigger it. Both suites run first and the image job needs them, so
-# a broken service never reaches the registry. Modelled on pitch.yml.
+# Only the service, the layer it shares with the note service (services/core)
+# and this file trigger it. Both suites run first and the image job needs them,
+# so a broken service never reaches the registry. Modelled on pitch.yml.
 name: pitch-piano
 
 on:
@@ -10,9 +10,10 @@ on:
     branches:
       - main
     paths:
-      - 'server/piano/**'
-      - 'server/core/**'
-      - 'server/.dockerignore'
+      - 'services/piano/**'
+      - 'services/core/**'
+      - 'services/.dockerignore'
+      - 'docker/Dockerfile.piano'
       - '.github/workflows/pitch-piano.yml'
 
 concurrency:
@@ -54,13 +55,13 @@ jobs:
       # The shared layer's own suite, then the service's, each in its own
       # environment as on the owner's machine.
       - name: Run the shared layer's suite
-        working-directory: server/core
+        working-directory: services/core
         run: uv run pytest -q
 
       # Without the snapshot and the soundfont on the runner, the model's own
       # tests skip; everything else (notes, encoding, the HTTP contract) runs.
       - name: Run the service's suite
-        working-directory: server/piano
+        working-directory: services/piano
         run: uv run pytest -q
 
   image:
@@ -88,7 +89,7 @@ jobs:
       - name: Read the service version
         id: version
         run: |
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' server/piano/pyproject.toml | head -1)"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' services/piano/pyproject.toml | head -1)"
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -105,9 +106,9 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          # server/, so the build reaches the shared package in server/core.
-          context: server
-          file: server/piano/Dockerfile
+          # services/, so the build reaches the shared package in services/core.
+          context: services
+          file: docker/Dockerfile.piano
           # amd64 only: essentia, the model's beat tracker, has no linux/arm64
           # build. The cluster schedules this pod on amd64 nodes only.
           platforms: linux/amd64

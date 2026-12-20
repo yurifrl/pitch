@@ -1,7 +1,7 @@
-# Tests the app, then builds and pushes the web build's image.
+# Tests the client, then builds and pushes the web build's image.
 #
-# The app imports chart/, audio/ and the song server's contract.ts, so a change
-# to any of them rebuilds the page.
+# The client imports the shared package (the chart, the audio, the contract),
+# so a change to it rebuilds the page too.
 name: pitch-web
 
 on:
@@ -9,10 +9,11 @@ on:
     branches:
       - main
     paths:
-      - 'app/**'
-      - 'chart/**'
-      - 'audio/**'
-      - 'server/api/contract.ts'
+      - 'client/**'
+      - 'shared/**'
+      - 'docker/Dockerfile.web'
+      - 'docker/nginx.conf'
+      - '.dockerignore'
       - '.github/workflows/pitch-web.yml'
 
 concurrency:
@@ -41,11 +42,15 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
-        working-directory: app
+        working-directory: client
         run: bun install --frozen-lockfile
 
+      - name: Typecheck
+        working-directory: client
+        run: bun run typecheck
+
       - name: Run the suite
-        working-directory: app
+        working-directory: client
         run: bun test
 
   image:
@@ -81,8 +86,10 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
+          # The repository root: the build copies shared/src and client/ out of
+          # it. .dockerignore keeps the rest out.
           context: .
-          file: app/Dockerfile
+          file: docker/Dockerfile.web
           # Static files behind nginx: the same on the cluster and on a Mac.
           platforms: linux/amd64,linux/arm64
           push: true
