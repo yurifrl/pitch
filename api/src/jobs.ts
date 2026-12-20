@@ -492,6 +492,16 @@ export function createJobs(deps: JobDeps): Jobs {
     }
   }
 
+  /**
+   * Whether a file is the song's to serve: any of a done song's, and the piano
+   * only once the row says it is ready, so a mux that finished after its
+   * watchdog gave up never serves what the job view says is not there.
+   */
+  async function serves(id: string, name: ResultName): Promise<boolean> {
+    const row = await deps.songs.get(id);
+    return row !== null && row.status === "done" && (name !== "piano" || row.piano === "ready");
+  }
+
   /** Puts a done song's piano behind the ones already waiting: the service plays one at a time. */
   function queuePiano(id: string, audioPath: string): void {
     pianos.push({ id, audioPath, cancel: new AbortController(), cancelled: false, settled: false });
@@ -523,12 +533,15 @@ export function createJobs(deps: JobDeps): Jobs {
     const service = deps.piano;
     // Its budget, and a little more for the call to notice: a port that never
     // answers its signal costs that song its piano, not the pianos behind it.
+    // A deleted song's piano that never unwinds frees the turn here too; only
+    // the row, already gone, is not written.
     const watchdog = setTimeout(() => {
-      if (work.settled || work.cancelled) return;
-      work.settled = true;
+      if (!work.settled && !work.cancelled) {
+        work.settled = true;
+        deps.log(`job ${work.id}: no piano: it took longer than its budget allows`);
+        void deps.songs.update(work.id, { piano: "none" }).catch(() => {});
+      }
       work.cancel.abort();
-      deps.log(`job ${work.id}: no piano: it took longer than its budget allows`);
-      void deps.songs.update(work.id, { piano: "none" }).catch(() => {});
       if (playing !== work) return;
       playing = null;
       pumpPiano();
@@ -630,14 +643,12 @@ export function createJobs(deps: JobDeps): Jobs {
     },
 
     async stat(id, name) {
-      const row = await deps.songs.get(id);
-      if (row === null || row.status !== "done") return null;
+      if (!(await serves(id, name))) return null;
       return deps.store.stat(id, name);
     },
 
     async read(id, name, range) {
-      const row = await deps.songs.get(id);
-      if (row === null || row.status !== "done") return null;
+      if (!(await serves(id, name))) return null;
       try {
         return await deps.store.read(id, name, range);
       } catch {

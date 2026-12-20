@@ -492,6 +492,43 @@ describe.skipIf(!DB_READY)("the piano, made after the song is done", () => {
     expect(fake.logs.some((entry) => entry.includes("no piano"))).toBe(false);
   });
 
+  test("a delete while a piano that ignores its abort plays still frees the turn for the next song's", async () => {
+    const second = songId("j2");
+    const started = gate();
+    let asked = 0;
+    const fake = await harness({
+      limits: { ...LIMITS, pianoBudgetMs: 5 },
+      // The first cover never answers and never hears its signal; the second is a normal one.
+      piano: fakePiano(() => {
+        asked += 1;
+        if (asked > 1) return Promise.resolve(PIANO_COVER);
+        started.open();
+        return Promise.withResolvers<Uint8Array>().promise;
+      }),
+    });
+    await fake.jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await started.wait;
+    await fake.jobs.remove(SONG);
+    await fake.jobs.create(second, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await fake.jobs.idle();
+
+    expect(await fake.jobs.get(SONG)).toBeNull();
+    expect((await fake.jobs.get(second))?.piano).toBe("ready");
+    // The deleted song's piano is not reported as given up on: it was stopped.
+    expect(fake.logs.some((entry) => entry.includes("no piano"))).toBe(false);
+  });
+
+  test("a piano file the row does not call ready is not served", async () => {
+    const fake = await harness({ muxPiano: async () => {} });
+    await fake.jobs.create(SONG, { youtubeUrl: SONG_URL, lyrics: "la\nla" });
+    await fake.jobs.idle();
+    // A mux that finished after its watchdog gave up: the file is there, the row says none.
+    await fake.store.put(SONG, "piano", "late");
+    expect((await fake.jobs.get(SONG))?.piano).toBe("none");
+    expect(await fake.jobs.stat(SONG, "piano")).toBeNull();
+    expect(await fake.jobs.read(SONG, "piano")).toBeNull();
+  });
+
   test("a delete while the piano waits its turn takes it out of the queue unplayed", async () => {
     const [first, second] = [songId("p1"), songId("p2")];
     const started = gate();
