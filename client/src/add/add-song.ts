@@ -31,6 +31,26 @@ import { ChartVersionError, LibraryError, type Library } from "../storage/librar
 export const POLL_MS = 3000;
 /** Polls in a row that may miss before a dropped connection pauses the song: about 30 s. */
 export const NETWORK_RETRIES = 10;
+/** How long the piano is asked for at the normal pace, before the asking slows down. */
+export const PIANO_BRISK_MS = 2 * 60_000;
+/** The slowest the piano is asked for. */
+export const PIANO_POLL_MAX_MS = 30_000;
+/**
+ * How long one run waits for a piano. Past it the run stops and the song keeps
+ * its mark, so the next `jobs.sync` (the app back in the foreground) asks again.
+ */
+export const PIANO_WAIT_MS = 20 * 60_000;
+
+/**
+ * The wait before the next ask for a piano, `elapsed` into the wait: the poll's
+ * own pace for the first minutes (a short song's piano is quick), then doubling
+ * each minute up to `PIANO_POLL_MAX_MS`, because a long song's takes as long as
+ * the song.
+ */
+export function pianoPollMs(elapsed: number): number {
+  if (elapsed < PIANO_BRISK_MS) return POLL_MS;
+  return Math.min(PIANO_POLL_MAX_MS, POLL_MS * 2 ** Math.ceil((elapsed - PIANO_BRISK_MS) / 60_000));
+}
 
 export type AddPhase =
   | { readonly kind: "sending" }
@@ -172,32 +192,22 @@ export async function addSong(
       onId(id);
     }
 
-    let misses = 0;
-    let job: JobView;
-    for (;;) {
-      if (signal.aborted) {
-        await discard(id);
-        return end({ kind: "cancelled" });
-      }
-      try {
-        job = await deps.api.job(id);
-        misses = 0;
-      } catch (error) {
-        if (error instanceof ApiError && error.code === "network" && misses < NETWORK_RETRIES) {
-          misses += 1;
-          await deps.sleep(POLL_MS, signal);
-          continue;
-        }
-        throw error;
-      }
-      last = job;
-      if (job.status === "failed") {
-        await discard(id);
-        return end({ kind: "failed", failure: job.error?.code ?? "internal", job });
-      }
-      if (job.status === "done") break;
-      onPhase({ kind: "processing", job });
-      await deps.sleep(POLL_MS, signal);
+    const job = await pollJob(deps, id, signal, {
+      settled: (seen) => {
+        last = seen;
+        if (seen.status === "done" || seen.status === "failed") return true;
+        onPhase({ kind: "processing", job: seen });
+        return false;
+      },
+      interval: () => POLL_MS,
+    });
+    if (job === null) {
+      await discard(id);
+      return end({ kind: "cancelled" });
+    }
+    if (job.status === "failed") {
+      await discard(id);
+      return end({ kind: "failed", failure: job.error?.code ?? "internal", job });
     }
 
     if (job.files === undefined) throw new ApiError("bad_answer", 200, "a finished job named no files");
@@ -249,30 +259,47 @@ async function awaitPiano(deps: AddDeps, id: string, title: string, signal: Abor
   };
 
   try {
-    let misses = 0;
-    for (;;) {
-      if (signal.aborted) return waiting;
-      let job: JobView;
-      try {
-        job = await deps.api.job(id);
-        misses = 0;
-      } catch (error) {
-        if (error instanceof ApiError && error.code === "network" && misses < NETWORK_RETRIES) {
-          misses += 1;
-          await deps.sleep(POLL_MS, signal);
-          continue;
-        }
-        throw error;
-      }
-      if (job.piano !== "coming") {
-        const piano = job.piano === "ready" ? job.files?.piano : undefined;
-        return await settle(typeof piano === "string" ? deps.api.fileUrl(piano) : null);
-      }
-      await deps.sleep(POLL_MS, signal);
-    }
+    const job = await pollJob(deps, id, signal, { settled: (seen) => seen.piano !== "coming", interval: pianoPollMs, limitMs: PIANO_WAIT_MS });
+    // Cancelled, or waited long enough for this run: the mark stays.
+    if (job === null) return waiting;
+    const piano = job.piano === "ready" ? job.files?.piano : undefined;
+    return await settle(typeof piano === "string" ? deps.api.fileUrl(piano) : null);
   } catch (error) {
     if (signal.aborted || failureOf(error) !== "not_found") return waiting;
     // The server no longer has the job, or the file: no piano will come.
     return await settle(null).catch(() => waiting);
+  }
+}
+
+interface PollOptions {
+  /** True for the answer that ends the poll; sees every answer that arrives. */
+  readonly settled: (job: JobView) => boolean;
+  /** The wait before the next ask, `elapsed` milliseconds into the poll. */
+  readonly interval: (elapsed: number) => number;
+  /** How long the poll may go on; absent, until it is settled or cancelled. */
+  readonly limitMs?: number;
+}
+
+/**
+ * Asks for a job until an answer settles it, the one way both waits ask: a
+ * dropped connection is ridden out for `NETWORK_RETRIES` polls in a row, and
+ * any other refusal throws. Resolves to the settling answer, or null when
+ * `signal` aborts or `limitMs` runs out first.
+ */
+async function pollJob(deps: AddDeps, id: string, signal: AbortSignal, options: PollOptions): Promise<JobView | null> {
+  const began = deps.now().getTime();
+  const elapsed = () => deps.now().getTime() - began;
+  let misses = 0;
+  for (;;) {
+    if (signal.aborted || (options.limitMs !== undefined && elapsed() >= options.limitMs)) return null;
+    try {
+      const job = await deps.api.job(id);
+      misses = 0;
+      if (options.settled(job)) return job;
+    } catch (error) {
+      if (!(error instanceof ApiError && error.code === "network" && misses < NETWORK_RETRIES)) throw error;
+      misses += 1;
+    }
+    await deps.sleep(options.interval(elapsed()), signal);
   }
 }

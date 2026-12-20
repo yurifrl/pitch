@@ -193,8 +193,8 @@ export default function AddSong() {
           <View style={styles.cost} accessibilityRole="text">
             <ClockIcon size={16} color={color.ink2} weight={2.7} />
             <Text style={styles.costText}>
-              A <Text style={styles.costStrong}>versão de piano</Text> ainda está sendo feita no servidor. Pode cantar agora: o botão Piano
-              aparece sozinho quando ela chegar.
+              A <Text style={styles.costStrong}>versão de piano</Text> ainda está sendo feita no servidor. Pode cantar agora: quando ela chegar, o botão
+              Piano aparece na próxima vez que você abrir a música.
             </Text>
           </View>
         ) : null}

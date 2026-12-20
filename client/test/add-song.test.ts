@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError, createPitchApi, type NewSongRequest } from "../src/api/client";
-import { POLL_MS, addSong, type AddDeps, type AddPhase } from "../src/add/add-song";
+import { PIANO_POLL_MAX_MS, PIANO_WAIT_MS, POLL_MS, addSong, pianoPollMs, type AddDeps, type AddPhase } from "../src/add/add-song";
 import { createAddJobs, type AddJobs } from "../src/add/jobs";
 import { progressOf, statusLine, stepsOf } from "../src/add/steps";
 import { jobProgress } from "@shared/contract";
@@ -323,6 +323,50 @@ describe("a song whose piano comes after it", () => {
     expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB });
     expect((await library.list())[0]).not.toHaveProperty("pianoComing");
     expect(server.deleted).toEqual([JOB]);
+  });
+
+  test("asks at the normal pace for two minutes, then slower and slower, never slower than every 30 s", () => {
+    expect(pianoPollMs(0)).toBe(POLL_MS);
+    expect(pianoPollMs(119_999)).toBe(POLL_MS);
+    expect(pianoPollMs(121_000)).toBe(2 * POLL_MS);
+    expect(pianoPollMs(181_000)).toBe(4 * POLL_MS);
+    expect(pianoPollMs(241_000)).toBe(8 * POLL_MS);
+    expect(pianoPollMs(301_000)).toBe(PIANO_POLL_MAX_MS);
+    expect(pianoPollMs(PIANO_WAIT_MS)).toBe(PIANO_POLL_MAX_MS);
+  });
+
+  test("a piano that keeps coming is waited for about 20 minutes, slowing down, then left marked for the next sync", async () => {
+    const { server, fs, deps, library } = setup();
+    server.states = [doneWith("coming")];
+    await library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z" });
+    await library.save(JOB, { video: `${BASE}/songs/${JOB}/video`, chart: `${BASE}/songs/${JOB}/chart` }, undefined, true);
+    // A fake clock the sleep moves on: the whole wait runs at once.
+    let clock = Date.parse("2026-12-12T10:00:00Z");
+    const waits: number[] = [];
+    const timed: AddDeps = {
+      ...deps,
+      now: () => new Date(clock),
+      sleep: async (ms) => {
+        waits.push(ms);
+        clock += ms;
+      },
+    };
+
+    const end = await addSong(timed, { kind: "piano", id: JOB, title: "Domingo lento" }, never(), () => {});
+
+    expect(end).toEqual({ kind: "done", id: JOB, title: "Domingo lento", pianoComing: true });
+    expect(waits.slice(0, 40).every((ms) => ms === POLL_MS)).toBe(true);
+    expect(waits.at(-1)).toBe(PIANO_POLL_MAX_MS);
+    expect([...waits].sort((a, b) => a - b)).toEqual(waits);
+    const spent = waits.reduce((sum, ms) => sum + ms, 0);
+    expect(spent).toBeGreaterThanOrEqual(PIANO_WAIT_MS);
+    expect(spent).toBeLessThan(PIANO_WAIT_MS + PIANO_POLL_MAX_MS);
+    // Far fewer asks than a 3 s poll would make in 20 minutes (400).
+    expect(waits.length).toBeLessThan(100);
+    // Stopped, not given up: the mark stays and the server keeps the job.
+    expect(fs.data.get(JOB)!.has(SONG_FILES.job)).toBe(true);
+    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB, pianoComing: true });
+    expect(server.deleted).toEqual([]);
   });
 
   test("an older server that says nothing of the piano is followed as before", async () => {
