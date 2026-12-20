@@ -134,6 +134,14 @@ describe("the API client", () => {
     expect(() => api.fileUrl("https://elsewhere.example/x")).toThrow(ApiError);
   });
 
+  test("reads a piano state it knows, and one it does not as none said at all", async () => {
+    const answer = (piano: unknown) => async () => Response.json({ id: JOB, status: "done", progress: 1, piano });
+    expect((await createPitchApi({ baseUrl: BASE }, answer("coming")).job(JOB)).piano).toBe("coming");
+    const unknown = await createPitchApi({ baseUrl: BASE }, answer("humming")).job(JOB);
+    expect(unknown.status).toBe("done");
+    expect(unknown).not.toHaveProperty("piano");
+  });
+
   test("refuses a job state of an unknown shape", async () => {
     const api = createPitchApi({ baseUrl: BASE }, async () => Response.json({ id: "x", status: "dancing", progress: 0 }));
     await expect(api.job("x")).rejects.toMatchObject({ code: "bad_answer" });

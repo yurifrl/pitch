@@ -4,7 +4,7 @@ import { POLL_MS, addSong, type AddDeps, type AddPhase } from "../src/add/add-so
 import { createAddJobs, type AddJobs } from "../src/add/jobs";
 import { progressOf, statusLine, stepsOf } from "../src/add/steps";
 import { jobProgress } from "@shared/contract";
-import { memoryFs } from "../src/storage/fs";
+import { DownloadError, memoryFs } from "../src/storage/fs";
 import { createLibrary, SONG_FILES } from "../src/storage/library";
 import { BASE, JOB, fakeServer, instantSleep, job, sampleChart } from "./fakes";
 
@@ -252,6 +252,94 @@ describe("adding a song", () => {
   });
 });
 
+/** The job at done, its piano coming, ready (named in `files`), or not coming. */
+function doneWith(piano: "coming" | "ready" | "none") {
+  const files = { video: `/songs/${JOB}/video`, chart: `/songs/${JOB}/chart`, ...(piano === "ready" ? { piano: `/songs/${JOB}/piano` } : {}) };
+  return job("done", { files, piano });
+}
+
+describe("a song whose piano comes after it", () => {
+  test("is saved and singable at done, and its piano is fetched later, the server freed only then", async () => {
+    const { server, fs, deps, library } = setup();
+    server.states = [job("building"), doneWith("coming"), doneWith("coming"), doneWith("ready")];
+    const atDone: { chart: boolean; piano: boolean; deleted: number }[] = [];
+    const phases: AddPhase[] = [];
+    const end = await addSong(deps, start, never(), (phase) => {
+      phases.push(phase);
+      if (phase.kind === "done" && phase.pianoComing === true) {
+        const folder = fs.data.get(JOB)!;
+        atDone.push({ chart: folder.has(SONG_FILES.chart), piano: folder.has(SONG_FILES.piano), deleted: server.deleted.length });
+      }
+    });
+
+    // At done: the song is complete on the phone, with no piano yet, and the job is kept.
+    expect(atDone).toEqual([{ chart: true, piano: false, deleted: 0 }]);
+    expect(phases.filter((phase) => phase.kind === "done")).toEqual([
+      { kind: "done", id: JOB, title: "Domingo lento", pianoComing: true },
+      { kind: "done", id: JOB, title: "Domingo lento" },
+    ]);
+    expect(end).toEqual({ kind: "done", id: JOB, title: "Domingo lento" });
+    // Later: the piano is in the folder, the job is forgotten on both sides.
+    expect(await library.pianoUri(JOB)).toBe(`memory://songs/${JOB}/${SONG_FILES.piano}`);
+    expect(fs.data.get(JOB)!.has(SONG_FILES.job)).toBe(false);
+    expect((await library.list())[0]).toEqual(expect.not.objectContaining({ pianoComing: true }));
+    expect(server.deleted).toEqual([JOB]);
+  });
+
+  test("a piano that will not come frees the server and leaves the song as it is", async () => {
+    const { server, fs, deps, library } = setup();
+    server.states = [doneWith("coming"), doneWith("none")];
+    expect(await addSong(deps, start, never(), () => {})).toEqual({ kind: "done", id: JOB, title: "Domingo lento" });
+    expect(await library.pianoUri(JOB)).toBeNull();
+    expect(fs.data.get(JOB)!.has(SONG_FILES.job)).toBe(false);
+    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB });
+    expect(server.deleted).toEqual([JOB]);
+  });
+
+  test("a piano download that fails never harms the song: it waits for the next try, or gives up on a 404", async () => {
+    const { server, fs, deps, library } = setup();
+    server.states = [doneWith("ready")];
+    // Saved while the piano was still coming.
+    await library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z" });
+    await library.save(JOB, { video: `${BASE}/songs/${JOB}/video`, chart: `${BASE}/songs/${JOB}/chart` }, undefined, true);
+    const saved = [...fs.data.get(JOB)!.keys()].sort();
+
+    // The download is cut off halfway, as iOS does to an app it suspends.
+    const download = fs.download;
+    fs.download = async (folder, name, url, signal) => {
+      await download(folder, name, url, signal);
+      if (name === SONG_FILES.piano) throw new DownloadError("network", null, "the connection was lost");
+    };
+    const piano = { kind: "piano", id: JOB, title: "Domingo lento" } as const;
+    expect(await addSong(deps, piano, never(), () => {})).toEqual({ kind: "done", id: JOB, title: "Domingo lento", pianoComing: true });
+    expect([...fs.data.get(JOB)!.keys()].sort()).toEqual(saved);
+    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB, pianoComing: true });
+    expect(server.deleted).toEqual([]);
+
+    fs.download = download;
+    server.pianoStatus = 404;
+    expect(await addSong(deps, piano, never(), () => {})).toEqual({ kind: "done", id: JOB, title: "Domingo lento" });
+    expect(await library.pianoUri(JOB)).toBeNull();
+    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB });
+    expect((await library.list())[0]).not.toHaveProperty("pianoComing");
+    expect(server.deleted).toEqual([JOB]);
+  });
+
+  test("an older server that says nothing of the piano is followed as before", async () => {
+    const { server, fs, deps, library } = setup();
+    // No `piano` field: what `files` names at done is all there is.
+    server.states = [job("building"), job("done", { files: { video: `/songs/${JOB}/video`, chart: `/songs/${JOB}/chart`, piano: `/songs/${JOB}/piano` } })];
+    const phases: AddPhase[] = [];
+    expect(await addSong(deps, start, never(), (phase) => phases.push(phase))).toEqual({ kind: "done", id: JOB, title: "Domingo lento" });
+    expect(phases.some((phase) => phase.kind === "done" && phase.pianoComing === true)).toBe(false);
+    expect(await library.pianoUri(JOB)).not.toBeNull();
+    expect(fs.data.get(JOB)!.has(SONG_FILES.job)).toBe(false);
+    expect(server.deleted).toEqual([JOB]);
+    // One poll past building, and none after done.
+    expect(server.seen.filter((seen) => seen.method === "GET" && seen.url === `${BASE}/songs/${JOB}`)).toHaveLength(2);
+  });
+});
+
 describe("the songs being added", () => {
   function jobsWith(ctx: ReturnType<typeof setup>, ready: { value: boolean }): AddJobs {
     let clock = 0;
@@ -347,6 +435,33 @@ describe("the songs being added", () => {
     expect(ctx.server.deleted).toEqual([JOB]);
   });
 
+  test("a saved song's piano is waited for after the app restarts, and the song list sees the song at once", async () => {
+    const ctx = setup();
+    ctx.server.states = [doneWith("coming")];
+    // The first launch: the song is saved, then the app is killed while it waits.
+    const frozen = createAddJobs(ctx.library, async () => ({ ...ctx.deps, sleep: () => new Promise<void>(() => {}) }));
+    const before = frozen.finishedCount();
+    const key = frozen.start({ request, title: "Domingo lento" });
+    await until(() => frozen.get(key)?.phase.kind === "done");
+    expect(frozen.get(key)!.phase).toMatchObject({ pianoComing: true });
+    // The list is told the folders changed at done, not only when the run ends.
+    expect(frozen.finishedCount()).toBeGreaterThan(before);
+    // Cancelling a saved song is not deleting it.
+    frozen.cancel(key);
+    expect(frozen.get(key)!.phase).toMatchObject({ kind: "done", pianoComing: true });
+    expect(ctx.server.deleted).toEqual([]);
+
+    // The next launch: a new store over the same folders, and the piano is ready.
+    ctx.server.states = [doneWith("ready")];
+    const library = createLibrary(ctx.fs, () => new Date("2026-12-12T11:00:00Z"));
+    const jobs = createAddJobs(library, async () => ({ ...ctx.deps, library }));
+    await jobs.sync();
+    await until(() => jobs.byId(JOB)?.phase.kind === "done" && !("pianoComing" in jobs.byId(JOB)!.phase));
+    expect(await library.pianoUri(JOB)).not.toBeNull();
+    expect((await library.list())[0]).toMatchObject({ kind: "ready", id: JOB });
+    expect(ctx.server.deleted).toEqual([JOB]);
+  });
+
   test("a song killed mid-upload is found at the next start and cancelled on the server", async () => {
     const ctx = setup();
     await ctx.library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z", abandon: true });
@@ -368,12 +483,16 @@ describe("the steps on screen", () => {
     expect(states({ kind: "done", id: "x", title: "t" })).toEqual(["done", "done", "done", "done"]);
   });
 
-  test("say the last step makes the piano version too, which the server does while building", () => {
+  test("say the last step puts the lyrics and the notes together; the piano comes after", () => {
     expect(stepsOf({ kind: "processing", job: job("building") })[3]).toMatchObject({
       status: "building",
-      detail: "Juntando letra e notas, e fazendo a versão de piano",
+      detail: "Juntando letra e notas",
       state: "active",
     });
+    const waiting: AddPhase = { kind: "done", id: JOB, title: "t", pianoComing: true };
+    expect(states(waiting)).toEqual(["done", "done", "done", "done"]);
+    expect(statusLine(waiting)).toBe("pronta · piano a caminho…");
+    expect(statusLine({ kind: "done", id: JOB, title: "t" })).toBe("pronta");
   });
 
   test("mark the step a failure stopped on", () => {

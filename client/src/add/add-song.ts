@@ -2,6 +2,11 @@
  * Adding one song, from the request to a complete folder on the phone.
  *
  *   sending → processing (polled every 3 s) → saving → done
+ *        ↘ done while the server still makes the piano version (`job.piano`
+ *          is `coming`): the song is saved and singable, the job is kept on
+ *          both sides, and the poll goes on for the piano alone; once it is
+ *          ready it is fetched into the folder and the job is deleted as at
+ *          any other done. Nothing in that wait can harm the saved song.
  *        ↘ paused: anything that may pass (no connection, iOS stopping a
  *          download, a full disk, a wrong password). job.json stays and the
  *          job is picked up again (`jobs.sync`) when the app comes back to the
@@ -31,7 +36,8 @@ export type AddPhase =
   | { readonly kind: "sending" }
   | { readonly kind: "processing"; readonly job: JobView }
   | { readonly kind: "saving"; readonly job: JobView }
-  | { readonly kind: "done"; readonly id: string; readonly title: string }
+  /** Saved and singable; `pianoComing` while its piano version is still on its way. */
+  | { readonly kind: "done"; readonly id: string; readonly title: string; readonly pianoComing?: true }
   /** Stopped by something that may pass; kept, and tried again later. */
   | { readonly kind: "paused"; readonly failure: AppFailure; readonly job: JobView | null }
   | { readonly kind: "failed"; readonly failure: AppFailure; readonly job: JobView | null }
@@ -39,13 +45,15 @@ export type AddPhase =
 
 /**
  * Where a run starts: a new request, a job the app already has a folder for,
- * or one to delete on both sides (cancelled while nothing was running, or a
- * cancel that could not reach the server before).
+ * one to delete on both sides (cancelled while nothing was running, or a
+ * cancel that could not reach the server before), or a saved song whose piano
+ * version is still to be fetched.
  */
 export type AddStart =
   | { readonly kind: "new"; readonly request: NewSongRequest; readonly title: string }
   | { readonly kind: "resume"; readonly id: string }
-  | { readonly kind: "abandon"; readonly id: string };
+  | { readonly kind: "abandon"; readonly id: string }
+  | { readonly kind: "piano"; readonly id: string; readonly title: string };
 
 export interface AddDeps {
   readonly api: PitchApi;
@@ -117,6 +125,11 @@ export async function addSong(
     onId(start.id);
     await discard(start.id);
     return end({ kind: "cancelled" });
+  }
+
+  if (start.kind === "piano") {
+    onId(start.id);
+    return end(await awaitPiano(deps, start.id, start.title, signal, onPhase));
   }
 
   try {
@@ -191,8 +204,12 @@ export async function addSong(
     onPhase({ kind: "saving", job });
     const { video, chart, piano } = job.files;
     const downloads = { video: deps.api.fileUrl(video), chart: deps.api.fileUrl(chart), ...(typeof piano === "string" ? { piano: deps.api.fileUrl(piano) } : {}) };
-    const meta = await deps.library.save(id, downloads, signal);
+    // A server too old to say anything of the piano is the one that made it
+    // before `done`: what `files` names is all there is.
+    const pianoComing = job.piano === "coming";
+    const meta = await deps.library.save(id, downloads, signal, pianoComing);
     // A cancel that lands after this point keeps the song: it is already complete.
+    if (pianoComing) return end(await awaitPiano(deps, id, meta.title, signal, onPhase));
     // The server's copy is no longer needed once the phone has it.
     await deps.api.cancel(id).catch(() => {});
     return end({ kind: "done", id, title: meta.title });
@@ -210,5 +227,52 @@ export async function addSong(
     // Kept: an update reads the chart this version cannot.
     if (failure === "app_outdated") return end({ kind: "failed", failure, job: last });
     return end({ kind: "paused", failure, job: last });
+  }
+}
+
+/**
+ * Waits for the piano version of a song already saved, polling its job as the
+ * add loop does, and fetches it into the song's folder once it is ready. The
+ * song is never at stake: a cancel, a lost connection or a full phone stop the
+ * wait and leave the job marked (`pianoComing`), so the next `jobs.sync` asks
+ * again; only an answer that ends the wait (ready, not coming, or a job the
+ * server no longer has) forgets the job and frees the server, as any done does.
+ */
+async function awaitPiano(deps: AddDeps, id: string, title: string, signal: AbortSignal, onPhase: (phase: AddPhase) => void): Promise<AddPhase> {
+  const waiting: AddPhase = { kind: "done", id, title, pianoComing: true };
+  onPhase(waiting);
+
+  const settle = async (url: string | null): Promise<AddPhase> => {
+    await deps.library.piano(id, url, signal);
+    await deps.api.cancel(id).catch(() => {});
+    return { kind: "done", id, title };
+  };
+
+  try {
+    let misses = 0;
+    for (;;) {
+      if (signal.aborted) return waiting;
+      let job: JobView;
+      try {
+        job = await deps.api.job(id);
+        misses = 0;
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "network" && misses < NETWORK_RETRIES) {
+          misses += 1;
+          await deps.sleep(POLL_MS, signal);
+          continue;
+        }
+        throw error;
+      }
+      if (job.piano !== "coming") {
+        const piano = job.piano === "ready" ? job.files?.piano : undefined;
+        return await settle(typeof piano === "string" ? deps.api.fileUrl(piano) : null);
+      }
+      await deps.sleep(POLL_MS, signal);
+    }
+  } catch (error) {
+    if (signal.aborted || failureOf(error) !== "not_found") return waiting;
+    // The server no longer has the job, or the file: no piano will come.
+    return await settle(null).catch(() => waiting);
   }
 }

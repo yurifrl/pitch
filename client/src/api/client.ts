@@ -13,6 +13,7 @@ import {
   JOB_ID_HEADER,
   isErrorCode,
   isJobId,
+  isPianoState,
   isTimingService,
   type ErrorCode,
   type JobView,
@@ -306,7 +307,11 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
     async job(id) {
       const answer = await json(await call(`/songs/${encodeURIComponent(id)}`));
       if (!isJobView(answer)) throw new ApiError("bad_answer", 200, "the job's state has an unknown shape");
-      return answer;
+      // A piano state this app does not know is read as none said at all: the
+      // song is saved as an older server's would be, never failed for it.
+      if (answer.piano === undefined || isPianoState(answer.piano)) return answer;
+      const { piano: _unknown, ...known } = answer;
+      return known;
     },
 
     async cancel(id) {

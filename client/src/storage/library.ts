@@ -3,11 +3,14 @@
  *
  *   job.json     only while the song is being added: what the screen needs to
  *                pick the job up again after the app was closed, or, marked
- *                `abandon`, a job whose server copy is still to be deleted
+ *                `abandon`, a job whose server copy is still to be deleted, or,
+ *                marked `pianoComing` beside a chart, a saved song whose piano
+ *                version the server is still making
  *   video.mp4    the song itself
  *   piano.mp4    the same video with a piano cover of the song as its sound,
- *                when the server could make one; a song without it (every song
- *                saved before there were covers) is complete all the same
+ *                when the server could make one, at once or later; a song
+ *                without it (every song saved before there were covers) is
+ *                complete all the same
  *   meta.json    what is mine and not the song's: best score, when I last sang
  *                it, my octave shift, and a summary of the chart so the list
  *                never parses one
@@ -54,6 +57,12 @@ export interface PendingJob {
    * cancelled at the next start) and when a cancel could not reach the server.
    */
   readonly abandon?: true;
+  /**
+   * Set once the song is saved while the server is still making its piano
+   * version: the folder is a song, and the job is kept only to fetch the piano
+   * when it is ready (`Library.piano`).
+   */
+  readonly pianoComing?: true;
 }
 
 /** What the app keeps beside a song's chart. */
@@ -76,7 +85,7 @@ export interface SongMeta {
 }
 
 export type LibrarySong =
-  | ({ readonly kind: "ready"; readonly id: string; readonly bytes: number } & SongMeta)
+  | ({ readonly kind: "ready"; readonly id: string; readonly bytes: number; readonly pianoComing?: true } & SongMeta)
   | ({ readonly kind: "pending"; readonly bytes: number } & PendingJob);
 
 export interface Usage {
@@ -113,8 +122,17 @@ export interface Library {
    * Downloads a finished job's files into its folder, `chart.json` last. When
    * `signal` aborts it stops, before the folder stops being a pending job. A
    * piano version that does not arrive is left out: the song is saved without it.
+   * With `pianoComing` the job is kept beside the saved song, marked, so the
+   * piano the server is still making can be fetched later, after a restart too.
    */
-  save(id: string, files: SongDownloads, signal?: AbortSignal): Promise<SongMeta>;
+  save(id: string, files: SongDownloads, signal?: AbortSignal, pianoComing?: boolean): Promise<SongMeta>;
+  /**
+   * Ends the wait for a saved song's piano version: downloads it into the
+   * folder when `url` is given, then forgets the job. A download that fails
+   * throws and leaves the song exactly as it was, still waiting. A song deleted
+   * meanwhile is not brought back. Returns whether the piano arrived.
+   */
+  piano(id: string, url: string | null, signal?: AbortSignal): Promise<boolean>;
   /** Deletes a song, or a pending one's leftovers. */
   remove(id: string): Promise<void>;
   chart(id: string): Promise<SongChart>;
@@ -208,7 +226,13 @@ function readJob(id: string, text: string | null): PendingJob | null {
     return null;
   }
   if (typeof value !== "object" || value === null || !isText(value.title) || !isText(value.startedAt)) return null;
-  return { id, title: value.title, startedAt: value.startedAt, ...(value.abandon === true ? { abandon: true } : {}) };
+  return {
+    id,
+    title: value.title,
+    startedAt: value.startedAt,
+    ...(value.abandon === true ? { abandon: true } : {}),
+    ...(value.pianoComing === true ? { pianoComing: true } : {}),
+  };
 }
 
 /** Newest of two ISO dates first; null last. */
@@ -284,13 +308,14 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
     // A draft only ever sits beside a saved chart, so a folder with a draft and
     // no chart is a song whose edited chart was being moved in: read it from the draft.
     if (names.has(SONG_FILES.chart) || names.has(SONG_FILES.draft)) {
+      const coming = job?.pianoComing === true ? { pianoComing: true as const } : {};
       const found = readMeta(await fs.read(id, SONG_FILES.meta));
-      if (found !== null) return { kind: "ready", id, bytes, ...found };
+      if (found !== null) return { kind: "ready", id, bytes, ...found, ...coming };
       const chartText = (await fs.read(id, SONG_FILES.chart)) ?? (await fs.read(id, SONG_FILES.draft));
       if (chartText !== null) {
         const rebuilt = freshMeta(parseChart(chartText), job?.title ?? null);
         await writeMeta(id, rebuilt);
-        return { kind: "ready", id, bytes, ...rebuilt };
+        return { kind: "ready", id, bytes, ...rebuilt, ...coming };
       }
     }
     if (job !== null) return { kind: "pending", bytes, ...job };
@@ -331,7 +356,7 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
       await fs.write(id, SONG_FILES.job, JSON.stringify(job));
     },
 
-    async save(id, files, signal) {
+    async save(id, files, signal, pianoComing = false) {
       await fs.download(id, SONG_FILES.video, files.video, signal);
       stopIfAborted(signal);
       if (files.piano !== undefined) {
@@ -351,12 +376,35 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
       const started = readJob(id, await fs.read(id, SONG_FILES.job));
       const saved = freshMeta(chart, started?.title ?? null);
       await writeMeta(id, saved);
+      // Marked before the chart makes the folder a song, so no moment passes
+      // in which the song exists and its coming piano is forgotten.
+      if (pianoComing) {
+        const job: PendingJob = { id, title: started?.title ?? saved.title, startedAt: started?.startedAt ?? now().toISOString(), pianoComing: true };
+        await fs.write(id, SONG_FILES.job, JSON.stringify(job));
+      }
       await fs.write(id, SONG_FILES.chart, text);
       await fs.remove(id, SONG_FILES.chartPart);
       // The last moment a cancel can land: past this the folder is a song, not a job.
       stopIfAborted(signal);
-      await fs.remove(id, SONG_FILES.job);
+      if (!pianoComing) await fs.remove(id, SONG_FILES.job);
       return saved;
+    },
+
+    async piano(id, url, signal) {
+      const job = readJob(id, await fs.read(id, SONG_FILES.job));
+      // Deleted from the library, or already settled: nothing to come back to.
+      if (job?.pianoComing !== true) return false;
+      if (url !== null) {
+        try {
+          await fs.download(id, SONG_FILES.piano, url, signal);
+        } catch (error) {
+          // What a cut-off download left is no piano; the song beside it is untouched.
+          await fs.remove(id, SONG_FILES.piano).catch(() => {});
+          throw error;
+        }
+      }
+      await fs.remove(id, SONG_FILES.job);
+      return url !== null;
     },
 
     async remove(id) {

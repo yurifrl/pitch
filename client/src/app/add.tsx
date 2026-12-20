@@ -189,6 +189,16 @@ export default function AddSong() {
           ))}
         </Card>
 
+        {done?.pianoComing === true ? (
+          <View style={styles.cost} accessibilityRole="text">
+            <ClockIcon size={16} color={color.ink2} weight={2.7} />
+            <Text style={styles.costText}>
+              A <Text style={styles.costStrong}>versão de piano</Text> ainda está sendo feita no servidor. Pode cantar agora: o botão Piano
+              aparece sozinho quando ela chegar.
+            </Text>
+          </View>
+        ) : null}
+
         {done === null && failed === null ? (
           <View style={styles.cost}>
             <ClockIcon size={16} color={color.ink2} weight={2.7} />

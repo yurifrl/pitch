@@ -4,8 +4,8 @@
  * The add-song screen starts one and watches it; the song list watches all of
  * them. Closing the screen leaves the song running. `sync` reconciles the runs
  * with the folders on the phone: it picks up a song the app was closed during,
- * tries a paused one again, and finishes a cancel that could not reach the
- * server. The composition root calls it at start, whenever the app returns to
+ * tries a paused one again, finishes a cancel that could not reach the
+ * server, and goes on waiting for a saved song's piano version. The composition root calls it at start, whenever the app returns to
  * the foreground, and after the settings are saved.
  */
 
@@ -52,7 +52,10 @@ export interface AddJobs {
   subscribe(listener: () => void): () => void;
   /** Goes up on every change, for `useSyncExternalStore`. */
   version(): number;
-  /** How many runs have ended, whatever their end: a change means the folders may have changed. */
+  /**
+   * How many runs have ended, whatever their end, or saved a song and gone on
+   * waiting for its piano: a change means the folders may have changed.
+   */
   finishedCount(): number;
 }
 
@@ -87,6 +90,8 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
     if (phase !== undefined) {
       const mark = phase.kind === "processing" ? phase.job.status : phase.kind === "saving" ? "saving" : phase.kind === "done" ? "done" : null;
       if (mark !== null && seen[mark] === undefined) seen = { ...seen, [mark]: clock() };
+      // A song saved while its piano is still coming is in the library already.
+      if (phase.kind === "done" && entry.phase.kind !== "done") ended += 1;
     }
     entries.set(key, { ...entry, ...change, seen });
     notify();
@@ -105,6 +110,8 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
       try {
         const ready = await depsFor().catch(() => null);
         const entry = entries.get(key);
+        // A saved song waiting for its piano stays done; the next sync asks again.
+        if (ready === null && entry?.phase.kind === "done") return;
         if (ready === null) {
           // Kept as it is; saving the settings runs `sync`, which tries again.
           const job = entry !== undefined && "job" in entry.phase ? entry.phase.job : null;
@@ -123,7 +130,7 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
           controller.signal,
           (phase) => update(key, { phase }),
           (id) => {
-            if (start.kind !== "abandon") starts.set(key, () => ({ kind: "resume", id }));
+            if (start.kind === "new") starts.set(key, () => ({ kind: "resume", id }));
             update(key, { id });
           },
         );
@@ -135,6 +142,17 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
         notify();
       }
     })();
+  }
+
+  /** Gives a saved song whose piano is still coming a run that waits for it, unless one already does. */
+  function awaitPiano(id: string, title: string): void {
+    const key = byId(id)?.key ?? id;
+    if (controllers.has(key)) return;
+    if (!entries.has(key)) {
+      entries.set(key, { key, id, title, phase: { kind: "done", id, title, pianoComing: true }, seen: {} });
+      notify();
+    }
+    run(key, () => ({ kind: "piano", id, title }));
   }
 
   function abandon(key: string, id: string): void {
@@ -159,7 +177,10 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
           if (entry.phase.kind === "paused" && next !== undefined) run(key, next);
         }
         for (const song of await library.list()) {
-          if (song.kind !== "pending") continue;
+          if (song.kind === "ready") {
+            if (song.pianoComing === true) awaitPiano(song.id, song.title);
+            continue;
+          }
           const entry = byId(song.id);
           const key = entry?.key ?? song.id;
           if (controllers.has(key)) continue;
@@ -183,10 +204,12 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
     byId,
 
     cancel(key) {
+      const entry = entries.get(key);
+      // A saved song is not touched, even while its piano is still coming.
+      if (entry?.phase.kind === "done") return;
       const live = controllers.get(key);
       if (live !== undefined) return live.abort();
-      const entry = entries.get(key);
-      if (entry === undefined || entry.phase.kind === "done") return;
+      if (entry === undefined) return;
       if (entry.id === null) {
         // Never sent: there is nothing on the server or the phone to delete.
         ended += 1;

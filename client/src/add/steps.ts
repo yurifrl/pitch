@@ -22,7 +22,7 @@ const STEPS: readonly { status: WorkingStatus; title: string; working: string; s
   { status: "fetching", title: "Pegar a música", working: "Baixando no servidor", short: "pegando a música" },
   { status: "timing", title: "Alinhar a letra com o canto", working: "Ouvindo o canto, pelo servidor", short: "alinhando a letra" },
   { status: "pitch", title: "Encontrar as notas", working: "Ouvindo a melodia no servidor", short: "encontrando as notas" },
-  { status: "building", title: "Montar a música", working: "Juntando letra e notas, e fazendo a versão de piano", short: "montando" },
+  { status: "building", title: "Montar a música", working: "Juntando letra e notas", short: "montando" },
 ];
 
 /** When each status was first seen, in milliseconds. */
@@ -117,7 +117,7 @@ export function statusLine(phase: AddPhase | null): string {
           ? "pausada · falta espaço no aparelho"
           : "pausada · continua quando a conexão voltar";
     case "done":
-      return "pronta";
+      return phase.pianoComing === true ? "pronta · piano a caminho…" : "pronta";
     case "failed":
       return "não deu certo";
     case "cancelled":
