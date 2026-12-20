@@ -452,7 +452,8 @@ yt-dlp runs with an argument list, never a shell, so neither a hostile link nor 
 add a flag.
 
 `docker/Dockerfile.api` builds the image from the repository root, so `shared/` sits beside `api/`
-(the service imports it by relative path), on `oven/bun` with ffmpeg, and installs yt-dlp as its
+(the service imports it as `@shared/*`, and the image carries the `api/tsconfig.json` that
+resolves it), on `oven/bun` with ffmpeg, and installs yt-dlp as its
 **universal zipapp** at a pinned version, checked against the release's `SHA2-256SUMS` on the file
 it downloads — it is pure Python, so one download serves both architectures. The container runs as
 uid 1000, so `runAsNonRoot` can be verified. `.github/workflows/pitch-api.yml` runs the shared and
@@ -557,10 +558,9 @@ api/         the song server and the commands
              report.ts
              fixtures/: committed samples, so --from runs with no key, network or bill
              test/: the suite
-client/      the Expo app: src/ (the screens, the microphone, storage, the editor, the settings,
-             and src/shared/: audio.ts, chart.ts and contract.ts, the three doors through which
-             the app reaches the shared package), test/, assets/, and its Expo configuration
-             (app.json, app.config.ts, eas.json, metro.config.js)
+client/      the Expo app: src/ (the screens, the microphone, storage, the editor and the
+             settings), test/, assets/, and its Expo configuration (app.json, app.config.ts,
+             eas.json, metro.config.js)
 services/    core/: songcore, what both Python services share (settings, the upload guard,
              the ffmpeg decode), with its own suite
              pitch/: the note service — FastAPI app, vendored RMVPE, pytest suite
@@ -573,10 +573,12 @@ deploy/      home-systems/pitch.yaml, the one ArgoCD Application
 
 `shared`, `api` and `client` are three separate Bun packages: each owns its `package.json`,
 `bun.lock`, `tsconfig.json` and `node_modules`, and there is no root install and no workspace.
-`task install` runs the three in order. They reach each other by plain relative path
-(`../../shared/src/chart/types`) — there is no path alias and no published package — so nothing
-is linked or built between them, and the modules the commands and the tests use are the ones
-that run in the image.
+`task install` runs the three in order. `api` and `client` reach the shared package through one
+path alias, `@shared/*`, declared in each one's `tsconfig.json` and pointing at `../shared/src`:
+bun reads it at run time, `tsc` at check time, and Metro through Expo's tsconfig-paths support.
+Nothing is linked, published or built between them, so the modules the commands and the tests
+use are the ones that run in the image — the API's image carries `api/tsconfig.json` and runs
+from the folder it sits in, so the alias resolves in the container too.
 
 `api/fixtures/song` and `api/fixtures/song-en` are real excerpts: the first three lines of a
 Portuguese song and of an English one, cut from saved ElevenLabs answers, so they carry the shape
