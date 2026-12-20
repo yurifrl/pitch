@@ -349,18 +349,21 @@ repo's `.env` for local runs), copy
 and the same mp4 with a piano in place of the song come out. It imports `shared/src/chart/`,
 `api/src/timing/` and the service clients in `api/src/clients/` directly, so the chart the app
 plays is built by the same code `api/scripts/pitch-test.ts` runs; only the processes around
-that — yt-dlp, ffmpeg, the three services — sit behind ports (`fetchSong`, `LyricTimer`,
-`PitchClient`, `PianoClient`, `muxPiano`, a file store), which is why the whole pipeline runs
-against fakes in `cd api && bun test`.
+that — yt-dlp, ffmpeg, the three services, Postgres — sit behind ports (`fetchSong`, `LyricTimer`,
+`PitchClient`, `PianoClient`, `muxPiano`, a file store, a song store), which is why the whole
+pipeline runs against fakes in `cd api && bun test`.
 
 The contract is seven endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
-on a create, so it can cancel a song whose answer it never saw):
+on a create, so it can cancel a song whose answer it never saw). A song id is 11 characters of
+`A-Za-z0-9_-`, minted by `newJobId()` in `shared/src/contract.ts`; both sides make them the same way
+and both refuse any other shape, so an id is as short as the YouTube video id beside it wherever it
+is shown, logged or used as a folder name.
 
 | | |
 | --- | --- |
 | `POST /songs` | JSON `{ youtubeUrl, lyrics, language?, title? }`, or multipart with a `file` part plus the same text fields. Answers `202 { id }`. |
 | `GET /songs/:id` | `{ id, status, progress, title, duration, error?, files? }`; `progress` runs 0..1 over `queued`, `fetching`, `timing`, `pitch`, `building`, `done`, and `files` (`/songs/<id>/video`, `/songs/<id>/chart`, and `/songs/<id>/piano` when the piano version was made) appears once it is done. A `failed` job keeps the step it died on and carries `error.code`. |
-| `GET /songs/:id/chart` | the SongChart v1 JSON, as `chart.json` holds it. |
+| `GET /songs/:id/chart` | the SongChart v1 JSON, byte for byte as the pipeline wrote it: the chart is a column on the song's row, not a file. |
 | `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
 | `GET /songs/:id/piano` | the piano version, served exactly as the video: the same picture, the piano cover as its only sound, the same length to the frame, so the phone swaps one for the other mid-song. `404` for a song that finished without one. |
 | `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, and its folder goes with it. |
@@ -390,6 +393,20 @@ every installed app checks, so a new one would fail their imports. It is an extr
 wrong making it — the service down, busy or refusing, its budget spent, ffmpeg failing — is one
 log line (`job <id>: no piano: …`), and the song finishes `done` without `files.piano`. Only a
 cancel stops it there.
+
+**Where a song lives: a row in Postgres, and its files on the volume.** `DATABASE_URL` is
+required — the server refuses to start without one — and boot applies every migration in
+`api/db/migrations` before the first request is served (`api/src/core/db.ts` holds the one pool,
+`api/src/core/migrate.ts` the runner, `api/src/songs.ts` the one place SQL is written). The row
+carries the step the song reached, its title and length, why it failed and the chart itself, so a
+restart finds every song again; the process keeps only the songs it is making now. The video and
+its piano version stay on the volume, one folder per id, because a chart is small and an mp4 is
+not — and on the cluster that volume is an `emptyDir`, so a restart keeps the songs and loses
+their files. Boot puts the two sides back in step before it serves anything: a song neither
+`done` nor `failed` is one a dead process left, so it is failed as `internal` (`boot: failed the
+N songs a previous process left mid-flight`); a folder no row names is unreachable and goes
+(`boot: dropped the N folders no song claims`); a `done` song whose folder is gone can never be
+played, so the row goes too (`boot: forgot the N songs whose files are gone`).
 
 **The piano is its own service, and optional.** It runs apart from the note service
 (`services/piano`, image `ghcr.io/yurifrl/pitch-piano`) because its beat tracker has no
@@ -443,7 +460,7 @@ it, `TIMING_BUDGET_MINUTES` (6) for the aligner, `PITCH_BUDGET_MINUTES` (10) for
 `PIANO_BUDGET_MINUTES` (10) for the piano cover and its mux —
 and a running song older than all four put together is failed as `internal` with the slot freed, so
 a call that never answers cannot wedge the queue. Finished songs are dropped after
-`JOB_TTL_MINUTES` (1440), on a sweep and on the read that finds them stale.
+`JOB_TTL_MINUTES` (1440), row and files alike, on a sweep and on the read that finds them stale.
 
 What it does not do: it never downloads a picture bigger than it serves (`VIDEO_MAX_HEIGHT`, 240,
 caps the yt-dlp format and the mp4 alike), and it never trusts what
@@ -462,11 +479,15 @@ tagged `latest` and the commit SHA: the service carries no version of its own, s
 the version.
 
 `deploy/home-systems/pitch.yaml` is the one ArgoCD Application; the song server in it is one Deployment, one Service, one
-VirtualService, one ExternalSecret (reading `ELEVENLABS_API_KEY`, `OPENROUTER_API_KEY` and `PITCH_SECRET` from the item
-`pitch` in the `kubernetes` vault), a 5Gi-capped `emptyDir` for `/data` — the cap evicts the pod rather than filling the
-node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. Nothing
-survives a restart: boot deletes every job folder, because the queue's map is the only record of
-which folders are real. `PITCH_URL` and `PIANO_URL` point at the in-cluster
+VirtualService, three ExternalSecrets (`ELEVENLABS_API_KEY`, `OPENROUTER_API_KEY` and `PITCH_SECRET` from the item
+`pitch` in the `kubernetes` vault; the `pitch_app` role's password into the `databases` namespace, where the CNPG
+cluster `pg` reads it; and that same password assembled into `DATABASE_URL`), a 5Gi-capped `emptyDir` for `/data` — the
+cap evicts the pod rather than filling the
+node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. The songs
+survive a restart and their files do not: the rows are in Postgres, the mp4s are in the `emptyDir`, and boot
+forgets a song whose folder went with the pod. Postgres is **not** in this file — the `pitch` database and the
+`pitch_app` role are added to `home-systems`' own `k8s/applications/postgres.yaml`, the way `food_tracker` is, before
+this Application can start. `PITCH_URL` and `PIANO_URL` point at the in-cluster
 Services; the piano's Deployment carries `nodeSelector: kubernetes.io/arch: amd64` and its
 Service has no outside address, like the note service's. The chart binds the VirtualService to all three gateways, so the file gives it a route only
 for what arrives through the `tailscale` gateway: `pitch-api.syscd.space` answers from the LAN and
@@ -479,8 +500,9 @@ Locally, once `task install` has installed the three TypeScript packages and `ta
 written `.env`, each in its own terminal:
 
 ```sh
+task db:up       # the dev Postgres on :55433, `pitch_dev` (`task db:down` stops it, `task db:psql` opens a shell)
 task dev:pitch   # the note service on :8000, weights from .cache/rmvpe.pt
-task dev:api     # the song server on :8090, CORS for the Expo web ports 8081 and 8082
+task dev:api     # the song server on :8090, against that Postgres, CORS for the Expo web ports 8081 and 8082
 task dev:app     # bunx expo start; a development build talks to http://localhost:8090
 ```
 
@@ -545,17 +567,22 @@ shared/      the pure code the server and the app both import
              test/: the suite for all of it
 api/         the song server and the commands
              src/: main.ts (the only file that reads the environment), app.ts (the HTTP
-             contract), jobs.ts (the pipeline and its queue), media.ts (yt-dlp and ffmpeg, with
-             the argument builders as pure functions), files.ts (the volume)
+             contract), jobs.ts (the pipeline and its queue), songs.ts (the songs table, the one
+             place SQL is written), media.ts (yt-dlp and ffmpeg, with the argument builders as
+             pure functions), files.ts (the volume)
+             src/core/: db.ts (the one pool) and migrate.ts (the runner that applies
+             db/migrations at boot)
              src/timing/: the LyricTimer interface, the ElevenLabs client, syllable rules, prices
              src/clients/: service.ts (what every service client shares: the multipart upload,
              the secret header, the refusal (ServiceError) and the health call), pitch.ts (the
              pitch client, PitchFrame[] out) and piano.ts (the piano client, the cover's MP3 out)
+             db/migrations/: the schema, one numbered .sql file at a time, applied in filename
+             order and never edited once applied
              scripts/: timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts
              (preview entry), cli.ts and pitch-run.ts (the two pipelines), options.ts (the flag,
              out-folder and fixtures rules every command shares), preview-run.ts (the preview's
              work), preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs),
-             report.ts
+             report.ts, test-db-preload.ts (the throwaway database the suite runs against)
              fixtures/: committed samples, so --from runs with no key, network or bill
              test/: the suite
 client/      the Expo app: src/ (the screens, the microphone, storage, the editor and the
@@ -569,6 +596,8 @@ services/    core/: songcore, what both Python services share (settings, the upl
 docker/      Dockerfile.api and Dockerfile.web (built from the repository root), Dockerfile.pitch
              and Dockerfile.piano (built from services/), and nginx.conf
 deploy/      home-systems/pitch.yaml, the one ArgoCD Application
+docker-compose.yml   the dev Postgres on :55433, and nothing else: the deployed one is the
+             cluster's own, and no service of this repo runs in compose
 ```
 
 `shared`, `api` and `client` are three separate Bun packages: each owns its `package.json`,
@@ -589,7 +618,8 @@ predictable.
 
 ## Tests
 
-Every package runs its own suite; there is no root install and no root `bun test`.
+Every package runs its own suite; there is no root install and no root `bun test`. The server's
+needs a Postgres: `task db:up`, then `bun test` in `api/`.
 
 ```sh
 cd shared && bun test && bun run typecheck     # no network, no key, no GPU
@@ -597,13 +627,20 @@ cd ../api && bun test && bun run typecheck
 cd ../client && bun test && bun run typecheck
 ```
 
+`api/` is the one suite with a dependency outside the repository. `api/bunfig.toml` preloads
+`scripts/test-db-preload.ts`, which creates a database named after this checkout
+(`pitch_test_<hash>`), applies `api/db/migrations` into it and hands it to the pool, so a run
+never touches `pitch_dev` and two checkouts never collide. With no Postgres reachable the
+database-backed files skip and the rest of the suite runs; `PITCH_REQUIRE_TEST_DB=1` turns that
+skip into a failure, which is what CI sets.
+
 `shared/test/` holds the pure suites: the chart and its layout, pitch math, the click and guide
 tracks, the excerpt, the editor, the contract, and the microphone detector with its smoother, its
 delay measurement and its score. `api/test/` holds the commands, the timing half (the ElevenLabs
-client, the OpenRouter timer, the syllable rules), the three service clients, the disk store and
-the song server. `client/test/` holds the app's own: adding a song, its client for the song server,
-the library, the editor session, the microphone stream, the delay setup, the meter, the singing
-screen, the settings and the Expo file store.
+client, the OpenRouter timer, the syllable rules), the three service clients, the disk store, the
+song store and the song server. `client/test/` holds the app's own: adding a song, its client for
+the song server, the library, the editor session, the microphone stream, the delay setup, the
+meter, the singing screen, the settings and the Expo file store.
 
 They pin the documented request shapes and their error paths (both services), the syllable rules
 (Portuguese hiatus, diphthong, digraphs, hyphen; five English words), syllable times from
