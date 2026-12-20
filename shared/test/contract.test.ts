@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { ERROR_CODES, JOB_STATUSES, isErrorCode, jobProgress, stepAtProgress } from "../src/contract";
+import {
+  ERROR_CODES,
+  JOB_ID_LENGTH,
+  JOB_STATUSES,
+  isErrorCode,
+  isJobId,
+  jobProgress,
+  newJobId,
+  stepAtProgress,
+} from "../src/contract";
 
 describe("the phone's contract", () => {
   test("knows each error code once", () => {
@@ -7,6 +16,28 @@ describe("the phone's contract", () => {
     expect(isErrorCode("too_long")).toBe(true);
     expect(isErrorCode("teapot")).toBe(false);
     expect(isErrorCode(42)).toBe(false);
+  });
+
+  test("makes a song id of eleven URL-safe characters, a new one every time", () => {
+    const ids = new Set(Array.from({ length: 200 }, newJobId));
+    expect(ids.size).toBe(200);
+    for (const id of ids) {
+      expect(id).toHaveLength(JOB_ID_LENGTH);
+      expect(isJobId(id)).toBe(true);
+    }
+    // All 64 characters come up: a mask that dropped some would still pass the
+    // shape check while quietly narrowing the id to guess at.
+    expect(new Set([...ids].join("")).size).toBe(64);
+  });
+
+  test("takes an id of its own shape and nothing else, the UUIDs it replaced included", () => {
+    expect(isJobId("mInePr0p0sd")).toBe(true);
+    expect(isJobId("3f2504e0-4f89-11d3-9a0c-0305e82c3301")).toBe(false);
+    expect(isJobId("too-short")).toBe(false);
+    expect(isJobId("twelve-chars")).toBe(false);
+    expect(isJobId("has a space")).toBe(false);
+    expect(isJobId("dots.and/sl")).toBe(false);
+    expect(isJobId(undefined)).toBe(false);
   });
 
   test("ends a job in done or failed, after the four working steps", () => {

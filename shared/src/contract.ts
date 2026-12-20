@@ -11,15 +11,42 @@
 /**
  * The job id the phone proposes on `POST /songs`, so it knows the id before
  * the answer arrives: a song killed mid-upload can still be found and
- * cancelled. Optional; without it the server mints one. Either way a UUID.
+ * cancelled. Optional; without it the server mints one. Either way an id of
+ * this shape.
  */
 export const JOB_ID_HEADER = "X-Pitch-Job-Id";
 
-/** The only shape a job id has: `crypto.randomUUID()`, lowercase. */
-const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The characters a song id is made of: URL-safe, like YouTube's video ids. */
+const ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/** How long a song id is. Eleven of those characters: 66 bits. */
+export const JOB_ID_LENGTH = 11;
+
+/** The only shape a song id has. Short enough to read out, wide enough to guess at never. */
+const JOB_ID = /^[A-Za-z0-9_-]{11}$/;
 
 export function isJobId(value: unknown): value is string {
   return typeof value === "string" && JOB_ID.test(value);
+}
+
+/**
+ * A new song id, made the same way wherever it is made: the phone proposes one
+ * so it can cancel a song whose answer never arrived, and the server mints one
+ * when the phone proposes nothing.
+ *
+ * One random byte per character, masked to six bits. 64 divides 256, so every
+ * character is as likely as every other and there is no encoder to carry. A
+ * runtime without `crypto` — an old React Native one — falls back to
+ * `Math.random`, which is weaker but never collides in one person's library.
+ */
+export function newJobId(): string {
+  const bytes = new Uint8Array(JOB_ID_LENGTH);
+  const platform = globalThis.crypto as Crypto | undefined;
+  if (typeof platform?.getRandomValues === "function") platform.getRandomValues(bytes);
+  else for (let at = 0; at < bytes.length; at += 1) bytes[at] = Math.floor(Math.random() * 256);
+  let id = "";
+  for (const byte of bytes) id += ID_CHARS[byte & 63];
+  return id;
 }
 
 /**
