@@ -17,6 +17,8 @@ describe("pianoClient", () => {
     expect(call!.url).toBe("http://piano:8000/piano");
     expect(call!.init?.method).toBe("POST");
     expect(call!.init?.signal).toBe(signal);
+    // A cover can take longer than Bun's five idle minutes; only the signal may end it.
+    expect((call!.init as BunFetchRequestInit).timeout).toBe(false);
     const headers = call!.init?.headers as Record<string, string>;
     expect(SECRET_HEADER).toBe("X-Piano-Secret");
     expect(headers[SECRET_HEADER]).toBe("s3cret");

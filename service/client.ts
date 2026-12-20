@@ -76,12 +76,17 @@ export function serviceCaller(options: ServiceClientOptions, header: string, err
     async upload(what, audio, signal) {
       const form = new FormData();
       form.append(AUDIO_FIELD, new Blob([await readAudio(audio)]), audioName(audio));
-      const response = await send(`${base}/${what}`, {
+      // Bun drops a request that sits idle for five minutes, and a service
+      // answers nothing while it works on a song. The step's budget, carried
+      // by `signal`, is the one limit on how long a song may take.
+      const init: BunFetchRequestInit = {
         method: "POST",
         headers,
         body: form,
+        timeout: false,
         ...(signal === undefined ? {} : { signal }),
-      });
+      };
+      const response = await send(`${base}/${what}`, init);
       if (!response.ok) {
         throw new error(response.status, `${what}: the service refused the song (HTTP ${response.status})`, clip(await response.text()));
       }
