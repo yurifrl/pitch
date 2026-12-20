@@ -88,9 +88,14 @@ export interface SongStore {
   expire(before: number): Promise<string[]>;
 }
 
-/** The columns `SongRow` is read from; the chart is asked for by itself. */
-const COLUMNS =
-  "id, status, reached, title, duration, piano_state, error_code, error_message, created_at, finished_at";
+/**
+ * The columns `SongRow` is read from; the chart is asked for by itself. A row
+ * with no piano state was written by the image before it (see migration 0002)
+ * and is read from its `piano` boolean the way the migration backfilled.
+ */
+const COLUMNS = `id, status, reached, title, duration,
+  coalesce(piano_state, case when piano then 'ready' when status = 'done' then 'none' end) as piano_state,
+  error_code, error_message, created_at, finished_at`;
 
 /** The column each patch field writes, in the order `update` builds its set list. */
 const PATCH_COLUMNS: Record<keyof SongPatch, string> = {
@@ -160,6 +165,13 @@ export function pgSongs(db: Queryable): SongStore {
       const values: unknown[] = [id];
       for (const [field, column] of Object.entries(PATCH_COLUMNS) as Array<[keyof SongPatch, string]>) {
         if (!(field in patch)) continue;
+        // The old boolean is kept true exactly when the piano is ready, for the
+        // image before this one (migration 0002).
+        if (field === "piano") {
+          values.push(patch.piano ?? null);
+          sets.push(`piano_state = $${values.length}`, `piano = coalesce($${values.length}::text = 'ready', false)`);
+          continue;
+        }
         if (field === "error") {
           const error = patch.error ?? null;
           values.push(error === null ? null : error.code, error === null ? null : error.message);

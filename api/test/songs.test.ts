@@ -8,6 +8,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { getPool } from "../src/core/db";
 import { DB_READY, freshSongs } from "./song-db";
 import { songId } from "./song-fakes";
 
@@ -123,6 +126,35 @@ describe.skipIf(!DB_READY)("the song store", () => {
     await songs.update(building, { status: "building", reached: "building" });
 
     expect(await songs.pianosComing()).toEqual([coming]);
+  });
+
+  test("keeps the old piano column true exactly when the piano is ready, for the image before this one", async () => {
+    const songs = await freshSongs();
+    const id = songId("rollback");
+    await songs.create({ id, createdAt: NOON });
+    const old = async () => (await getPool().query<{ piano: boolean }>("select piano from songs where id = $1", [id])).rows[0]?.piano;
+    expect(await old()).toBe(false);
+    for (const [state, piano] of [["coming", false], ["ready", true], ["none", false], [null, false]] as const) {
+      await songs.update(id, { piano: state });
+      expect(await old()).toBe(piano);
+    }
+  });
+
+  test("migration 0002 maps the old piano column to a state, and the reads do the same for rows the old image writes", async () => {
+    const songs = await freshSongs();
+    const [made, without, building] = [songId("made"), songId("without"), songId("building")];
+    for (const id of [made, without, building]) await songs.create({ id, createdAt: NOON });
+    // Rows as the image before 0002 writes them: a boolean, and no state.
+    await getPool().query("update songs set status = 'done', reached = 'done', piano = true, piano_state = null where id = $1", [made]);
+    await getPool().query("update songs set status = 'done', reached = 'done', piano = false, piano_state = null where id = $1", [without]);
+    await getPool().query("update songs set status = 'building', reached = 'building', piano = false, piano_state = null where id = $1", [building]);
+
+    // Read before the migration runs again: the same mapping.
+    expect([(await songs.get(made))?.piano, (await songs.get(without))?.piano, (await songs.get(building))?.piano]).toEqual(["ready", "none", null]);
+
+    await getPool().query(readFileSync(join(import.meta.dir, "..", "db", "migrations", "0002_piano_state.sql"), "utf8"));
+    const { rows } = await getPool().query<{ id: string; piano_state: string | null }>("select id, piano_state from songs order by id");
+    expect(Object.fromEntries(rows.map((row) => [row.id, row.piano_state]))).toEqual({ [made]: "ready", [without]: "none", [building]: null });
   });
 
   test("expiry takes the stopped songs asked for before the cut, and nothing else", async () => {

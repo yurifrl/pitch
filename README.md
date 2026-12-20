@@ -416,7 +416,10 @@ played, so the row goes too (`boot: forgot the N songs whose files are gone`). A
 piano was still `coming` is resumed when its folder still holds `audio.m4a` and `video.mp4` and
 the server still has a piano service (`boot: resumed the N piano versions …`), and is marked
 `none` when not (`boot: gave up on the N piano versions …`): a volume that outlives the pod gets
-its pianos, and an `emptyDir` has already lost the song with its files.
+its pianos, and an `emptyDir` has already lost the song with its files. Migration `0002` adds the piano's state beside the old
+`piano` boolean, which the server keeps writing (true exactly when the piano is `ready`), so the
+previous image still works against a database this one migrated, and a rollback needs nothing; a
+row that image writes is read from the boolean. A later migration removes the boolean.
 
 **The piano is its own service, and optional.** It runs apart from the note service
 (`services/piano`, image `ghcr.io/yurifrl/pitch-piano`) because its beat tracker has no
