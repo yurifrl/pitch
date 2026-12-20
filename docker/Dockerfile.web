@@ -1,0 +1,35 @@
+# The web build of the client, served as static files.
+#
+# Context: the repository root, because the client imports the shared package
+# (shared/src: the chart, the audio, the contract) by relative path.
+# docker/Dockerfile.web.dockerignore keeps everything else out.
+#
+#   docker build -f docker/Dockerfile.web -t pitch-web .
+#
+# The song server the page talks to is baked in at build time; unset, it is the
+# default in client/src/settings/settings.ts, and Ajustes can still change it.
+# Built once, on the runner's own architecture: the output is static files.
+FROM --platform=$BUILDPLATFORM node:24-slim AS build
+
+ARG BUN_VERSION=1.4.4
+ARG EXPO_PUBLIC_PITCH_SERVER=
+ENV EXPO_PUBLIC_PITCH_SERVER=${EXPO_PUBLIC_PITCH_SERVER}
+
+# bun installs, node runs the Expo CLI.
+RUN npm install --global "bun@${BUN_VERSION}"
+
+WORKDIR /repo
+
+COPY client/package.json client/bun.lock client/bunfig.toml client/
+RUN cd client && bun install --frozen-lockfile
+
+COPY shared/src shared/src
+COPY client client
+RUN cd client && bun run export:web
+
+FROM nginxinc/nginx-unprivileged:1.29-alpine
+
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /repo/client/dist /usr/share/nginx/html
+
+EXPOSE 8080
