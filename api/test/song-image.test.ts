@@ -13,21 +13,26 @@ const ROOT = resolve(import.meta.dir, "../..");
 const DOCKERFILE = join(ROOT, "docker/Dockerfile.api");
 const ENTRY = join(ROOT, "api/src/main.ts");
 
-/** The relative imports of one source file, as written. */
+/** The imports of one source file that name a file in this repository, as written. */
 function importsOf(source: string): string[] {
-  return [...source.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)].map((match) => match[1]!);
+  return [...source.matchAll(/\b(?:from|import)\s*\(?\s*["']((?:\.{1,2}\/|@shared\/)[^"']+)["']/g)].map((match) => match[1]!);
 }
 
 /** The file an import names: itself, with `.ts`, or a folder's `index.ts`. */
 function fileOf(from: string, specifier: string): string {
-  const base = resolve(dirname(from), specifier);
+  // `@shared/*` is api/tsconfig.json's path into the shared package, and bun
+  // resolves it the same way when it runs the server, which is why the image
+  // has to carry that tsconfig.
+  const base = specifier.startsWith("@shared/")
+    ? resolve(ROOT, "shared/src", specifier.slice("@shared/".length))
+    : resolve(dirname(from), specifier);
   for (const candidate of [base, `${base}.ts`, join(base, "index.ts")]) {
     if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
   }
   throw new Error(`${relative(ROOT, from)} imports ${specifier}, which is not a file`);
 }
 
-/** Every file the entry point reaches through relative imports, itself included, as repo paths. */
+/** Every file the entry point reaches through its imports, itself included, as repo paths. */
 function reachable(entry: string): string[] {
   const seen = new Set<string>();
   const queue = [entry];
@@ -62,5 +67,11 @@ describe("the song server's image", () => {
       .filter((line) => !/^COPY shared\/src /.test(line))
       .join("\n");
     expect(missingFrom(without)).toEqual(expect.arrayContaining(["shared/src/contract.ts"]));
+  });
+
+  test("copies the tsconfig that resolves `@shared/*`", () => {
+    // Without it bun cannot resolve the alias and the container exits at boot,
+    // the one failure a green build still hides.
+    expect(copied(readFileSync(DOCKERFILE, "utf8"))).toContain("api/tsconfig.json");
   });
 });

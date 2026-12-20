@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
 import { createApp, parseRange } from "../src/app";
-import { DEFAULT_MAX_UPLOAD_BYTES, JOB_ID_HEADER, uploadMegabytes } from "../../shared/src/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES, JOB_ID_HEADER, uploadMegabytes } from "@shared/contract";
 import { STORE_FILES, type FileStore, type JobDeps } from "../src/jobs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

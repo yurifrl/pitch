@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { jobProgress, type JobView } from "../../shared/src/contract";
+import { jobProgress, type JobView } from "@shared/contract";
 import { QueueFullError, STORE_FILES, type Jobs, type PianoMuxer } from "../src/jobs";
 import { elevenLabsTimer } from "../src/timing/elevenlabs";
 import { TimingError } from "../src/timing/errors";

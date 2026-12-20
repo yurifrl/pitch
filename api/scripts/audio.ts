@@ -7,7 +7,7 @@
  * place that shells out.
  */
 
-import { CLICK_SAMPLE_RATE } from "../../shared/src/chart/clicks";
+import { CLICK_SAMPLE_RATE } from "@shared/chart/clicks";
 import { TimingError } from "../src/timing/errors";
 import type { AudioInput } from "../src/timing/types";
 

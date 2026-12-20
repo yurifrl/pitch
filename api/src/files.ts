@@ -9,7 +9,7 @@
 
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { isJobId } from "../../shared/src/contract";
+import { isJobId } from "@shared/contract";
 import { STORE_FILES, type ByteRange, type FileStore, type ResultName, type StoreFile } from "./jobs";
 
 export function diskStore(root: string): FileStore {

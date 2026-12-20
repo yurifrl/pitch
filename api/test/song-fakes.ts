@@ -10,7 +10,7 @@
  */
 
 import { basename, resolve } from "node:path";
-import type { SongChart } from "../../shared/src/chart/types";
+import type { SongChart } from "@shared/chart/types";
 import type { PianoClient } from "../src/clients/piano";
 import { readAnswer, type PitchClient } from "../src/clients/pitch";
 import {
@@ -26,7 +26,7 @@ import {
   type SongFetcher,
   type StoreFile,
 } from "../src/jobs";
-import { DEFAULT_MAX_UPLOAD_BYTES } from "../../shared/src/contract";
+import { DEFAULT_MAX_UPLOAD_BYTES } from "@shared/contract";
 import type { LyricTimer, TimingResult } from "../src/timing/types";
 
 export const ROOT = resolve(import.meta.dir, "..");

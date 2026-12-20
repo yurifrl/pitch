@@ -13,7 +13,7 @@
 
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
-import { JOB_ID_HEADER, isJobId, isTimingService, uploadMegabytes, type TimingService } from "../../shared/src/contract";
+import { JOB_ID_HEADER, isJobId, isTimingService, uploadMegabytes, type TimingService } from "@shared/contract";
 import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import { youtubeWatchUrl } from "./media";
 

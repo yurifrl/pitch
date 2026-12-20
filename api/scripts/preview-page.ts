@@ -12,7 +12,7 @@
  * numbers and follows the clock.
  */
 
-import { MARKER_FONT, MARKER_GAP, type Stage, type SyllableLine } from "../../shared/src/chart/layout";
+import { MARKER_FONT, MARKER_GAP, type Stage, type SyllableLine } from "@shared/chart/layout";
 
 /** One syllable of a screen, as the page draws it. */
 export interface PageSyllable {

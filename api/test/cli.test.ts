@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { parseRunOptions, runSurvey, UsageError } from "../scripts/cli";
-import { writeWav } from "../../shared/src/wav";
+import { writeWav } from "@shared/wav";
 import { elevenLabsTiming, savedElevenLabs } from "../src/timing/elevenlabs";
 import type { LyricTimer } from "../src/timing/types";
 

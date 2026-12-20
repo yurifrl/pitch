@@ -15,7 +15,7 @@
  */
 import { mkdir } from "node:fs/promises";
 import { basename, resolve } from "node:path";
-import { CLICK_SAMPLE_RATE, clickSamples } from "../../shared/src/chart/clicks";
+import { CLICK_SAMPLE_RATE, clickSamples } from "@shared/chart/clicks";
 import { elevenLabsTimer, elevenLabsTiming, type SavedElevenLabs } from "../src/timing/elevenlabs";
 import { timeLyrics } from "../src/timing/lyrics";
 import { flattenPhrases } from "../src/timing/types";
@@ -24,7 +24,7 @@ import { audioDuration, mixWithSong } from "./audio";
 import { UsageError } from "./errors";
 import { first, outDirOf, parseFlags, refusePositionals, required } from "./options";
 import { renderReport, type StageTiming } from "./report";
-import { writeWav } from "../../shared/src/wav";
+import { writeWav } from "@shared/wav";
 
 export { UsageError };
 // The preview commands import their flags from here; the one implementation

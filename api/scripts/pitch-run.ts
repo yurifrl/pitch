@@ -16,16 +16,16 @@
 import { mkdir, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 
-import { buildSongChart } from "../../shared/src/chart/build";
-import { GUIDE_SAMPLE_RATE, guideSamples } from "../../shared/src/chart/guide";
-import { midiToNoteName } from "../../shared/src/chart/pitch";
-import type { SongChart } from "../../shared/src/chart/types";
+import { buildSongChart } from "@shared/chart/build";
+import { GUIDE_SAMPLE_RATE, guideSamples } from "@shared/chart/guide";
+import { midiToNoteName } from "@shared/chart/pitch";
+import type { SongChart } from "@shared/chart/types";
 import { framesOf, pitchClient, readAnswer, type PitchAnswer } from "../src/clients/pitch";
 import { flattenPhrases, readTimedLyrics, type TimedLyrics } from "../src/timing/types";
 import { mixWithSong } from "./audio";
 import { UsageError } from "./errors";
 import { first, outDirOf, parseFlags, refusePositionals, required } from "./options";
-import { writeWav } from "../../shared/src/wav";
+import { writeWav } from "@shared/wav";
 
 /** The files this command writes, in the order it writes them. */
 const RAW_FILE = "pitch.raw.json";

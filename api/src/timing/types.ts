@@ -1,4 +1,4 @@
-import type { AlignedUnit } from "../../../shared/src/chart/types";
+import type { AlignedUnit } from "@shared/chart/types";
 import { TimingError } from "./errors";
 
 /**

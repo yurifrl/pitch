@@ -15,7 +15,7 @@
 
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { youtubeWatchUrl } from "../../shared/src/contract";
+import { youtubeWatchUrl } from "@shared/contract";
 import type { AudioCutter } from "./timing/openrouter";
 import { STORE_FILES, SongError, type FetchSongInput, type FetchedSong, type PianoMuxer, type SongFetcher } from "./jobs";
 

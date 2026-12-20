@@ -9,7 +9,7 @@
  * our services takes them, in `service.ts`.
  */
 
-import type { PitchFrame } from "../../../shared/src/chart/types";
+import type { PitchFrame } from "@shared/chart/types";
 import type { AudioInput } from "../timing/types";
 import { ServiceError, clip, parseObject, serviceCaller, type ServiceClientOptions } from "./service";
 

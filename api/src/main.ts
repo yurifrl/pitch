@@ -53,7 +53,7 @@ import { pitchClient } from "./clients/pitch";
 import { elevenLabsTimer } from "./timing/elevenlabs";
 import { openRouterTimer } from "./timing/openrouter";
 import { UPLOAD_SLACK_BYTES, createApp } from "./app";
-import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "../../shared/src/contract";
+import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "@shared/contract";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
 import { audioCutter, pianoMuxer, songFetcher } from "./media";

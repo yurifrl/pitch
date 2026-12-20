@@ -11,10 +11,10 @@
 import { mkdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { excerptWindow, sliceChart, sliceFrames, type ExcerptWindow } from "../../shared/src/chart/excerpt";
-import { isUnsure, layoutPhrase, lineWords, phraseMarks, pitchPolylines, screenWords, syllableLine } from "../../shared/src/chart/layout";
-import { estimateTextWidth } from "../../shared/src/chart/measure";
-import { UNSURE_CONFIDENCE, type SongChart } from "../../shared/src/chart/types";
+import { excerptWindow, sliceChart, sliceFrames, type ExcerptWindow } from "@shared/chart/excerpt";
+import { isUnsure, layoutPhrase, lineWords, phraseMarks, pitchPolylines, screenWords, syllableLine } from "@shared/chart/layout";
+import { estimateTextWidth } from "@shared/chart/measure";
+import { UNSURE_CONFIDENCE, type SongChart } from "@shared/chart/types";
 import { framesOf, readAnswer } from "../src/clients/pitch";
 import { cutExcerpt } from "./audio";
 import { first, parseFlags, required } from "./cli";

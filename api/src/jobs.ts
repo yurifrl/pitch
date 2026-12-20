@@ -12,16 +12,16 @@
  * the environment: no job, request or log line ever holds it.
  */
 
-import { buildSongChart } from "../../shared/src/chart/build";
-import type { SongChart } from "../../shared/src/chart/types";
+import { buildSongChart } from "@shared/chart/build";
+import type { SongChart } from "@shared/chart/types";
 import type { PianoClient } from "./clients/piano";
 import { PitchError, framesOf, type PitchClient } from "./clients/pitch";
 import { TimingError } from "./timing/errors";
 import { timeLyrics } from "./timing/lyrics";
 import { flattenPhrases, type FetchLike, type LyricTimer } from "./timing/types";
-import { DEFAULT_TIMING, TIMING_SERVICES, jobProgress, type ErrorCode, type JobStatus, type JobView, type ProgressStep, type TimingService } from "../../shared/src/contract";
+import { DEFAULT_TIMING, TIMING_SERVICES, jobProgress, type ErrorCode, type JobStatus, type JobView, type ProgressStep, type TimingService } from "@shared/contract";
 
-export type { ErrorCode, JobStatus, JobView } from "../../shared/src/contract";
+export type { ErrorCode, JobStatus, JobView } from "@shared/contract";
 
 /** A failure the pipeline already classified, raised by any port. */
 export class SongError extends Error {

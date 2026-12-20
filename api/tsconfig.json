@@ -12,7 +12,10 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "skipLibCheck": true,
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": {
+      "@shared/*": ["../shared/src/*"]
+    }
   },
-  "include": ["src", "scripts", "test", "../shared/src"]
+  "include": ["src", "scripts", "test"]
 }
