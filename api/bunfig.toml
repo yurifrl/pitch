@@ -1,3 +1,8 @@
 [install]
 # Public registry on purpose: never resolve through a machine-local proxy.
 registry = "https://registry.npmjs.org/"
+
+# The suite owns a throwaway `pitch_test_*` database and never the dev one;
+# scripts/test-db-preload.ts creates it, migrates it and points the pool at it.
+[test]
+preload = ["./scripts/test-db-preload.ts"]

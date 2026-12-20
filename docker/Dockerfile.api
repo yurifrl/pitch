@@ -75,6 +75,10 @@ COPY shared/src ./shared/src
 COPY api/tsconfig.json ./api/
 COPY api/src ./api/src
 
+# The schema: `runMigrations` reads this folder at boot, before the first
+# request. An image without it starts and dies on the first query.
+COPY api/db ./api/db
+
 # The volume the deployment mounts is this folder when it mounts one; the
 # default keeps a bare container working on its own.
 ENV DATA_DIR=/app/data \
