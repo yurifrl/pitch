@@ -6,8 +6,8 @@ small RMVPE service gives the second, and together they become a chart: every sy
 time and a note, a click track to check the timing by ear, and a guide track to hear the melody.
 
 Step 0 of `.agents/plans/2026-12-10_pitch-karaoke-app.md` (build order row 0). Two halves, two
-commands: `scripts/timing-test.ts` for timing, `scripts/pitch-test.ts` for pitch. Neither is the
-app.
+commands: `api/scripts/timing-test.ts` for timing, `api/scripts/pitch-test.ts` for pitch. Neither
+is the app.
 
 ## What "good enough" means
 
@@ -18,15 +18,15 @@ hear the voice; that call is yours.
 
 ## One timer, one interface
 
-`timing/types.ts` declares `LyricTimer`: audio and lyrics in, a time per word out, plus the raw
-response and what it cost. `timing/elevenlabs.ts` is its one implementation: forced alignment is
-given the audio **and the exact lyrics**, and returns a time per character (`characters[]`) plus
-words. One request per song.
+`api/src/timing/types.ts` declares `LyricTimer`: audio and lyrics in, a time per word out, plus
+the raw response and what it cost. `api/src/timing/elevenlabs.ts` is its one implementation:
+forced alignment is given the audio **and the exact lyrics**, and returns a time per character
+(`characters[]`) plus words. One request per song.
 
 Because the service is handed the text, its word list is the lyric's word list: word `i` of the
-answer belongs to word `i` of the lyrics, and `timing/lyrics.ts` pairs them positionally. A short
-answer — a tokeniser that split the text differently — has its missing tail interpolated between
-the words that were heard and marked with no confidence.
+answer belongs to word `i` of the lyrics, and `api/src/timing/lyrics.ts` pairs them positionally.
+A short answer — a tokeniser that split the text differently — has its missing tail interpolated
+between the words that were heard and marked with no confidence.
 
 ## Keys
 
@@ -40,7 +40,12 @@ export ELEVENLABS_API_KEY=...
 
 ## Commands
 
+The commands live in `api/scripts/` and are run from `api/`, so every path below is relative to
+that folder.
+
 ```sh
+cd api
+
 # one song, one timing
 bun scripts/timing-test.ts --audio song.mp3 --lyrics song.txt --language pt
 
@@ -65,7 +70,7 @@ The answer lands in `<out>` as four files:
 | `elevenlabs.mix.wav` | the clicks mixed under the song, when `--audio` is given |
 
 `--out` is always a folder, created if missing, and it refuses to write into the committed
-`fixtures/`.
+`api/fixtures/`.
 
 ## What it costs
 
@@ -77,7 +82,7 @@ length and says so.
 
 - **Syllables from spelling, not from a hyphenation library.** `hyphenation.pt` places line
   breaks, and TeX patterns never break a two-syllable word ("cantar" stays whole), so they are
-  the wrong tool. `timing/syllables.ts` applies vowel-nucleus rules for Portuguese (hiatus,
+  the wrong tool. `api/src/timing/syllables.ts` applies vowel-nucleus rules for Portuguese (hiatus,
   digraphs `nh`/`lh`/`ch`/`qu`/`gu`, diphthongs, a written hyphen is a boundary) and a simpler
   consonant-run rule for English. English is the fallback and gets some words wrong ("family" →
   "fa-mi-ly"); the confidence column is what tells you which rows to check.
@@ -122,7 +127,7 @@ list.
 
 ## The pitch model service
 
-`server/pitch/` is a small Python service that turns a song into a pitch line with RMVPE,
+`services/pitch/` is a small Python service that turns a song into a pitch line with RMVPE,
 the vocal-pitch model from *RMVPE: A Robust Model for Vocal Pitch Estimation in Polyphonic Music*
 (<https://arxiv.org/abs/2306.15412>). ElevenLabs says *when* each syllable is sung; this says *at
 what note*. It runs on the full mix — no voice separation — because the model was trained to
@@ -157,13 +162,13 @@ the client sends — mp3, m4a, wav, the audio track of a video.
 | `PITCH_PORT` | `8000` | uvicorn's port; a Kubernetes service link (`tcp://…`) is refused, so the deploy sets it |
 
 The guard, the capped upload, the ffmpeg decode, the refusal shape and the setting parsers are not
-this service's own: they live in `server/core/` (the Python package `songcore`), which the piano
+this service's own: they live in `services/core/` (the Python package `songcore`), which the piano
 service uses too. Neither service imports the other; both depend on `songcore` through a uv path
-source, which is why both images are built from `server/`.
+source, which is why both images are built from `services/`.
 
 ## The piano service
 
-`server/piano/` turns a song into a piano cover: Pop2Piano (*Pop2Piano: Pop Audio-based Piano
+`services/piano/` turns a song into a piano cover: Pop2Piano (*Pop2Piano: Pop Audio-based Piano
 Cover Generation*, <https://arxiv.org/abs/2211.00895>) reads the whole mix and writes a piano
 arrangement as MIDI on the song's own clock, and an upright piano soundfont plays it through
 tinysoundfont. The answer is an MP3, loudness-normalised to about -16 LUFS, exactly as long as the
@@ -202,14 +207,16 @@ cannot decode, `422` when the model finds no beats to arrange, `500` when the mo
 | `PIANO_HOST` | `0.0.0.0` | the address uvicorn listens on |
 | `PIANO_PORT` | `8000` | uvicorn's port; a Service named `piano` injects `PIANO_PORT=tcp://…`, which is refused, so the deploy sets it |
 
-The image fetches the snapshot file by file from a pinned revision (`server/piano/pop2piano.sha256`
-lists each file and its SHA-256) and the soundfont from a dated FreePats release, checking both;
-the Hugging Face libraries run offline. `.github/workflows/pitch-piano.yml` runs both Python suites
-and then pushes `latest`, the commit SHA and `v<version>` from `server/piano/pyproject.toml`.
+The image fetches the snapshot file by file from a pinned revision
+(`services/piano/pop2piano.sha256` lists each file and its SHA-256) and the soundfont from a dated
+FreePats release, checking both; the Hugging Face libraries run offline.
+`.github/workflows/pitch-piano.yml` runs both Python suites and then pushes `latest`, the commit
+SHA and `v<version>` from `services/piano/pyproject.toml`.
 
 ## Measuring a song
 
 ```sh
+cd api
 export PITCH_SECRET=...            # the same value the service was started with
 
 # the song, and the timing an earlier run derived from it
@@ -245,8 +252,8 @@ and prints the table the owner actually reads:
   cê          A4             1.50     2.00  1.00
 ```
 
-`chart/build.ts` does the folding: it takes the voiced frames inside each syllable's span and
-picks one note at their median pitch — or two, when both halves last at least
+`shared/src/chart/build.ts` does the folding: it takes the voiced frames inside each syllable's
+span and picks one note at their median pitch — or two, when both halves last at least
 `minSplitSeconds`, each is steady, and the two medians are at least `minSplitSemitones` apart.
 A syllable with no voiced frame gets no note and is left out of the guide track; the table still
 lists it.
@@ -257,6 +264,7 @@ The owner cannot judge a chart from sound alone, so the chart gets drawn on the 
 the app will use:
 
 ```sh
+cd api
 bun scripts/preview.ts \
   --chart out/song/chart.json \
   --pitch out/song/pitch.raw.json \
@@ -282,27 +290,28 @@ the bottom, because the chart has nothing to place it on. Words the chart marks 
 The legend the page prints is the test: **words should sit on the dotted line; a word above or below
 it is a wrong note; a word that lights up before or after you hear it is wrong timing.**
 
-`chart/layout.ts` places a phrase — rows, word positions, note bars, the strip — with a text
-measurement the caller supplies, so the build-time preview estimates the width and the page
-measures again with the font it draws. `chart/excerpt.ts` cuts the chart and the pitch frames to
-the window and rebases every time to the excerpt's start; `scripts/preview-page.ts` is the page
-itself, and `scripts/preview-run.ts` is the command's work.
+`shared/src/chart/layout.ts` places a phrase — rows, word positions, note bars, the strip — with a
+text measurement the caller supplies, so the build-time preview estimates the width and the page
+measures again with the font it draws. `shared/src/chart/excerpt.ts` cuts the chart and the pitch
+frames to the window and rebases every time to the excerpt's start; `api/scripts/preview-page.ts`
+is the page itself, and `api/scripts/preview-run.ts` is the command's work.
 
 ## The image and the cluster
 
-`.github/workflows/pitch.yml` runs the pytest suites (`server/core`, then `server/pitch`) first and
-only then builds and pushes `ghcr.io/yurifrl/pitch` on pushes to `main` that touch `server/pitch/**`
-or `server/core/**`, tagging
+`.github/workflows/pitch.yml` runs the pytest suites (`services/core`, then `services/pitch`) first
+and only then builds and pushes `ghcr.io/yurifrl/pitch` on pushes to `main` that touch
+`services/pitch/**` or `services/core/**`, tagging
 `latest`, the commit SHA and `v<version>` read from `pyproject.toml`. The image is multi-arch
 (linux/amd64 and linux/arm64) because the service is CPU-only. It uses only `GITHUB_TOKEN` with
 `packages: write`.
 
-The Dockerfile (`server/pitch/Dockerfile`, built with `server/` as its context so it can reach
-`server/core`) is a slim Python base with ffmpeg and PyTorch's **CPU** wheel, running as a non-root
-user; the weights are **not** committed: the build downloads them from a commit-pinned URL and
-verifies the SHA-256. `torch` comes from `download.pytorch.org/whl/cpu` rather than PyPI, and that
-is what removed the CUDA base image and its driver pin: 180 MB of weights and a few seconds on a
-couple of cores do not need a card, and the CPU wheel is the one published for both architectures.
+The Dockerfile (`docker/Dockerfile.pitch`, built with `services/` as its context so it can reach
+`services/core`) is a slim Python base with ffmpeg and PyTorch's **CPU** wheel, running as a
+non-root user; the weights are **not** committed: the build downloads them from a commit-pinned
+URL and verifies the SHA-256. `torch` comes from `download.pytorch.org/whl/cpu` rather than PyPI,
+and that is what removed the CUDA base image and its driver pin: 180 MB of weights and a few
+seconds on a couple of cores do not need a card, and the CPU wheel is the one published for both
+architectures.
 
 `uv.lock` is not committed. It is resolved per platform where it is used — CI, and the image build,
 which runs `uv sync` without `--frozen` — and `pyproject.toml` names the three environments that
@@ -336,12 +345,13 @@ repo's `.env` for local runs), copy
 
 ## The song server
 
-`server/api` is what the phone talks to: a link (or an upload) and the lyrics go in, a chart, a
-small mp4 and the same mp4 with a piano in place of the song come out. It imports `chart/`,
-`timing/`, `pitch/` and `piano/` directly, so the chart the app plays is built by the same code
-`bun scripts/pitch-test.ts` runs; only the processes around that —
-yt-dlp, ffmpeg, the three services — sit behind ports (`fetchSong`, `LyricTimer`, `PitchClient`,
-`PianoClient`, `muxPiano`, a file store), which is why the whole pipeline runs against fakes in `bun test`.
+`api/` is what the phone talks to: a link (or an upload) and the lyrics go in, a chart, a small mp4
+and the same mp4 with a piano in place of the song come out. It imports `shared/src/chart/`,
+`api/src/timing/` and the service clients in `api/src/clients/` directly, so the chart the app
+plays is built by the same code `api/scripts/pitch-test.ts` runs; only the processes around
+that — yt-dlp, ffmpeg, the three services — sit behind ports (`fetchSong`, `LyricTimer`,
+`PitchClient`, `PianoClient`, `muxPiano`, a file store), which is why the whole pipeline runs
+against fakes in `cd api && bun test`.
 
 The contract is seven endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
 on a create, so it can cancel a song whose answer it never saw):
@@ -365,35 +375,36 @@ the pipeline logs the step).
 Who times the lyrics is chosen per song: `timing` on `POST /songs`, `elevenlabs` (the default) or
 `openrouter`. The second needs `OPENROUTER_API_KEY` in the server's environment and sends the song,
 a minute at a time, to a model that listens (`OPENROUTER_MODEL`, default `openai/gpt-6.3-astra`),
-which answers with a start and an end per word (`timing/openrouter.ts`). The notes are measured by
-the pitch service either way. The app shows the choice on the import screen only when `/health`
-lists both.
+which answers with a start and an end per word (`api/src/timing/openrouter.ts`). The notes are
+measured by the pitch service either way. The app shows the choice on the import screen only when
+`/health` lists both.
 
 The pipeline is `fetch` → `timing` → `pitch` → `building`: yt-dlp pulls the audio and a picture
-and probes the length, ElevenLabs aligns the lyrics with the server's key, `timing/lyrics.ts` folds
-the answer into syllables, the pitch service measures the line, and in `building` the piano service's
-`POST /piano` plays the same audio on a piano, ffmpeg lays that MP3 under a copy of the video's
-picture as `piano.mp4` (padded with silence or cut, so it is exactly as long as `video.mp4`), and
-`chart/build.ts` turns the timing and the pitch into the chart. The piano has no status of its own on
-purpose: the statuses are a closed list every installed app checks, so a new one would fail their
-imports. It is an extra: whatever goes wrong making it — the service down, busy or refusing, its budget spent, ffmpeg failing — is one log line
-(`job <id>: no piano: …`), and the song finishes `done` without `files.piano`. Only a cancel stops
-it there.
+and probes the length, ElevenLabs aligns the lyrics with the server's key,
+`api/src/timing/lyrics.ts` folds the answer into syllables, the pitch service measures the line,
+and in `building` the piano service's `POST /piano` plays the same audio on a piano, ffmpeg lays
+that MP3 under a copy of the video's picture as `piano.mp4` (padded with silence or cut, so it is
+exactly as long as `video.mp4`), and `shared/src/chart/build.ts` turns the timing and the pitch
+into the chart. The piano has no status of its own on purpose: the statuses are a closed list
+every installed app checks, so a new one would fail their imports. It is an extra: whatever goes
+wrong making it — the service down, busy or refusing, its budget spent, ffmpeg failing — is one
+log line (`job <id>: no piano: …`), and the song finishes `done` without `files.piano`. Only a
+cancel stops it there.
 
-**The piano is its own service, and optional.** It runs apart from the note service (`server/piano`,
-image `ghcr.io/yurifrl/pitch-piano`) because its beat tracker has no linux/arm64 build: the
-deployment pins it to amd64 nodes, and when there is none only the piano is down — songs still
-import, without a piano version. The song server reaches it with `PIANO_URL` and sends
-`PIANO_SECRET` as `X-Piano-Secret`. Leave either unset and the piano is off: the boot log says so
-once and names what is missing (`boot: the piano is off, PIANO_URL is not set; …`), `/health`
-answers `piano: false`, and every song skips the step quietly. The client (`piano/client.ts`)
-shares the upload, the secret header, the refusal and the abort with the note service's client
-through `service/client.ts`, and raises its own `PianoError`, so a piano failure can never be read
-as `pitch_failed`. Anything that stops it becomes one of a closed set of codes the phone can act on:
-`youtube_blocked`, `youtube_unavailable`, `too_long`, `unsupported_media`, `elevenlabs_key_refused`
-(a `401` from the aligner, mapped from the status the client now carries), `elevenlabs_failed`,
-`pitch_failed`, `internal`. A failure deletes the files at once and keeps only the record, so a
-phone can show why the song did not arrive.
+**The piano is its own service, and optional.** It runs apart from the note service
+(`services/piano`, image `ghcr.io/yurifrl/pitch-piano`) because its beat tracker has no
+linux/arm64 build: the deployment pins it to amd64 nodes, and when there is none only the piano is
+down — songs still import, without a piano version. The song server reaches it with `PIANO_URL`
+and sends `PIANO_SECRET` as `X-Piano-Secret`. Leave either unset and the piano is off: the boot
+log says so once and names what is missing (`boot: the piano is off, PIANO_URL is not set; …`),
+`/health` answers `piano: false`, and every song skips the step quietly. The client
+(`api/src/clients/piano.ts`) shares the upload, the secret header, the refusal and the abort with
+the note service's client through `api/src/clients/service.ts`, and raises its own `PianoError`,
+so a piano failure can never be read as `pitch_failed`. Anything that stops it becomes one of a
+closed set of codes the phone can act on: `youtube_blocked`, `youtube_unavailable`, `too_long`,
+`unsupported_media`, `elevenlabs_key_refused` (a `401` from the aligner, mapped from the status
+the client now carries), `elevenlabs_failed`, `pitch_failed`, `internal`. A failure deletes the
+files at once and keeps only the record, so a phone can show why the song did not arrive.
 
 The requests the app refuses answer in the same shape, out of the same closed set: `bad_request`
 (`400` when the body is not JSON or a field is missing, `413` for lyrics past the limit or a file past
@@ -440,13 +451,14 @@ was pasted — a link is matched against YouTube's host list and rebuilt from th
 yt-dlp runs with an argument list, never a shell, so neither a hostile link nor a hostile title can
 add a flag.
 
-`server/api/Dockerfile` builds the image from the repository root (the service imports the root
-modules) on `oven/bun` with ffmpeg, and installs yt-dlp as its **universal zipapp** at a pinned
-version, checked against the release's `SHA2-256SUMS` on the file it downloads — it is pure Python,
-so one download serves both architectures. The container runs as uid 1000, so `runAsNonRoot` can be
-verified. `.github/workflows/pitch-api.yml` runs `bun test` and the typecheck first and only then
-pushes `ghcr.io/yurifrl/pitch-api`, tagged `latest` and the commit SHA: the service carries no
-version of its own, so the commit is the version.
+`docker/Dockerfile.api` builds the image from the repository root, so `shared/` sits beside `api/`
+(the service imports it by relative path), on `oven/bun` with ffmpeg, and installs yt-dlp as its
+**universal zipapp** at a pinned version, checked against the release's `SHA2-256SUMS` on the file
+it downloads — it is pure Python, so one download serves both architectures. The container runs as
+uid 1000, so `runAsNonRoot` can be verified. `.github/workflows/pitch-api.yml` runs the shared and
+the server suites and both typechecks first and only then pushes `ghcr.io/yurifrl/pitch-api`,
+tagged `latest` and the commit SHA: the service carries no version of its own, so the commit is
+the version.
 
 `deploy/home-systems/pitch.yaml` is the one ArgoCD Application; the song server in it is one Deployment, one Service, one
 VirtualService, one ExternalSecret (reading `ELEVENLABS_API_KEY`, `OPENROUTER_API_KEY` and `PITCH_SECRET` from the item
@@ -462,7 +474,8 @@ the tailnet, and the same host on the cloudflare and dev gateways (`.live`, `.xy
 spend the owner's ElevenLabs credit — so it must never get a public host. No `CORS_ORIGINS` is set
 there: no browser page talks to the deployed service.
 
-Locally, each in its own terminal, after `task envs:op` has written `.env`:
+Locally, once `task install` has installed the three TypeScript packages and `task envs:op` has
+written `.env`, each in its own terminal:
 
 ```sh
 task dev:pitch   # the note service on :8000, weights from .cache/rmvpe.pt
@@ -477,7 +490,7 @@ awkward one.
 
 | What | Licence | Where |
 | --- | --- | --- |
-| Model code (`DeepUnet`, `E2E`, the mel front end), vendored as one module in `server/pitch/pitch/rmvpe.py` with `LICENSE-RMVPE` beside it | **Apache-2.0** | <https://github.com/Dream-High/RMVPE/blob/main/LICENSE> |
+| Model code (`DeepUnet`, `E2E`, the mel front end), vendored as one module in `services/pitch/pitch/rmvpe.py` with `LICENSE-RMVPE` beside it | **Apache-2.0** | <https://github.com/Dream-High/RMVPE/blob/main/LICENSE> |
 | Weights `rmvpe.pt` | **MIT text plus a research-use clause** — see below | <https://huggingface.co/lj1995/VoiceConversionWebUI> |
 | Pop2Piano weights and config (`sweetcocoa/pop2piano`), downloaded by the piano image | **None stated** — see below | <https://huggingface.co/sweetcocoa/pop2piano> |
 | Pop2Piano model and processor code, from `transformers` | **Apache-2.0** | <https://github.com/huggingface/transformers> |
@@ -520,77 +533,111 @@ reads cleanly.
 ## Layout
 
 ```
-chart/       pitch math, the SongChart document, the chart builder, guide track, click track,
-             layout.ts (a phrase on the singing screen) and excerpt.ts (a window of a chart)
-timing/      the LyricTimer interface, the ElevenLabs client, syllable rules, prices
-service/     what every service client shares: the multipart upload, the secret header, the
-             refusal (ServiceError) and the health call
-pitch/       the pitch client: multipart upload in, PitchFrame[] out
-piano/       the piano client: multipart upload in, the piano cover's MP3 out
-scripts/     timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts (preview
-             entry), cli.ts and pitch-run.ts (the two pipelines), options.ts (the flag, out-folder
-             and fixtures rules every command shares), preview-run.ts (the preview's work),
-             preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs), report.ts,
-             wav.ts
-server/      core/: songcore, what both Python services share (settings, the upload guard,
+shared/      the pure code the server and the app both import
+             src/chart/: pitch math, the SongChart document, the chart builder, guide track,
+             click track, layout.ts (a phrase on the singing screen), excerpt.ts (a window of a
+             chart), edit.ts (the editor's moves)
+             src/audio/: the microphone capture and its pitch detector, the smoother, the delay
+             measurement, the score, the synth and the test signals
+             src/contract.ts: the song server's wire types
+             src/wav.ts: WAV bytes for a buffer of PCM samples
+             test/: the suite for all of it
+api/         the song server and the commands
+             src/: main.ts (the only file that reads the environment), app.ts (the HTTP
+             contract), jobs.ts (the pipeline and its queue), media.ts (yt-dlp and ffmpeg, with
+             the argument builders as pure functions), files.ts (the volume)
+             src/timing/: the LyricTimer interface, the ElevenLabs client, syllable rules, prices
+             src/clients/: service.ts (what every service client shares: the multipart upload,
+             the secret header, the refusal (ServiceError) and the health call), pitch.ts (the
+             pitch client, PitchFrame[] out) and piano.ts (the piano client, the cover's MP3 out)
+             scripts/: timing-test.ts (timing entry), pitch-test.ts (pitch entry), preview.ts
+             (preview entry), cli.ts and pitch-run.ts (the two pipelines), options.ts (the flag,
+             out-folder and fixtures rules every command shares), preview-run.ts (the preview's
+             work), preview-page.ts (the preview page), audio.ts (the only place ffmpeg runs),
+             report.ts
+             fixtures/: committed samples, so --from runs with no key, network or bill
+             test/: the suite
+client/      the Expo app: src/ (the screens, the microphone, storage, the editor, the settings,
+             and src/shared/: audio.ts, chart.ts and contract.ts, the three doors through which
+             the app reaches the shared package), test/, assets/, and its Expo configuration
+             (app.json, app.config.ts, eas.json, metro.config.js)
+services/    core/: songcore, what both Python services share (settings, the upload guard,
              the ffmpeg decode), with its own suite
-             pitch/: the note service — FastAPI app, vendored RMVPE, Dockerfile, pytest suite
-             piano/: the piano service — Pop2Piano, the soundfont render, the MP3, Dockerfile
-             (linux/amd64), pytest suite
-             api/: the song server — main.ts (the only file that reads the environment), app.ts
-             (the HTTP contract), jobs.ts (the pipeline and its queue), media.ts (yt-dlp and
-             ffmpeg, with the argument builders as pure functions), files.ts (the volume), and
-             its Dockerfile
+             pitch/: the note service — FastAPI app, vendored RMVPE, pytest suite
+             piano/: the piano service — Pop2Piano, the soundfont render, the MP3 (linux/amd64),
+             pytest suite
+docker/      Dockerfile.api and Dockerfile.web (built from the repository root), Dockerfile.pitch
+             and Dockerfile.piano (built from services/), and nginx.conf
 deploy/      home-systems/pitch.yaml, the one ArgoCD Application
-fixtures/    committed samples, so --from runs with no key, network or bill
-test/
 ```
 
-`fixtures/song` and `fixtures/song-en` are real excerpts: the first three lines of a Portuguese
-song and of an English one, cut from saved ElevenLabs answers, so they carry the shape the service
-actually returns — a word row for every space and line break, and CRLF line endings. They are what
-proves the pairing, and they cover both syllable rule sets. `fixtures/pitch` is two syllables on a
-2 s timeline, a perfect fifth apart, so the chart builder's notes are predictable.
+`shared`, `api` and `client` are three separate Bun packages: each owns its `package.json`,
+`bun.lock`, `tsconfig.json` and `node_modules`, and there is no root install and no workspace.
+`task install` runs the three in order. They reach each other by plain relative path
+(`../../shared/src/chart/types`) — there is no path alias and no published package — so nothing
+is linked or built between them, and the modules the commands and the tests use are the ones
+that run in the image.
+
+`api/fixtures/song` and `api/fixtures/song-en` are real excerpts: the first three lines of a
+Portuguese song and of an English one, cut from saved ElevenLabs answers, so they carry the shape
+the service actually returns — a word row for every space and line break, and CRLF line endings.
+They are what proves the pairing, and they cover both syllable rule sets. `api/fixtures/pitch` is
+two syllables on a 2 s timeline, a perfect fifth apart, so the chart builder's notes are
+predictable.
 
 ## Tests
 
+Every package runs its own suite; there is no root install and no root `bun test`.
+
 ```sh
-bun test        # no network, no key, no GPU
-bun run typecheck
+cd shared && bun test && bun run typecheck     # no network, no key, no GPU
+cd ../api && bun test && bun run typecheck
+cd ../client && bun test && bun run typecheck
 ```
+
+`shared/test/` holds the pure suites: the chart and its layout, pitch math, the click and guide
+tracks, the excerpt, the editor, the contract, and the microphone detector with its smoother, its
+delay measurement and its score. `api/test/` holds the commands, the timing half (the ElevenLabs
+client, the OpenRouter timer, the syllable rules), the three service clients, the disk store and
+the song server. `client/test/` holds the app's own: adding a song, its client for the song server,
+the library, the editor session, the microphone stream, the delay setup, the meter, the singing
+screen, the settings and the Expo file store.
 
 They pin the documented request shapes and their error paths (both services), the syllable rules
 (Portuguese hiatus, diphthong, digraphs, hyphen; five English words), syllable times from
 characters and from proportional spreading, the click track (positions, the higher line-start
-track, the pitch client (header, multipart field, refusals, frame conversion), the piano client
+track), the pitch client (header, multipart field, refusals, frame conversion), the piano client
 (its own header, the MP3, refusals as `PianoError` and never `PitchError`, health), the layout of a
 phrase (a word on its note's row, no two words overlapping, the strip for words with no note, the
 font shrinking on a tall phrase, pitch lines breaking at silence), excerpt slicing (rebasing,
 clipping at the window's edges, which frames survive), and two end-to-end `--from` runs that check
 the printed tables and that the files land inside `--out` and nowhere else.
 
-The song server is tested without a socket, a song or a key: `test/song-fakes.ts` hands the pipeline
-a fetcher, a timer and a pitch client that answer from `fixtures/pitch`, and the suite then pins a
-whole run (the chart's notes are the fixture's two, a perfect fifth apart), every step in the
-contract's order with its progress (and none outside the list old apps accept), a piano that fails four ways and still ends `done` without
-`files.piano`, a server with no piano service skipping the step without a word, a cancel mid-piano, the piano version served in ranges like the video, the mux run
-for real with ffmpeg when it is installed (a short and a long piano both held to the video's length), the error path a `401`
-from the aligner takes, the queue refusing the fifth song with `429`, a stale song leaving the disk
-on `prune`, and — through the real HTTP app — that no request needs a credential, CORS for a listed origin and none for another, the `202`, the `206` range, a rejected link,
-an over-long song, a delete mid-download, and — with the real ElevenLabs client posting to a stub —
-that the server's key goes to ElevenLabs exactly once and into no answer, log line or file at all.
-`test/song-server-config.test.ts` starts `server/api/main.ts` without `ELEVENLABS_API_KEY` and
-checks that it refuses to start, and with and without `PIANO_URL`/`PIANO_SECRET` that it says
-once, naming what is missing, when the piano is off. `test/song-media.test.ts` covers the pure builders: the link guard
-against poisoned hosts, encoded ids and junk after the id, and the yt-dlp and ffmpeg argument lists,
-which are arrays and never a shell line.
+The song server is tested without a socket, a song or a key: `api/test/song-fakes.ts` hands the
+pipeline a fetcher, a timer and a pitch client that answer from `api/fixtures/pitch`, and the
+suite then pins a whole run (the chart's notes are the fixture's two, a perfect fifth apart),
+every step in the contract's order with its progress (and none outside the list old apps accept),
+a piano that fails four ways and still ends `done` without `files.piano`, a server with no piano
+service skipping the step without a word, a cancel mid-piano, the piano version served in ranges
+like the video, the mux run for real with ffmpeg when it is installed (a short and a long piano
+both held to the video's length), the error path a `401` from the aligner takes, the queue
+refusing the fifth song with `429`, a stale song leaving the disk on `prune`, and — through the
+real HTTP app — that no request needs a credential, CORS for a listed origin and none for another,
+the `202`, the `206` range, a rejected link, an over-long song, a delete mid-download, and — with
+the real ElevenLabs client posting to a stub — that the server's key goes to ElevenLabs exactly
+once and into no answer, log line or file at all. `api/test/song-server-config.test.ts` starts
+`api/src/main.ts` without `ELEVENLABS_API_KEY` and checks that it refuses to start, and with and
+without `PIANO_URL`/`PIANO_SECRET` that it says once, naming what is missing, when the piano is
+off. `api/test/song-media.test.ts` covers the pure builders: the link guard against poisoned
+hosts, encoded ids and junk after the id, and the yt-dlp and ffmpeg argument lists, which are
+arrays and never a shell line.
 
 The Python services and the layer they share each have their own suite:
 
 ```sh
-cd server/core && uv run pytest
-cd server/pitch && uv run pytest
-cd server/piano && uv run pytest
+cd services/core && uv run pytest
+cd ../pitch && uv run pytest
+cd ../piano && uv run pytest
 ```
 
 ffmpeg must be on the `PATH` (the audio tests decode real bytes). `uv sync` resolves for this
@@ -603,7 +650,7 @@ model, the salience decoding arithmetic, and — when a checkpoint is present at
 come back within 2% and silence comes back unvoiced. That last test is the one that proves the
 port is faithful; it is skipped when the weights are absent, because they are not in this repo.
 
-`server/core`'s suite pins the guard (the secret refused before any multipart parsing, the
+`services/core`'s suite pins the guard (the secret refused before any multipart parsing, the
 announced size, GET left open, the secret checked before a service's own middleware), the capped
 read, the decode and its timeout, and the setting parsers. The piano's suite covers its settings,
 which notes are kept and how a key struck twice is played, the MP3 held to the sample (288.16 s
