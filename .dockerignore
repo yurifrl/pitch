@@ -1,20 +1,20 @@
-# What the song server's image build does not need (context: the repo root).
-#
-# The image copies only package.json, bun.lock, chart/, piano/, pitch/,
-# service/, timing/ and server/api/, but the context is the whole repository, and `out/` holds whole
-# songs and mixes from local runs.
-node_modules/
-out/
-data/
-.git/
-.agents/
-fixtures/
-server/pitch/
-server/piano/
-server/core/
-scripts/
-providers/
-test/
-index.ts
-tsconfig.json
-app/
+# The repo-root build contexts (docker/Dockerfile.api, docker/Dockerfile.web):
+# what no image needs. Both Dockerfiles COPY explicit paths, so this only keeps
+# the context small — never what ends up in an image. The Python images build
+# from services/, which has its own file.
+**/node_modules
+**/dist
+**/.expo
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/ios
+**/android
+.git
+.agents
+out
+data
+.cache
+.env
+*.log
+.DS_Store
