@@ -36,7 +36,7 @@ export interface SongRow {
   readonly duration: number | null;
   /** Where its piano version stands; null until the song is done. */
   readonly piano: PianoState | null;
-  readonly error: { readonly code: ErrorCode; readonly message: string } | null;
+  readonly error: { readonly code: ErrorCode; readonly message: string; readonly remainingChecks?: number } | null;
   readonly createdAt: number;
   /** When the song stopped, done or failed; null while it still has work. */
   readonly finishedAt: number | null;
@@ -49,7 +49,7 @@ export interface SongPatch {
   readonly title?: string | null;
   readonly duration?: number | null;
   readonly piano?: PianoState | null;
-  readonly error?: { readonly code: ErrorCode; readonly message: string } | null;
+  readonly error?: { readonly code: ErrorCode; readonly message: string; readonly remainingChecks?: number } | null;
   readonly finishedAt?: number | null;
   /** The chart as the pipeline built it, byte for byte. */
   readonly chart?: string;
@@ -95,7 +95,7 @@ export interface SongStore {
  */
 const COLUMNS = `id, status, reached, title, duration,
   coalesce(piano_state, case when piano then 'ready' when status = 'done' then 'none' end) as piano_state,
-  error_code, error_message, created_at, finished_at`;
+  error_code, error_message, remaining_checks, created_at, finished_at`;
 
 /** The column each patch field writes, in the order `update` builds its set list. */
 const PATCH_COLUMNS: Record<keyof SongPatch, string> = {
@@ -118,6 +118,7 @@ interface Row {
   piano_state: PianoState | null;
   error_code: ErrorCode | null;
   error_message: string | null;
+  remaining_checks: number | null;
   created_at: Date;
   finished_at: Date | null;
 }
@@ -130,7 +131,14 @@ function toSong(row: Row): SongRow {
     title: row.title,
     duration: row.duration,
     piano: row.piano_state,
-    error: row.error_code === null || row.error_message === null ? null : { code: row.error_code, message: row.error_message },
+    error:
+      row.error_code === null || row.error_message === null
+        ? null
+        : {
+            code: row.error_code,
+            message: row.error_message,
+            ...(row.remaining_checks === null ? {} : { remainingChecks: row.remaining_checks }),
+          },
     createdAt: row.created_at.getTime(),
     finishedAt: row.finished_at === null ? null : row.finished_at.getTime(),
   };
@@ -174,8 +182,12 @@ export function pgSongs(db: Queryable): SongStore {
         }
         if (field === "error") {
           const error = patch.error ?? null;
-          values.push(error === null ? null : error.code, error === null ? null : error.message);
-          sets.push(`error_code = $${values.length - 1}`, `error_message = $${values.length}`);
+          values.push(error === null ? null : error.code, error === null ? null : error.message, error?.remainingChecks ?? null);
+          sets.push(
+            `error_code = $${values.length - 2}`,
+            `error_message = $${values.length - 1}`,
+            `remaining_checks = $${values.length}`,
+          );
           continue;
         }
         values.push(field === "finishedAt" ? stamp(patch.finishedAt) : patch[field]);

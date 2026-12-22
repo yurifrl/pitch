@@ -17,6 +17,9 @@ import {
   isTimingService,
   type ErrorCode,
   type JobView,
+  type LookupResult,
+  type LyricsCandidate,
+  type SongIdentity,
   type TimingService,
   JOB_STATUSES,
 } from "@shared/contract";
@@ -30,12 +33,15 @@ export class ApiError extends Error {
   readonly code: ApiFailure;
   /** The HTTP status, or null when no answer arrived. */
   readonly status: number | null;
+  /** Checks left for this video, when the server sends it with a mismatch or limit. */
+  readonly remainingChecks?: number;
 
-  constructor(code: ApiFailure, status: number | null, message: string) {
+  constructor(code: ApiFailure, status: number | null, message: string, remainingChecks?: number) {
     super(message);
     this.name = "ApiError";
     this.code = code;
     this.status = status;
+    if (remainingChecks !== undefined) this.remainingChecks = remainingChecks;
   }
 }
 
@@ -69,6 +75,9 @@ export interface NewSongRequest {
   readonly lyrics: string;
   readonly language: "pt" | "en";
   readonly title?: string;
+  readonly artist?: string;
+  /** Skip the server's cheap lyrics check; used after a mismatch or limit. */
+  readonly lyricsCheckOverride?: boolean;
   /** Who times the lyrics; absent, the server's default. One of what `health()` lists. */
   readonly timing?: TimingService;
 }
@@ -97,6 +106,8 @@ export interface PitchApi {
   probe(): Promise<void>;
   /** `POST /songs`; resolves to the job id. */
   createSong(request: NewSongRequest, options?: CreateOptions): Promise<string>;
+  /** `POST /songs/lookup`; metadata, identified song and lyrics candidates. */
+  lookupSong(youtubeUrl: string, options?: { readonly signal?: AbortSignal }): Promise<LookupResult>;
   job(id: string): Promise<JobView>;
   /** Cancels a running job or deletes a finished one; an unknown id is not an error. */
   cancel(id: string): Promise<void>;
@@ -211,8 +222,10 @@ export async function failureOf(response: Response): Promise<ApiError> {
   const error = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
   const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
   const message = typeof error === "object" && error !== null ? (error as { message?: unknown }).message : undefined;
+  const remaining = typeof error === "object" && error !== null ? (error as { remainingChecks?: unknown }).remainingChecks : undefined;
+  const remainingChecks = typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0 ? remaining : undefined;
   if (isErrorCode(code)) {
-    return new ApiError(code, response.status, typeof message === "string" ? message : code);
+    return new ApiError(code, response.status, typeof message === "string" ? message : code, remainingChecks);
   }
   return new ApiError("bad_answer", response.status, `the server answered ${response.status} without a code`);
 }
@@ -225,6 +238,59 @@ function isJobView(value: unknown): value is JobView {
     typeof job["status"] === "string" &&
     (JOB_STATUSES as readonly string[]).includes(job["status"]) &&
     typeof job["progress"] === "number"
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringOrNull(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isNumberOrNull(value: unknown): value is number | null {
+  return value === null || (typeof value === "number" && Number.isFinite(value));
+}
+
+function isSongIdentity(value: unknown): value is SongIdentity {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value["title"] === "string" &&
+    typeof value["artist"] === "string" &&
+    isStringOrNull(value["album"]) &&
+    isNumberOrNull(value["durationSeconds"])
+  );
+}
+
+function isLyricsCandidate(value: unknown): value is LyricsCandidate {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value["id"] === "string" &&
+    (value["source"] === "lrclib" || value["source"] === "musixmatch") &&
+    typeof value["title"] === "string" &&
+    typeof value["artist"] === "string" &&
+    isStringOrNull(value["album"]) &&
+    isNumberOrNull(value["durationSeconds"]) &&
+    typeof value["lyrics"] === "string"
+  );
+}
+
+function isLookupResult(value: unknown): value is LookupResult {
+  if (!isRecord(value) || !isRecord(value["video"])) return false;
+  const video = value["video"];
+  const candidates = value["candidates"];
+  return (
+    typeof value["youtubeUrl"] === "string" &&
+    typeof video["title"] === "string" &&
+    isStringOrNull(video["uploader"]) &&
+    typeof video["durationSeconds"] === "number" &&
+    Number.isFinite(video["durationSeconds"]) &&
+    isSongIdentity(value["song"]) &&
+    Array.isArray(candidates) &&
+    candidates.every(isLyricsCandidate) &&
+    (value["lyricsError"] === undefined || isErrorCode(value["lyricsError"])) &&
+    isNumberOrNull(value["remainingChecks"])
   );
 }
 
@@ -282,12 +348,17 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
         lyrics: request.lyrics,
         language: request.language,
         ...(request.title !== undefined && request.title.trim() !== "" ? { title: request.title.trim() } : {}),
+        ...(request.artist !== undefined && request.artist.trim() !== "" ? { artist: request.artist.trim() } : {}),
         ...(request.timing === undefined ? {} : { timing: request.timing }),
       };
       let body: BodyInit;
       if (request.source.kind === "youtube") {
         headers["content-type"] = "application/json";
-        body = JSON.stringify({ youtubeUrl: request.source.url, ...fields });
+        body = JSON.stringify({
+          youtubeUrl: request.source.url,
+          ...fields,
+          ...(request.lyricsCheckOverride === undefined ? {} : { lyricsCheckOverride: request.lyricsCheckOverride }),
+        });
       } else {
         // No content-type: the platform writes the multipart boundary itself.
         const form = new FormData();
@@ -295,6 +366,7 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
         if (part instanceof Blob) form.append("file", part, name);
         else form.append("file", part as unknown as Blob);
         for (const [field, value] of Object.entries(fields)) form.append(field, value);
+        if (request.lyricsCheckOverride !== undefined) form.append("lyricsCheckOverride", request.lyricsCheckOverride ? "true" : "false");
         body = form;
       }
       const stop = options.signal === undefined ? {} : { signal: options.signal };
@@ -302,6 +374,20 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
       const id = typeof answer === "object" && answer !== null ? (answer as { id?: unknown }).id : undefined;
       if (!isJobId(id)) throw new ApiError("bad_answer", 202, "the server gave no job id of the right shape");
       return id;
+    },
+
+    async lookupSong(youtubeUrl, options = {}) {
+      const stop = options.signal === undefined ? {} : { signal: options.signal };
+      const answer = await json(
+        await call("/songs/lookup", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ youtubeUrl }),
+          ...stop,
+        }),
+      );
+      if (!isLookupResult(answer)) throw new ApiError("bad_answer", 200, "the lookup answer has an unknown shape");
+      return answer;
     },
 
     async job(id) {

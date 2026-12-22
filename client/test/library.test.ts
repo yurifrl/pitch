@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ChartVersionError, createLibrary, parseChart, summarize, SONG_FILES } from "../src/storage/library";
+import { ChartVersionError, createLibrary, parseChart, summarize, SONG_FILES, type PendingDraft } from "../src/storage/library";
 import { DownloadError, memoryFs } from "../src/storage/fs";
 import { BASE, JOB, fakeServer, jobId, sampleChart } from "./fakes";
 
@@ -61,6 +61,31 @@ describe("the song library", () => {
       ["ready", A],
     ]);
     expect(list[1]!.bytes).toBeGreaterThan(1000);
+  });
+
+  test("restores a failed job's draft from job.json in a fresh library", async () => {
+    const fs = memoryFs(fakeServer().fetch);
+    const draft: PendingDraft = {
+      source: "youtube",
+      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      lyrics: "letra",
+      language: "pt",
+      title: "Domingo lento",
+      artist: "Artista",
+      song: { title: "Domingo lento", artist: "Artista", album: null, durationSeconds: 200 },
+      candidates: [],
+      selectedCandidateId: null,
+      remainingChecks: 2,
+      lyricsCheckOverride: false,
+    };
+    const first = createLibrary(fs);
+    await first.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z", draft });
+    await first.fail(JOB, draft);
+
+    const reopened = createLibrary(fs);
+    expect(await reopened.list()).toEqual([
+      expect.objectContaining({ kind: "pending", id: JOB, failed: true, draft }),
+    ]);
   });
 
   test("sweeps a folder that is neither a song nor a job", async () => {

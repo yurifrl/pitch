@@ -189,6 +189,116 @@ describe("the redirect guard", () => {
   });
 });
 
+describe("lyrics lookup and new song fields", () => {
+  const lookup = {
+    youtubeUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    video: { title: "Song (Official Video)", uploader: "Channel", durationSeconds: 200 },
+    song: { title: "Song", artist: "Artist", album: null, durationSeconds: 200 },
+    candidates: [
+      {
+        id: "lrclib:1",
+        source: "lrclib",
+        title: "Song",
+        artist: "Artist",
+        album: null,
+        durationSeconds: 200,
+        lyrics: "uma linha\nduas linhas",
+      },
+    ],
+    remainingChecks: 2,
+  };
+
+  test("posts the link, validates the answer and keeps remainingChecks on errors", async () => {
+    const seen: { url: string; method: string | null; body: unknown }[] = [];
+    const api = createPitchApi({ baseUrl: BASE }, async (input, init) => {
+      seen.push({ url: input, method: init?.method ?? null, body: init?.body === undefined ? null : JSON.parse(String(init.body)) });
+      return Response.json(lookup);
+    });
+    const found = await api.lookupSong(lookup.youtubeUrl);
+    expect(found.song).toEqual(lookup.song);
+    expect(seen).toEqual([
+      { url: `${BASE}/songs/lookup`, method: "POST", body: { youtubeUrl: lookup.youtubeUrl } },
+    ]);
+
+    const refused = createPitchApi({ baseUrl: BASE }, async () =>
+      Response.json({ error: { code: "lyrics_check_limit", message: "no tries", remainingChecks: 0 } }, { status: 400 }),
+    );
+    await expect(refused.lookupSong(lookup.youtubeUrl)).rejects.toMatchObject({
+      code: "lyrics_check_limit",
+      remainingChecks: 0,
+    });
+  });
+
+  test("refuses a lookup answer with a candidate of the wrong shape", async () => {
+    const bad = { ...lookup, candidates: [{ ...lookup.candidates[0], lyrics: 42 }] };
+    const api = createPitchApi({ baseUrl: BASE }, async () => Response.json(bad));
+    await expect(api.lookupSong(lookup.youtubeUrl)).rejects.toMatchObject({ code: "bad_answer" });
+  });
+
+  test("sends artist and override in both JSON and multipart requests", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const api = createPitchApi({ baseUrl: BASE }, async (_input, init) => {
+      if (init?.body instanceof FormData) {
+        bodies.push({
+          artist: init.body.get("artist"),
+          override: init.body.get("lyricsCheckOverride"),
+          title: init.body.get("title"),
+        });
+      } else {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      }
+      return Response.json({ id: JOB }, { status: 202 });
+    });
+    await api.createSong(
+      {
+        source: { kind: "youtube", url: lookup.youtubeUrl },
+        lyrics: "l",
+        language: "pt",
+        title: "Song",
+        artist: "Artist",
+        lyricsCheckOverride: true,
+      },
+    );
+    const file = { name: "song.mp3", size: 3, part: new Blob([new Uint8Array(3)]) };
+    await api.createSong({
+      source: { kind: "file", file },
+      lyrics: "l",
+      language: "pt",
+      artist: "Artist",
+      lyricsCheckOverride: true,
+    });
+    expect(bodies[0]).toMatchObject({ artist: "Artist", lyricsCheckOverride: true, title: "Song" });
+    expect(bodies[1]).toEqual({ artist: "Artist", override: "true", title: null });
+  });
+
+  test("sends an explicit false override in both JSON and multipart requests", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const api = createPitchApi({ baseUrl: BASE }, async (_input, init) => {
+      if (init?.body instanceof FormData) {
+        bodies.push({ override: init.body.get("lyricsCheckOverride") });
+      } else {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      }
+      return Response.json({ id: JOB }, { status: 202 });
+    });
+    await api.createSong({
+      source: { kind: "youtube", url: lookup.youtubeUrl },
+      lyrics: "l",
+      language: "pt",
+      lyricsCheckOverride: false,
+    });
+    const file = { name: "song.mp3", size: 3, part: new Blob([new Uint8Array(3)]) };
+    await api.createSong({
+      source: { kind: "file", file },
+      lyrics: "l",
+      language: "pt",
+      lyricsCheckOverride: false,
+    });
+    expect(bodies[0]).toMatchObject({ lyricsCheckOverride: false });
+    expect(bodies[1]).toEqual({ override: "false" });
+  });
+});
+
 describe("the job id", () => {
   test("is taken from the server only as an id of the one shape", async () => {
     // A UUID among them: the shape ids had before, refused now like any other malformed one.

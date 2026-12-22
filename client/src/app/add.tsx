@@ -11,16 +11,34 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { pickSongFile } from "../add/pick-file";
+import {
+  candidatePosition,
+  candidateSourceLabel,
+  chosenCandidate,
+  failureActions,
+  failureDetail,
+  foundDetails,
+  nextCandidate,
+} from "../add/lookup-form";
+import { pickSongFile, releasePickedFile } from "../add/pick-file";
 import { stepsOf, type StepView } from "../add/steps";
-import type { UploadFile } from "../api/client";
+import { ApiError, type UploadFile } from "../api/client";
 import { failureSentence, isSettingsFailure } from "../api/failures";
 import { lyricLines } from "../format";
 import { useAddEntry, useServices } from "../services";
 import { SING_ROUTE } from "../sing";
-import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_TIMING, uploadMegabytes, youtubeWatchUrl, type TimingService } from "@shared/contract";
+import type { PendingDraft } from "../storage/library";
+import {
+  DEFAULT_MAX_UPLOAD_BYTES,
+  DEFAULT_TIMING,
+  uploadMegabytes,
+  youtubeWatchUrl,
+  type LyricsCandidate,
+  type SongIdentity,
+  type TimingService,
+} from "@shared/contract";
 import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
-import { Button, Card, Eyebrow, Header, Screen, text } from "../ui/kit";
+import { Button, Card, Eyebrow, Header, Screen, SmallButton, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
 import { Thumb } from "../ui/thumb";
 
@@ -46,6 +64,17 @@ export default function AddSong() {
   const [lyrics, setLyrics] = useState("");
   const [language, setLanguage] = useState<"pt" | "en">("pt");
   const [title, setTitle] = useState("");
+  const [artist, setArtist] = useState("");
+  const [song, setSong] = useState<SongIdentity | null>(null);
+  const [candidates, setCandidates] = useState<readonly LyricsCandidate[]>([]);
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const [remainingChecks, setRemainingChecks] = useState<number | null>(null);
+  const [lyricsEdited, setLyricsEdited] = useState(false);
+  const [lyricsCheckOverride, setLyricsCheckOverride] = useState(false);
+  const [lookupState, setLookupState] = useState<"idle" | "loading" | "done" | "failed">("idle");
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupLyricsError, setLookupLyricsError] = useState<string | null>(null);
+  const [lookupNonce, setLookupNonce] = useState(0);
   // Who times the lyrics: the server says what it offers, and the choice shows only when there is one.
   const [offered, setOffered] = useState<readonly TimingService[]>([DEFAULT_TIMING]);
   const [timing, setTiming] = useState<TimingService>(DEFAULT_TIMING);
@@ -63,27 +92,193 @@ export default function AddSong() {
 
   const close = () => (router.canGoBack() ? router.back() : router.replace("/"));
 
+  const restoreDraft = (draft: PendingDraft) => {
+    setMode(draft.source);
+    setUrl(draft.url);
+    setFile(
+      draft.file === undefined
+        ? null
+        : {
+            name: draft.file.name,
+            size: draft.file.size,
+            part: { uri: draft.file.uri, name: draft.file.name, type: draft.file.type },
+            release: () => releasePickedFile(draft.file?.uri ?? ""),
+          },
+    );
+    setLyrics(draft.lyrics);
+    setLanguage(draft.language);
+    setTitle(draft.title);
+    setArtist(draft.artist);
+    setTiming(draft.timing ?? DEFAULT_TIMING);
+    setSong(draft.song);
+    setCandidates(draft.candidates);
+    setSelectedCandidateId(draft.selectedCandidateId);
+    setRemainingChecks(draft.remainingChecks);
+    const chosen = draft.candidates.find((candidate) => candidate.id === draft.selectedCandidateId);
+    setLyricsEdited(draft.lyrics.trim() !== "" && (chosen === undefined || draft.lyrics !== chosen.lyrics));
+    setLyricsCheckOverride(draft.lyricsCheckOverride);
+    setSent(null);
+  };
+
+  const draftFrom = (override = lyricsCheckOverride): PendingDraft => {
+    const picked = file !== null && typeof file.part === "object" && "uri" in file.part ? file.part : null;
+    const uri = picked !== null && typeof picked.uri === "string" ? picked.uri : "";
+    return {
+      source: mode,
+      url: mode === "youtube" ? (watch ?? url) : "",
+      ...(mode === "file" && file !== null && uri !== ""
+        ? {
+            file: {
+              uri,
+              name: file.name,
+              type: picked !== null && typeof picked.type === "string" ? picked.type : "application/octet-stream",
+              size: file.size,
+            },
+          }
+        : {}),
+      lyrics,
+      language,
+      title: title.trim(),
+      artist: artist.trim(),
+      ...(offered.includes(timing) && timing !== DEFAULT_TIMING ? { timing } : {}),
+      song,
+      candidates,
+      selectedCandidateId,
+      remainingChecks,
+      lyricsCheckOverride: override,
+    };
+  };
+
+  const submitDraft = (draft: PendingDraft) => {
+    const source =
+      draft.source === "youtube"
+        ? { kind: "youtube" as const, url: draft.url }
+        : {
+            kind: "file" as const,
+            file: {
+              name: draft.file?.name ?? "song",
+              size: draft.file?.size ?? null,
+              part: {
+                uri: draft.file?.uri ?? "",
+                name: draft.file?.name ?? "song",
+                type: draft.file?.type ?? "application/octet-stream",
+              },
+              release: () => releasePickedFile(draft.file?.uri ?? ""),
+            },
+          };
+    const fallback =
+      draft.source === "file" ? (draft.file?.name ?? "Música").replace(/\.[^.]+$/, "") : (draft.song?.title ?? "Música do YouTube");
+    const name = draft.title.trim() !== "" ? draft.title.trim() : fallback;
+    const chosen = draft.timing !== undefined && draft.timing !== DEFAULT_TIMING ? { timing: draft.timing } : {};
+    setKey(
+      jobs.start({
+        request: {
+          source,
+          lyrics: draft.lyrics,
+          language: draft.language,
+          ...chosen,
+          ...(draft.title.trim() !== "" ? { title: draft.title.trim() } : {}),
+          ...(draft.artist.trim() !== "" ? { artist: draft.artist.trim() } : {}),
+          lyricsCheckOverride: draft.lyricsCheckOverride,
+        },
+        title: name,
+        draft,
+      }),
+    );
+    setSent(draft.source === "file" ? (draft.file?.name ?? "arquivo") : draft.url.replace("https://www.", ""));
+    setFile(null);
+  };
+
   useEffect(() => {
     if (entry?.phase.kind === "cancelled") close();
     // Leaving on cancel is the only reaction; `close` is stable enough for that.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry?.phase.kind]);
 
+  // Opening a failed entry from the library restores the prefilled form, not the failure card.
+  const checkedInitialEntry = useRef(false);
+  useEffect(() => {
+    if (entry === undefined || checkedInitialEntry.current) return;
+    checkedInitialEntry.current = true;
+    if (typeof params.job === "string" && entry.phase.kind === "failed" && entry.phase.draft !== undefined) {
+      restoreDraft(entry.phase.draft);
+      setKey(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry, params.job]);
+
   const watch = youtubeWatchUrl(url);
   const tooBig = file !== null && file.size !== null && file.size > DEFAULT_MAX_UPLOAD_BYTES;
   const sourceReady = mode === "youtube" ? watch !== null : file !== null && !tooBig;
   const canStart = sourceReady && lyrics.trim() !== "";
+  const found = song === null ? null : foundDetails(song, chosenCandidate(candidates, selectedCandidateId));
+
+  useEffect(() => {
+    if (mode !== "youtube" || watch === null) {
+      setLookupState("idle");
+      setLookupError(null);
+      setLookupLyricsError(null);
+      setSong(null);
+      setCandidates([]);
+      setSelectedCandidateId(null);
+      setRemainingChecks(null);
+      return;
+    }
+    let live = true;
+    const controller = new AbortController();
+    setLookupState("loading");
+    setLookupError(null);
+    setLookupLyricsError(null);
+    const timer = setTimeout(() => {
+      void settings
+        .load()
+        .then((current) => apiFor(current).lookupSong(watch, { signal: controller.signal }))
+        .then((result) => {
+          if (!live) return;
+          setLookupState("done");
+          setSong(result.song);
+          setCandidates(result.candidates);
+          setRemainingChecks(result.remainingChecks);
+          if (result.lyricsError !== undefined) setLookupLyricsError(result.lyricsError);
+          setSelectedCandidateId((current) =>
+            result.candidates.some((candidate) => candidate.id === current) ? current : (result.candidates[0]?.id ?? null),
+          );
+        })
+        .catch((error: unknown) => {
+          if (!live || controller.signal.aborted) return;
+          setLookupState("failed");
+          setLookupError(error instanceof ApiError ? error.message : "Não foi possível buscar a música e a letra.");
+        });
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watch, mode, lookupNonce]);
 
   const start = () => {
     if (!canStart) return;
-    const source = mode === "youtube" ? { kind: "youtube" as const, url: watch ?? url } : { kind: "file" as const, file: file! };
-    const fallback = mode === "file" && file !== null ? file.name.replace(/\.[^.]+$/, "") : "Música do YouTube";
-    const name = title.trim() !== "" ? title.trim() : fallback;
-    const chosen = offered.includes(timing) && timing !== DEFAULT_TIMING ? { timing } : {};
-    setKey(jobs.start({ request: { source, lyrics, language, ...chosen, ...(title.trim() !== "" ? { title: title.trim() } : {}) }, title: name }));
-    // The run owns the picked file now and deletes its cache copy once sent; a new try picks again.
-    setSent(mode === "file" && file !== null ? file.name : watch !== null ? watch.replace("https://www.", "") : null);
-    setFile(null);
+    submitDraft(draftFrom(false));
+  };
+
+  const acceptFound = () => {
+    if (song === null) return;
+    if (song.title.trim() !== "") setTitle(song.title.trim());
+    if (song.artist.trim() !== "") setArtist(song.artist.trim());
+    const chosen = chosenCandidate(candidates, selectedCandidateId);
+    if (chosen !== undefined) {
+      setSelectedCandidateId(chosen.id);
+      setLyrics(chosen.lyrics);
+      setLyricsEdited(false);
+    }
+  };
+
+  const useCandidate = (candidate: LyricsCandidate) => {
+    setSelectedCandidateId(candidate.id);
+    setLyrics(candidate.lyrics);
+    setLyricsEdited(false);
   };
 
   const pick = async () => {
@@ -104,6 +299,34 @@ export default function AddSong() {
     const failed = phase.kind === "failed" ? phase.failure : null;
     const paused = phase.kind === "paused" ? phase.failure : null;
     const done = phase.kind === "done" ? phase : null;
+    const failedDraft = phase.kind === "failed" ? phase.draft : undefined;
+    const failedMessage = phase.kind === "failed" ? phase.message : undefined;
+    const failedRemaining = phase.kind === "failed" ? phase.remainingChecks : undefined;
+    const retryable = phase.kind === "failed" && phase.retryable === true;
+    const actions = failed === null ? null : failureActions(failed, { hasDraft: failedDraft !== undefined, retryable });
+    const editFailed = () => {
+      if (failedDraft !== undefined) restoreDraft(failedDraft);
+      setKey(null);
+    };
+    const resendFailed = (override: boolean) => {
+      if (failedDraft === undefined) return;
+      if (failedDraft.source === "file" && failedDraft.file === undefined) {
+        restoreDraft(failedDraft);
+        setKey(null);
+        return;
+      }
+      submitDraft({ ...failedDraft, lyricsCheckOverride: override });
+    };
+    const switchFailedCandidate = (candidate: LyricsCandidate) => {
+      if (failedDraft === undefined) return;
+      restoreDraft({
+        ...failedDraft,
+        lyrics: candidate.lyrics,
+        selectedCandidateId: candidate.id,
+        lyricsCheckOverride: false,
+      });
+      setKey(null);
+    };
     const shownTitle = phase.kind === "processing" || phase.kind === "saving" ? (phase.job.title ?? entry.title) : entry.title;
     return (
       <Screen
@@ -115,8 +338,18 @@ export default function AddSong() {
             </View>
           ) : failed !== null ? (
             <View style={styles.footerRow}>
-              <Button title="Voltar" onPress={close} style={{ width: 120 }} />
-              {isSettingsFailure(failed) ? (
+              <Button
+                title={failedDraft === undefined ? "Voltar" : failed === "lyrics_mismatch" || failed === "lyrics_check_limit" ? "Editar letra" : "Editar e tentar de novo"}
+                onPress={failedDraft === undefined ? close : editFailed}
+                style={{ width: 150 }}
+              />
+              {actions?.canSendAnyway ? (
+                <Button title="Enviar mesmo assim" kind="primary" style={{ flex: 1 }} onPress={() => resendFailed(true)} />
+              ) : actions?.canRetryWithoutOverride ? (
+                <Button title="Tentar de novo" kind="primary" style={{ flex: 1 }} onPress={() => resendFailed(false)} />
+              ) : failedDraft !== undefined && isSettingsFailure(failed) ? (
+                <Button title="Abrir Ajustes" kind="primary" style={{ flex: 1 }} onPress={() => router.push("/settings")} />
+              ) : failedDraft !== undefined ? null : isSettingsFailure(failed) ? (
                 <Button title="Abrir Ajustes" kind="primary" style={{ flex: 1 }} onPress={() => router.push("/settings")} />
               ) : (
                 <Button title="Tentar de novo" kind="primary" style={{ flex: 1 }} onPress={() => setKey(null)} />
@@ -170,7 +403,21 @@ export default function AddSong() {
         {failed !== null ? (
           <View style={styles.failure} accessibilityRole="alert">
             <AlertIcon size={18} color={color.off} />
-            <Text style={styles.failureText}>{failureSentence(failed)}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.failureText}>
+                {failureDetail(failed, {
+                  ...(failedMessage === undefined ? {} : { message: failedMessage }),
+                  ...(failedRemaining === undefined ? {} : { remainingChecks: failedRemaining }),
+                })}
+              </Text>
+              {actions?.showCandidates === true && failedDraft !== undefined ? (
+                <FailedCandidates
+                  candidates={failedDraft.candidates}
+                  selectedId={failedDraft.selectedCandidateId}
+                  onPick={switchFailedCandidate}
+                />
+              ) : null}
+            </View>
           </View>
         ) : null}
 
@@ -284,7 +531,77 @@ export default function AddSong() {
             ))}
           </View>
         </View>
+        <TextInput
+          value={artist}
+          onChangeText={setArtist}
+          placeholder="Artista (opcional)"
+          placeholderTextColor={color.ink3}
+          style={styles.artistInput}
+          maxLength={200}
+          accessibilityLabel="Artista"
+        />
       </Card>
+
+      {mode === "youtube" && watch !== null && lookupState !== "idle" ? (
+        <Card style={styles.lookup}>
+          {lookupState === "loading" ? (
+            <View style={styles.lookupRow}>
+              <Spinner size={22} />
+              <Text style={styles.lookupNote}>Procurando música e letras…</Text>
+            </View>
+          ) : lookupState === "failed" ? (
+            <View style={styles.lookupRow}>
+              <AlertIcon size={16} color={color.near} />
+              <Text style={[styles.lookupNote, { color: color.near }]}>{lookupError ?? "Não foi possível buscar a música e a letra."}</Text>
+              <Pressable onPress={() => setLookupNonce((value) => value + 1)} accessibilityRole="button">
+                <Text style={styles.lookupRetry}>Tentar de novo</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <>
+              {song !== null ? (
+                <View>
+                  <Eyebrow>Música encontrada</Eyebrow>
+                  <Text style={styles.lookupTitle} numberOfLines={2}>
+                    {song.title}
+                  </Text>
+                  {found !== null ? (
+                    <Text style={styles.lookupMeta} numberOfLines={1}>
+                      {found.artist}
+                      {found.album !== null ? ` · ${found.album}` : ""}
+                      {found.duration !== null ? ` · ${found.duration}` : ""}
+                      {` · ${found.source}`}
+                    </Text>
+                  ) : null}
+                  <View style={styles.lookupActions}>
+                    <SmallButton title="Aceitar" onPress={acceptFound} />
+                    <SmallButton title="Procurar de novo" onPress={() => setLookupNonce((value) => value + 1)} />
+                  </View>
+                </View>
+              ) : null}
+              {lookupLyricsError !== null ? (
+                <View style={styles.lookupRow}>
+                  <AlertIcon size={16} color={color.near} />
+                  <Text style={[styles.lookupNote, { color: color.near }]}>Não encontramos a letra automaticamente. Cole a letra abaixo ou tente de novo.</Text>
+                  <Pressable onPress={() => setLookupNonce((value) => value + 1)} accessibilityRole="button">
+                    <Text style={styles.lookupRetry}>Tentar de novo</Text>
+                  </Pressable>
+                </View>
+              ) : candidates.length === 0 ? (
+                <Text style={styles.lookupNote}>Nenhuma letra encontrada — cole a letra abaixo.</Text>
+              ) : (
+                <FoundCandidates
+                  candidates={candidates}
+                  selectedId={selectedCandidateId}
+                  onUse={useCandidate}
+                  onNext={(candidate) => useCandidate(candidate)}
+                />
+              )}
+              {remainingChecks !== null ? <Text style={styles.lookupMeta}>Verificações restantes: {remainingChecks}</Text> : null}
+            </>
+          )}
+        </Card>
+      ) : null}
 
       {offered.length > 1 ? (
         <Card style={styles.timing}>
@@ -309,12 +626,16 @@ export default function AddSong() {
 
       <Card style={styles.lyr}>
         <View style={styles.lyrHead}>
-          <Eyebrow>Letra colada</Eyebrow>
+          <Eyebrow>{lyricsEdited ? "Letra editada" : "Letra colada"}</Eyebrow>
           <Text style={styles.lyrCount}>{lyricLines(lyrics)} linhas</Text>
         </View>
         <TextInput
           value={lyrics}
-          onChangeText={setLyrics}
+          onChangeText={(value) => {
+            setLyrics(value);
+            const chosen = chosenCandidate(candidates, selectedCandidateId);
+            setLyricsEdited(chosen === undefined ? value.trim() !== "" : value !== chosen.lyrics);
+          }}
           multiline
           placeholder={"Cole a letra aqui, uma linha por verso.\nO app alinha cada sílaba ao canto."}
           placeholderTextColor={color.ink3}
@@ -332,6 +653,68 @@ export default function AddSong() {
         </Text>
       </View>
     </Screen>
+  );
+}
+
+function FoundCandidates({
+  candidates,
+  selectedId,
+  onUse,
+  onNext,
+}: {
+  candidates: readonly LyricsCandidate[];
+  selectedId: string | null;
+  onUse: (candidate: LyricsCandidate) => void;
+  onNext: (candidate: LyricsCandidate) => void;
+}) {
+  const chosen = chosenCandidate(candidates, selectedId);
+  const position = candidatePosition(candidates, selectedId);
+  const next = nextCandidate(candidates, selectedId);
+  if (chosen === undefined || position === null || candidates.length <= 1) return null;
+  return (
+    <View style={styles.candidate}>
+      <Text style={styles.candidateMeta} numberOfLines={1}>
+        Letra {position.index} de {position.total} · {candidateSourceLabel(chosen.source)}
+      </Text>
+      <View style={styles.lookupActions}>
+        <SmallButton title="Usar esta letra" onPress={() => onUse(chosen)} />
+        {next !== undefined ? (
+          <SmallButton title={`Outra letra (${position.index}/${position.total})`} onPress={() => onNext(next)} />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function FailedCandidates({
+  candidates,
+  selectedId,
+  onPick,
+}: {
+  candidates: readonly LyricsCandidate[];
+  selectedId: string | null;
+  onPick: (candidate: LyricsCandidate) => void;
+}) {
+  const chosen = chosenCandidate(candidates, selectedId);
+  const position = candidatePosition(candidates, selectedId);
+  const next = nextCandidate(candidates, selectedId);
+  if (chosen === undefined || position === null) return null;
+  return (
+    <View style={[styles.candidate, styles.failedCandidate]}>
+      <Text style={styles.candidateTitle} numberOfLines={1}>
+        {chosen.title}
+      </Text>
+      <Text style={styles.candidateMeta} numberOfLines={1}>
+        {chosen.artist}
+        {chosen.album !== null ? ` · ${chosen.album}` : ""} · {chosen.source === "lrclib" ? "LRCLIB" : "Musixmatch"}
+      </Text>
+      <View style={styles.lookupActions}>
+        <SmallButton title="Usar esta letra" onPress={() => onPick(chosen)} />
+        {next !== undefined && candidates.length > 1 ? (
+          <SmallButton title={`Outra letra (${position.index}/${position.total})`} onPress={() => onPick(next)} />
+        ) : null}
+      </View>
+    </View>
   );
 }
 
@@ -393,6 +776,20 @@ const styles = StyleSheet.create({
   note: { fontFamily: font.ui, fontWeight: "500", fontSize: 12, marginTop: 8 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 10 },
   titleInput: { flex: 1, fontFamily: font.ui, fontWeight: "600", fontSize: 15, color: color.ink, paddingVertical: 6, outlineWidth: 0 },
+  artistInput: { fontFamily: font.ui, fontWeight: "500", fontSize: 13.5, color: color.ink2, paddingVertical: 6, marginTop: 2, borderTopWidth: 1, borderTopColor: color.hair, outlineWidth: 0 },
+  lookup: { marginHorizontal: space.edge, marginTop: 12, padding: 12, gap: 8 },
+  lookupRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  lookupNote: { flex: 1, fontFamily: font.ui, fontWeight: "500", fontSize: 12.5, lineHeight: 17.5, color: color.ink2 },
+  lookupRetry: { fontFamily: font.ui, fontWeight: "700", fontSize: 12.5, color: color.cur },
+  lookupTitle: { fontFamily: font.ui, fontWeight: "700", fontSize: 15, lineHeight: 19.5, color: color.ink },
+  lookupMeta: { fontFamily: font.ui, fontWeight: "500", fontSize: 12, color: color.ink3, marginTop: 2 },
+  lookupActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
+  failedCandidate: { marginTop: 8 },
+  candidates: { gap: 6 },
+  candidate: { borderRadius: 10, borderWidth: 1, borderColor: color.hair, backgroundColor: color.panel2, paddingVertical: 8, paddingHorizontal: 10 },
+  candidateOn: { borderColor: color.cur, backgroundColor: color.panel3 },
+  candidateTitle: { fontFamily: font.ui, fontWeight: "600", fontSize: 13.5, color: color.ink },
+  candidateMeta: { fontFamily: font.ui, fontWeight: "500", fontSize: 11.5, color: color.ink2, marginTop: 1 },
   timing: { marginHorizontal: space.edge, marginTop: 12, padding: 12, gap: 10 },
   timingRow: { flexDirection: "row", gap: 8 },
   timingItem: { flex: 1, borderRadius: 10, borderWidth: 1, borderColor: color.hair, backgroundColor: color.panel2, paddingVertical: 9, paddingHorizontal: 11, gap: 2 },

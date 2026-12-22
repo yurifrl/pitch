@@ -54,6 +54,7 @@ export const LIMITS: Limits = {
   pitchBudgetMs: 10 * 60_000,
   pianoBudgetMs: 10 * 60_000,
   pianoRetryMs: 5,
+  lyricsCheckBudgetMs: 45_000,
 };
 
 /**

@@ -99,6 +99,10 @@ export const ERROR_CODES = [
   "elevenlabs_failed",
   "openrouter_failed",
   "pitch_failed",
+  "lyrics_mismatch",
+  "lyrics_check_failed",
+  "lyrics_check_limit",
+  "lyrics_unavailable",
   "internal",
   "bad_request",
   "not_found",
@@ -145,6 +149,36 @@ export function isPianoState(value: unknown): value is PianoState {
   return typeof value === "string" && (PIANO_STATES as readonly string[]).includes(value);
 }
 
+export interface SongIdentity {
+  readonly title: string;
+  readonly artist: string;
+  readonly album: string | null;
+  readonly durationSeconds: number | null;
+}
+
+export interface LyricsCandidate {
+  readonly id: string;
+  readonly source: "lrclib" | "musixmatch";
+  readonly title: string;
+  readonly artist: string;
+  readonly album: string | null;
+  readonly durationSeconds: number | null;
+  readonly lyrics: string;
+}
+
+export interface LookupResult {
+  readonly youtubeUrl: string;
+  readonly video: {
+    readonly title: string;
+    readonly uploader: string | null;
+    readonly durationSeconds: number;
+  };
+  readonly song: SongIdentity;
+  readonly candidates: readonly LyricsCandidate[];
+  readonly lyricsError?: ErrorCode;
+  readonly remainingChecks: number | null;
+}
+
 /** What `GET /songs/:id` answers. */
 export interface JobView {
   readonly id: string;
@@ -153,7 +187,7 @@ export interface JobView {
   readonly progress: number;
   readonly title: string | null;
   readonly duration: number | null;
-  readonly error?: { readonly code: ErrorCode; readonly message: string };
+  readonly error?: { readonly code: ErrorCode; readonly message: string; readonly remainingChecks?: number };
   /**
    * `piano` is the same video with the song's sound replaced by a piano cover
    * of it, same length, so the phone swaps one for the other mid-song. It is
@@ -168,7 +202,7 @@ export interface JobView {
 
 /** The body of every refusal: a request the server turned away, or a route it lacks. */
 export interface ErrorBody {
-  readonly error: { readonly code: ErrorCode; readonly message: string };
+  readonly error: { readonly code: ErrorCode; readonly message: string; readonly remainingChecks?: number };
 }
 
 /** The longest watch link accepted; anything longer is not a link. */
@@ -193,7 +227,7 @@ const YOUTUBE_HOSTS = new Set([
  * id: the rest of what was pasted — query, fragment, playlist, timestamp — never
  * reaches the downloader.
  */
-export function youtubeWatchUrl(raw: string): string | null {
+export function youtubeVideoId(raw: string): string | null {
   if (raw.length === 0 || raw.length > URL_LIMIT) return null;
   let parsed: URL;
   try {
@@ -206,5 +240,11 @@ export function youtubeWatchUrl(raw: string): string | null {
   if (!YOUTUBE_HOSTS.has(host)) return null;
   const id = host.endsWith("youtu.be") ? (parsed.pathname.split("/")[1] ?? "") : (parsed.searchParams.get("v") ?? "");
   if (!VIDEO_ID.test(id)) return null;
+  return id;
+}
+
+export function youtubeWatchUrl(raw: string): string | null {
+  const id = youtubeVideoId(raw);
+  if (id === null) return null;
   return `https://www.youtube.com/watch?v=${id}`;
 }

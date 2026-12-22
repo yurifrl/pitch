@@ -20,19 +20,23 @@ import { PitchError, framesOf, type PitchClient } from "./clients/pitch";
 import { TimingError } from "./timing/errors";
 import { timeLyrics } from "./timing/lyrics";
 import { flattenPhrases, type FetchLike, type LyricTimer } from "./timing/types";
-import { DEFAULT_TIMING, TIMING_SERVICES, jobProgress, type ErrorCode, type JobStatus, type JobView, type PianoState, type ProgressStep, type TimingService } from "@shared/contract";
+import { DEFAULT_TIMING, TIMING_SERVICES, jobProgress, youtubeVideoId, type ErrorCode, type JobStatus, type JobView, type PianoState, type ProgressStep, type TimingService } from "@shared/contract";
 import type { SongRow, SongStore } from "./songs";
+import type { LyricsCheckResult, LyricsChecker } from "./lyrics/check";
+import type { LyricsAttempts } from "./lyrics/attempts";
 
 export type { ErrorCode, JobStatus, JobView } from "@shared/contract";
 
 /** A failure the pipeline already classified, raised by any port. */
 export class SongError extends Error {
   readonly code: ErrorCode;
+  readonly remainingChecks: number | undefined;
 
-  constructor(code: ErrorCode, message: string) {
+  constructor(code: ErrorCode, message: string, options: { readonly remainingChecks?: number } = {}) {
     super(message);
     this.name = "SongError";
     this.code = code;
+    this.remainingChecks = options.remainingChecks;
   }
 }
 
@@ -139,6 +143,8 @@ export interface Limits {
   readonly pianoBudgetMs: number;
   /** How long to wait before asking a busy piano service again. */
   readonly pianoRetryMs: number;
+  /** What the cheap lyrics check may take, before it is aborted. */
+  readonly lyricsCheckBudgetMs: number;
 }
 
 export interface JobDeps {
@@ -165,6 +171,12 @@ export interface JobDeps {
   /** The fetch the timing client posts with; a test passes a stub. */
   readonly http: FetchLike;
   readonly limits: Limits;
+  /** The cheap-model lyrics check; absent, no check runs. */
+  readonly lyricsCheck?: LyricsChecker;
+  /** Per-video attempt store for the check; absent, no check runs. */
+  readonly lyricsAttempts?: LyricsAttempts;
+  /** How many checks one video may spend; default 3. */
+  readonly lyricsCheckMaxAttempts?: number;
 }
 
 /** One song to process, as the request described it. */
@@ -175,6 +187,10 @@ export interface NewSong {
   readonly language?: string;
   /** The caller's own name for the song; the fetcher's title is the fallback. */
   readonly title?: string;
+  /** The artist the user accepted, for the lyrics check. */
+  readonly artist?: string;
+  /** The person chose to send the lyrics without the cheap check. */
+  readonly lyricsCheckOverride?: boolean;
   /** Who times the lyrics; absent, the default. One of `Jobs.timings`. */
   readonly timing?: TimingService;
 }
@@ -370,7 +386,10 @@ export function createJobs(deps: JobDeps): Jobs {
     // piano is not one of them: it is made after the song is done.
     const watchdog = setTimeout(
       () => abandon(work),
-      deps.limits.fetchBudgetMs + deps.limits.timingBudgetMs + deps.limits.pitchBudgetMs,
+      deps.limits.fetchBudgetMs +
+        deps.limits.timingBudgetMs +
+        deps.limits.pitchBudgetMs +
+        (deps.lyricsCheck === undefined ? 0 : deps.limits.lyricsCheckBudgetMs),
     );
     watchdog.unref();
     void run(work).finally(() => {
@@ -416,6 +435,58 @@ export function createJobs(deps: JobDeps): Jobs {
       }
       const title = song.title ?? fetched.title;
       await deps.songs.update(id, { title, duration: fetched.duration });
+
+      // The cheap check comes before the paid timing call. It only applies to
+      // YouTube songs, when this server has a checker and the person did not
+      // choose to override it. The step stays `fetching`, so old clients keep
+      // the same progress list.
+      if (
+        song.youtubeUrl !== undefined &&
+        deps.lyricsCheck !== undefined &&
+        deps.lyricsAttempts !== undefined &&
+        song.lyricsCheckOverride !== true
+      ) {
+        const videoId = youtubeVideoId(song.youtubeUrl);
+        if (videoId !== null) {
+          const maxAttempts = deps.lyricsCheckMaxAttempts ?? 3;
+          const attempt = await deps.lyricsAttempts.consume(videoId, maxAttempts);
+          if (!attempt.allowed) {
+            throw new SongError("lyrics_check_limit", "no check attempts left; send anyway or edit the lyrics", { remainingChecks: 0 });
+          }
+          let verdict: LyricsCheckResult;
+          try {
+            verdict = await deps.lyricsCheck.check({
+              audioPath: fetched.audioPath,
+              song: {
+                title,
+                ...(song.artist === undefined ? {} : { artist: song.artist }),
+                durationSeconds: fetched.duration,
+              },
+              lyrics: song.lyrics,
+              ...(song.language === undefined ? {} : { language: song.language }),
+              signal: budget(deps.limits.lyricsCheckBudgetMs),
+              fetch: deps.http,
+              log: deps.log,
+            });
+            checkCancelled();
+          } catch (error) {
+            await deps.lyricsAttempts.refund(videoId).catch(() => {});
+            if (work.cancelled) throw new Cancelled();
+            const message =
+              error instanceof Error && error.name === "AbortError"
+                ? "the check took too long"
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
+            throw new SongError("lyrics_check_failed", message);
+          }
+          const cost = verdict.costUsd === null ? "?" : verdict.costUsd.toFixed(4);
+          deps.log(`job ${id}: lyrics check ${verdict.verdict} (${verdict.model}, $${cost})`);
+          if (verdict.verdict !== "match") {
+            throw new SongError("lyrics_mismatch", verdict.reason, { remainingChecks: Math.max(0, maxAttempts - attempt.used) });
+          }
+        }
+      }
 
       await step("timing");
       deps.log(`job ${id}: timing the lyrics`);
@@ -480,9 +551,9 @@ export function createJobs(deps: JobDeps): Jobs {
         await deps.store.remove(id).catch(() => {});
         return;
       }
-      const { code, message } = describe(error, work.reached);
-      deps.log(`job ${id}: failed with ${code}`);
-      await deps.songs.update(id, { status: "failed", error: { code, message }, finishedAt: deps.now() });
+      const failure = describe(error, work.reached);
+      deps.log(`job ${id}: failed with ${failure.code}`);
+      await deps.songs.update(id, { status: "failed", error: failure, finishedAt: deps.now() });
       // A failed song keeps its row and its error, and loses its files now:
       // the phone has nothing to play and the disk has nothing to hold.
       await deps.store.remove(id).catch(() => {});
@@ -721,8 +792,14 @@ export function createJobs(deps: JobDeps): Jobs {
 }
 
 /** The error a step raised, as the code the phone shows. */
-export function describe(error: unknown, step: JobStatus): { code: ErrorCode; message: string } {
-  if (error instanceof SongError) return { code: error.code, message: clip(error.message) };
+export function describe(error: unknown, step: JobStatus): { code: ErrorCode; message: string; remainingChecks?: number } {
+  if (error instanceof SongError) {
+    return {
+      code: error.code,
+      message: clip(error.message),
+      ...(error.remainingChecks === undefined ? {} : { remainingChecks: error.remainingChecks }),
+    };
+  }
   if (error instanceof TimingError) {
     const refused = error.status === 401 || error.status === 403;
     if (error.source === "openrouter") return { code: "openrouter_failed", message: clip(error.message) };

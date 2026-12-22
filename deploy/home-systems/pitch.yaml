@@ -302,6 +302,29 @@ spec:
                     secretKeyRef:
                       name: pitch
                       key: OPENROUTER_API_KEY
+                # Lookup and cheap check. The rollout starts with the check off
+                # so old phone builds never meet the new error codes; turn it
+                # on after the updated app is installed.
+                - name: LYRICS_USER_AGENT
+                  value: "pitch/1.0 (+https://pitch.syscd.space)"
+                - name: LYRICS_CHECK_ENABLED
+                  value: "false"
+                - name: LYRICS_CHECK_MAX_ATTEMPTS
+                  value: "3"
+                # Omitted on purpose: falls back to OPENROUTER_MODEL. Set the
+                # cheapest audio-capable model after a live provider check.
+                - name: LYRICS_CHECK_TIMEOUT_SECONDS
+                  value: "45"
+                - name: LYRICS_LOOKUP_TIMEOUT_SECONDS
+                  value: "30"
+                # Musixmatch fallback stays off until its terms/key are
+                # approved and MUSIXMATCH_API_KEY is added to the `pitch`
+                # ExternalSecret above.
+                # - name: MUSIXMATCH_API_KEY
+                #   valueFrom:
+                #     secretKeyRef:
+                #       name: pitch
+                #       key: MUSIXMATCH_API_KEY
                 - name: PITCH_SECRET
                   valueFrom:
                     secretKeyRef:

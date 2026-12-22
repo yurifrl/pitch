@@ -34,13 +34,13 @@
  * not trusted rather than guessing.
  */
 
+import { OPENROUTER_MODEL, OPENROUTER_URL, OpenRouterError, openRouterChat } from "../openrouter/client";
 import { TimingError } from "./errors";
-import { arrayField, numberField, record, stringField } from "./json";
+import { arrayField, numberField, record } from "./json";
 import { lyricWords } from "./lyrics";
 import type { AudioInput, LyricTimer, TimedWord, TimerInput, TimingResult } from "./types";
 
-export const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-export const OPENROUTER_MODEL = "openai/gpt-6.3-astra";
+export { OPENROUTER_MODEL, OPENROUTER_URL };
 
 /** How much of the song the model hears at a time, in seconds. */
 export const WINDOW_SECONDS = 60;
@@ -132,45 +132,32 @@ export function openRouterTimer(options: { apiKey: string; cut: AudioCutter; mod
   /** One window: the model's rows for the words it was offered, and what the call cost. */
   async function hear(input: TimerInput, from: number, seconds: number, offered: readonly string[]): Promise<{ rows: Array<{ start: number; end: number }>; cost: number | null; raw: unknown }> {
     const clipAudio = await options.cut(input.audio, from, seconds, input.signal);
-    const body = {
-      model,
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: windowPrompt(offered, seconds, input.language) },
-            { type: "input_audio", input_audio: { data: Buffer.from(clipAudio.bytes).toString("base64"), format: audioFormat(clipAudio.format) } },
-          ],
-        },
-      ],
-      response_format: { type: "json_schema", json_schema: { name: "word_times", strict: true, schema: ANSWER_SCHEMA } },
-    };
-    const response = await input.fetch(url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new TimingError("openrouter", `HTTP ${response.status} ${response.statusText}`, clip(text), response.status);
-    }
-    let raw: unknown;
+    let answer;
     try {
-      raw = JSON.parse(text);
-    } catch {
-      throw new TimingError("openrouter", "response is not JSON", clip(text));
+      answer = await openRouterChat({
+        apiKey: options.apiKey,
+        model,
+        url,
+        fetch: input.fetch,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: windowPrompt(offered, seconds, input.language) },
+              { type: "input_audio", input_audio: { data: Buffer.from(clipAudio.bytes).toString("base64"), format: audioFormat(clipAudio.format) } },
+            ],
+          },
+        ],
+        responseFormat: { type: "json_schema", json_schema: { name: "word_times", strict: true, schema: ANSWER_SCHEMA } },
+      });
+    } catch (error) {
+      if (error instanceof OpenRouterError) {
+        throw new TimingError("openrouter", error.message, error.detail, error.status);
+      }
+      throw error;
     }
-    const answer = record(raw);
-    // A failure inside a 200: the provider refused or broke after OpenRouter accepted the call.
-    const failure = record(answer?.["error"]);
-    if (failure !== null) {
-      throw new TimingError("openrouter", stringField(failure, ["message"]) ?? "the model failed", clip(text), numberField(failure, ["code"]));
-    }
-    const message = record(record(arrayField(answer, ["choices"])?.[0])?.["message"]);
-    const content = stringField(message, ["content"]);
-    if (content === null) throw new TimingError("openrouter", "the model gave no answer", clip(text));
-    return { rows: readWindowRows(content, offered.length, seconds), cost: numberField(record(answer?.["usage"]), ["cost"]), raw };
+    return { rows: readWindowRows(answer.content, offered.length, seconds), cost: answer.costUsd, raw: answer.raw };
   }
 
   return {

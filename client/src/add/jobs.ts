@@ -10,7 +10,7 @@
  */
 
 import type { NewSongRequest } from "../api/client";
-import type { Library } from "../storage/library";
+import type { Library, PendingDraft } from "../storage/library";
 import { addSong, type AddDeps, type AddPhase, type AddStart } from "./add-song";
 import type { SeenAt } from "./steps";
 
@@ -26,6 +26,7 @@ export interface AddEntry {
 export interface NewSong {
   readonly request: NewSongRequest;
   readonly title: string;
+  readonly draft?: PendingDraft;
 }
 
 export interface AddJobs {
@@ -130,7 +131,10 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
           controller.signal,
           (phase) => update(key, { phase }),
           (id) => {
-            if (start.kind === "new") starts.set(key, () => ({ kind: "resume", id }));
+            if (start.kind === "new") {
+              const draft = start.draft;
+              starts.set(key, () => ({ kind: "resume", id, ...(draft === undefined ? {} : { draft }) }));
+            }
             update(key, { id });
           },
         );
@@ -165,7 +169,7 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
       counter += 1;
       const key = `new-${counter}`;
       entries.set(key, { key, id: null, title: song.title, phase: { kind: "sending" }, seen: { queued: clock() } });
-      run(key, () => ({ kind: "new", request: song.request, title: song.title }));
+      run(key, () => ({ kind: "new", request: song.request, title: song.title, ...(song.draft === undefined ? {} : { draft: song.draft }) }));
       notify();
       return key;
     },
@@ -185,12 +189,20 @@ export function createAddJobs(library: Library, depsFor: DepsFor, clock: () => n
           const key = entry?.key ?? song.id;
           if (controllers.has(key)) continue;
           if (entry === undefined) {
-            const phase: AddPhase = song.abandon === true ? { kind: "cancelled" } : { kind: "sending" };
+            const phase: AddPhase =
+              song.abandon === true
+                ? { kind: "cancelled" }
+                : song.failed === true && song.draft !== undefined
+                  ? { kind: "failed", failure: "internal", job: null, draft: song.draft }
+                  : { kind: "sending" };
             entries.set(key, { key, id: song.id, title: song.title, phase, seen: {} });
             notify();
           }
           if (song.abandon === true) abandon(key, song.id);
-          else if (entry === undefined || entry.phase.kind === "paused") run(key, () => ({ kind: "resume", id: song.id }));
+          else if (song.failed !== true && (entry === undefined || entry.phase.kind === "paused")) {
+            const draft = song.draft;
+            run(key, () => ({ kind: "resume", id: song.id, ...(draft === undefined ? {} : { draft }) }));
+          }
         }
       } catch {
         // The list could not be read; the next sync tries again.

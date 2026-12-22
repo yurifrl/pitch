@@ -13,9 +13,9 @@
 
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
-import { JOB_ID_HEADER, isJobId, isTimingService, newJobId, uploadMegabytes, type TimingService } from "@shared/contract";
-import { QueueFullError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
-import { youtubeWatchUrl } from "./media";
+import { JOB_ID_HEADER, isJobId, isTimingService, newJobId, uploadMegabytes, youtubeVideoId, youtubeWatchUrl, type LookupResult, type TimingService } from "@shared/contract";
+import { QueueFullError, SongError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
+import type { LyricsAttempts } from "./lyrics/attempts";
 
 /**
  * Room over the upload cap for the form's own overhead: the server refuses a
@@ -30,13 +30,23 @@ const LYRICS_LIMIT = 20_000;
 export class RequestError extends Error {
   readonly status: 400 | 413 | 415 | 429;
   readonly code: ErrorCode;
+  readonly remainingChecks: number | undefined;
 
-  constructor(status: 400 | 413 | 415 | 429, code: ErrorCode, message: string) {
+  constructor(status: 400 | 413 | 415 | 429, code: ErrorCode, message: string, remainingChecks?: number) {
     super(message);
     this.name = "RequestError";
     this.status = status;
     this.code = code;
+    this.remainingChecks = remainingChecks;
   }
+}
+
+/** The lookup port the route calls: metadata, identity, and lyrics candidates. */
+export type LookupFn = (youtubeUrl: string, options: { signal: AbortSignal }) => Promise<LookupResult>;
+
+export interface LyricsCheckConfig {
+  readonly enabled: boolean;
+  readonly maxAttempts: number;
 }
 
 export interface AppDeps {
@@ -50,6 +60,14 @@ export interface AppDeps {
    */
   readonly corsOrigins?: readonly string[];
   readonly log: (line: string) => void;
+  /** The lookup port; absent, `POST /songs/lookup` answers 500. */
+  readonly lookup?: LookupFn;
+  /** Total budget for one lookup; default 30 s. */
+  readonly lookupTimeoutMs?: number;
+  /** The cheap check's configuration; absent or disabled, no precheck runs. */
+  readonly lyricsCheck?: LyricsCheckConfig;
+  /** The check attempt store; absent, no precheck runs. */
+  readonly lyricsAttempts?: LyricsAttempts;
 }
 
 /** A single `bytes=` range, resolved against the file's size. */
@@ -86,11 +104,15 @@ function songFrom(json: unknown): NewSong {
     throw new RequestError(400, "youtube_unavailable", "that is not a YouTube watch link");
   }
   const common = commonFields(fields);
-  return { youtubeUrl: watch, ...common };
+  return {
+    youtubeUrl: watch,
+    ...common,
+    ...(fields["lyricsCheckOverride"] === true ? { lyricsCheckOverride: true } : {}),
+  };
 }
 
 /** The fields both shapes share, checked the same way. */
-function commonFields(fields: Record<string, unknown>): Pick<NewSong, "lyrics" | "language" | "title" | "timing"> {
+function commonFields(fields: Record<string, unknown>): Pick<NewSong, "lyrics" | "language" | "title" | "artist" | "timing"> {
   const lyrics = fields["lyrics"];
   if (typeof lyrics !== "string" || lyrics.trim() === "") {
     throw new RequestError(400, "bad_request", "send the lyrics in `lyrics`");
@@ -98,6 +120,7 @@ function commonFields(fields: Record<string, unknown>): Pick<NewSong, "lyrics" |
   if (lyrics.length > LYRICS_LIMIT) throw new RequestError(413, "bad_request", `the lyrics are longer than ${LYRICS_LIMIT} characters`);
   const language = fields["language"];
   const title = fields["title"];
+  const artist = fields["artist"];
   const timing = fields["timing"];
   if (timing !== undefined && timing !== "" && !isTimingService(timing)) {
     throw new RequestError(400, "bad_request", "`timing` is not a timing service this server knows");
@@ -107,6 +130,7 @@ function commonFields(fields: Record<string, unknown>): Pick<NewSong, "lyrics" |
     ...(isTimingService(timing) ? { timing } : {}),
     ...(typeof language === "string" && language.trim() !== "" ? { language: language.trim() } : {}),
     ...(typeof title === "string" && title.trim() !== "" ? { title: title.trim().slice(0, 200) } : {}),
+    ...(typeof artist === "string" && artist.trim() !== "" ? { artist: artist.trim().slice(0, 200) } : {}),
   };
 }
 
@@ -147,7 +171,42 @@ export function createApp(deps: AppDeps): Hono {
   // `piano` says whether this server has a piano service configured, so
   // whether a song can come back with `files.piano` at all. It says nothing of
   // whether that service is up: a song finds that out, and loses only its piano.
-  app.get("/health", (c) => c.json({ status: "ok", timing: deps.jobs.timings, piano: deps.jobs.piano }));
+  app.get("/health", (c) =>
+    c.json({
+      status: "ok",
+      timing: deps.jobs.timings,
+      piano: deps.jobs.piano,
+      ...(deps.lyricsCheck === undefined
+        ? {}
+        : { lyricsCheck: { enabled: deps.lyricsCheck.enabled, maxAttempts: deps.lyricsCheck.maxAttempts } }),
+    }),
+  );
+
+  // Metadata, identity, and lyrics candidates for a pasted link. Lyric provider
+  // failures come back as 200 with an empty list and `lyricsError`; only the
+  // link and YouTube failures refuse the request itself.
+  app.post("/songs/lookup", async (c) => {
+    const body = await jsonBody(c);
+    if (typeof body !== "object" || body === null) {
+      throw new RequestError(400, "bad_request", "send a JSON object with `youtubeUrl`");
+    }
+    const link = (body as Record<string, unknown>)["youtubeUrl"];
+    if (typeof link !== "string" || youtubeWatchUrl(link) === null) {
+      throw new RequestError(400, "bad_request", "that is not a YouTube watch link");
+    }
+    if (deps.lookup === undefined) throw new Error("lookup is not configured on this server");
+    try {
+      const result = await deps.lookup(link, { signal: AbortSignal.timeout(deps.lookupTimeoutMs ?? 30_000) });
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof SongError) {
+        if (error.code === "youtube_unavailable" || error.code === "youtube_blocked" || error.code === "too_long" || error.code === "bad_request") {
+          throw new RequestError(400, error.code, error.message);
+        }
+      }
+      throw error;
+    }
+  });
 
   /** A song may only ask for a timing service this server has a key for. */
   function offered(song: NewSong): NewSong {
@@ -205,9 +264,11 @@ export function createApp(deps: AppDeps): Hono {
         lyrics: textField(form, "lyrics"),
         language: textField(form, "language"),
         title: textField(form, "title") ?? file.name.replace(/\.[^.]+$/, ""),
+        artist: textField(form, "artist"),
         timing: textField(form, "timing"),
       });
-      return { ...common, ...(watch === null ? {} : { youtubeUrl: watch }) };
+      const override = textField(form, "lyricsCheckOverride") === "true";
+      return { ...common, ...(watch === null ? {} : { youtubeUrl: watch, ...(override ? { lyricsCheckOverride: true } : {}) }) };
     } catch (error) {
       await deps.store.remove(id).catch(() => {});
       throw error;
@@ -228,6 +289,23 @@ export function createApp(deps: AppDeps): Hono {
     const multipart = (c.req.header("content-type") ?? "").toLowerCase().startsWith("multipart/form-data");
     const song = multipart ? await receiveUpload(c, id) : songFrom(await jsonBody(c));
     try {
+      // The limit is read here, before the queue: a full queue must not spend an
+      // attempt. The job itself consumes atomically right before the model call.
+      if (
+        song.youtubeUrl !== undefined &&
+        song.lyricsCheckOverride !== true &&
+        deps.lyricsCheck?.enabled === true &&
+        deps.lyricsAttempts !== undefined
+      ) {
+        const videoId = youtubeVideoId(song.youtubeUrl);
+        if (videoId !== null) {
+          const maxAttempts = deps.lyricsCheck.maxAttempts;
+          const state = await deps.lyricsAttempts.state(videoId);
+          if (state.used >= maxAttempts) {
+            throw new RequestError(400, "lyrics_check_limit", "no check attempts left; send anyway or edit the lyrics", 0);
+          }
+        }
+      }
       await deps.jobs.create(id, offered(song));
     } catch (error) {
       await deps.store.remove(id).catch(() => {});
@@ -319,7 +397,16 @@ export function createApp(deps: AppDeps): Hono {
 
   app.onError((error: unknown, c: Context) => {
     if (error instanceof RequestError) {
-      return c.json({ error: { code: error.code, message: error.message } }, error.status);
+      return c.json(
+        {
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.remainingChecks === undefined ? {} : { remainingChecks: error.remainingChecks }),
+          },
+        },
+        error.status,
+      );
     }
     if (error instanceof QueueFullError) {
       return c.json({ error: { code: "busy", message: error.message } }, 429);

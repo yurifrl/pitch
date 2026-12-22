@@ -110,6 +110,53 @@ export function buildYtDlpArgs(input: YtDlpInput): string[] {
   return args;
 }
 
+/** The metadata yt-dlp gives without downloading any media. */
+export interface VideoInfo {
+  readonly title: string;
+  readonly uploader: string | null;
+  readonly duration: number;
+  readonly description: string;
+}
+
+export type VideoInfoFetcher = (youtubeUrl: string, options: { signal: AbortSignal }) => Promise<VideoInfo>;
+
+/**
+ * The metadata command: no media is downloaded, no output template is needed,
+ * and the same player-client loop as the song fetch is tried by the caller.
+ */
+export function buildInfoArgs(url: string, client?: string): string[] {
+  const args = [
+    "--skip-download",
+    "--dump-single-json",
+    "--no-playlist",
+    "--js-runtimes",
+    JS_RUNTIME,
+    "--no-progress",
+    "--socket-timeout",
+    "30",
+    "--retries",
+    "3",
+  ];
+  if (client !== undefined) args.push("--extractor-args", playerClientArg(client));
+  args.push(url);
+  return args;
+}
+
+/** Validate the JSON yt-dlp prints; missing title or duration is unavailable. */
+export function parseVideoInfo(json: unknown): VideoInfo {
+  const object = typeof json === "object" && json !== null && !Array.isArray(json) ? (json as Record<string, unknown>) : null;
+  const title = typeof object?.["title"] === "string" ? object["title"].trim() : "";
+  if (title === "") throw new SongError("youtube_unavailable", "YouTube gave no title for that video");
+  const duration = Number(object?.["duration"]);
+  if (object?.["duration"] === null || object?.["duration"] === undefined || !Number.isFinite(duration) || duration <= 0) {
+    throw new SongError("youtube_unavailable", "YouTube gave no duration for that video");
+  }
+  const uploaderValue = object?.["uploader"] ?? object?.["channel"];
+  const uploader = typeof uploaderValue === "string" && uploaderValue.trim() !== "" ? uploaderValue.trim() : null;
+  const description = typeof object?.["description"] === "string" ? object["description"] : "";
+  return { title, uploader, duration, description };
+}
+
 /** ffprobe asking for the container's length, in seconds. */
 export function buildProbeArgs(input: string): string[] {
   return ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", input];
@@ -326,6 +373,42 @@ async function run(
 function clipped(run: Run): string {
   const text = `${run.stdout.trim()}\n${run.stderr.trim()}`.trim();
   return text.length > STDERR_LIMIT ? text.slice(-STDERR_LIMIT) : text;
+}
+
+/**
+ * The metadata-only port the lookup route uses. It tries each configured
+ * player client in order and maps failures exactly as the song fetch does.
+ */
+export function videoInfo(
+  options: Pick<MediaOptions, "ytDlp" | "clients" | "log"> = {},
+): VideoInfoFetcher {
+  const ytDlp = options.ytDlp ?? "yt-dlp";
+  const clients = options.clients ?? ["default", "android", "ios", "web_safari"];
+  const log = options.log ?? (() => {});
+  return async (youtubeUrl, { signal }) => {
+    const url = youtubeWatchUrl(youtubeUrl);
+    if (url === null) throw new SongError("youtube_unavailable", "that is not a YouTube watch link");
+    let complaint = "";
+    for (const client of clients) {
+      const attempt = await run(ytDlp, buildInfoArgs(url, client), PROBE_TIMEOUT_MS, signal);
+      if (attempt.code === 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(attempt.stdout);
+        } catch {
+          complaint = "the downloader gave invalid metadata";
+          continue;
+        }
+        return parseVideoInfo(parsed);
+      }
+      complaint = clipped(attempt);
+      log(`yt-dlp: info with client ${client} failed with ${attempt.code}: ${tail(complaint)}`);
+      if (signal.aborted) throw new SongError("internal", "cancelled");
+    }
+    const failure = ytDlpError(complaint);
+    log(`yt-dlp: giving up info as ${failure.code}: ${tail(complaint, 1)}`);
+    throw failure;
+  };
 }
 
 export function songFetcher(options: MediaOptions): SongFetcher {

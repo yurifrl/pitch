@@ -28,7 +28,14 @@
 
 import { assertValidChart, chartProblems, needsLook } from "@shared/chart/edit";
 import type { SongChart } from "@shared/chart/types";
-import { isJobId, type JobView } from "@shared/contract";
+import {
+  isJobId,
+  isTimingService,
+  type JobView,
+  type LyricsCandidate,
+  type SongIdentity,
+  type TimingService,
+} from "@shared/contract";
 import type { SongFs } from "./fs";
 
 export const SONG_FILES = {
@@ -43,6 +50,31 @@ export const SONG_FILES = {
   /** The editor's work in progress, beside the chart it will replace. */
   draft: "chart.draft.json",
 } as const;
+
+/** A picked upload's persisted part, without its native file handle. */
+export interface PendingDraftFile {
+  readonly uri: string;
+  readonly name: string;
+  readonly type: string;
+  readonly size: number | null;
+}
+
+/** The add form as it was when the song was sent: phone-local, never on the server. */
+export interface PendingDraft {
+  readonly source: "youtube" | "file";
+  readonly url: string;
+  readonly file?: PendingDraftFile;
+  readonly lyrics: string;
+  readonly language: "pt" | "en";
+  readonly title: string;
+  readonly artist: string;
+  readonly timing?: TimingService;
+  readonly song: SongIdentity | null;
+  readonly candidates: readonly LyricsCandidate[];
+  readonly selectedCandidateId: string | null;
+  readonly remainingChecks: number | null;
+  readonly lyricsCheckOverride: boolean;
+}
 
 /** A song still being made on the server. */
 export interface PendingJob {
@@ -63,6 +95,10 @@ export interface PendingJob {
    * when it is ready (`Library.piano`).
    */
   readonly pianoComing?: true;
+  /** Kept on every failure so the add screen opens prefilled from the list. */
+  readonly draft?: PendingDraft;
+  /** A failed run's folder stays for its draft; sync does not retry it. */
+  readonly failed?: true;
 }
 
 /** What the app keeps beside a song's chart. */
@@ -118,6 +154,8 @@ export interface Library {
   begin(job: PendingJob): Promise<void>;
   /** Marks a job's server copy and folder as to be deleted, so a cancel that could not finish is finished later. */
   abandon(id: string): Promise<void>;
+  /** Keeps a failed job's draft in `job.json` so the add screen can reopen prefilled. */
+  fail(id: string, draft: PendingDraft): Promise<void>;
   /**
    * Downloads a finished job's files into its folder, `chart.json` last. When
    * `signal` aborts it stops, before the folder stops being a pending job. A
@@ -195,6 +233,7 @@ function parseJson<T>(text: string | null, what: string): T {
 
 const isText = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isNumberOrNull = (value: unknown): value is number | null => value === null || isNumber(value);
 
 /** The meta's text as a `SongMeta`, or null when it is damaged. */
 function readMeta(text: string | null): SongMeta | null {
@@ -226,13 +265,80 @@ function readJob(id: string, text: string | null): PendingJob | null {
     return null;
   }
   if (typeof value !== "object" || value === null || !isText(value.title) || !isText(value.startedAt)) return null;
+  const draft = readPendingDraft(value.draft);
   return {
     id,
     title: value.title,
     startedAt: value.startedAt,
     ...(value.abandon === true ? { abandon: true } : {}),
     ...(value.pianoComing === true ? { pianoComing: true } : {}),
+    ...(draft === null ? {} : { draft }),
+    ...(value.failed === true ? { failed: true } : {}),
   };
+}
+
+/** A persisted draft, or null when it is absent or damaged. */
+function readPendingDraft(raw: unknown): PendingDraft | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const source = value["source"];
+  if (source !== "youtube" && source !== "file") return null;
+  if (!isText(value["url"]) || !isText(value["lyrics"]) || !isText(value["title"]) || !isText(value["artist"])) return null;
+  if (value["language"] !== "pt" && value["language"] !== "en") return null;
+  if (!(value["song"] === null || isSongIdentity(value["song"]))) return null;
+  if (!Array.isArray(value["candidates"]) || !value["candidates"].every(isLyricsCandidate)) return null;
+  if (!(value["selectedCandidateId"] === null || isText(value["selectedCandidateId"]))) return null;
+  if (!isNumberOrNull(value["remainingChecks"])) return null;
+  if (typeof value["lyricsCheckOverride"] !== "boolean") return null;
+  if (value["timing"] !== undefined && !isTimingService(value["timing"])) return null;
+  let file: PendingDraftFile | undefined;
+  if (value["file"] !== undefined) {
+    const rawFile = value["file"];
+    if (typeof rawFile !== "object" || rawFile === null || Array.isArray(rawFile)) return null;
+    const f = rawFile as Record<string, unknown>;
+    if (!isText(f["uri"]) || !isText(f["name"]) || !isText(f["type"]) || !isNumberOrNull(f["size"])) return null;
+    file = { uri: f["uri"], name: f["name"], type: f["type"], size: f["size"] };
+  }
+  return {
+    source,
+    url: value["url"],
+    ...(file === undefined ? {} : { file }),
+    lyrics: value["lyrics"],
+    language: value["language"],
+    title: value["title"],
+    artist: value["artist"],
+    ...(value["timing"] === undefined ? {} : { timing: value["timing"] }),
+    song: value["song"],
+    candidates: value["candidates"],
+    selectedCandidateId: value["selectedCandidateId"],
+    remainingChecks: value["remainingChecks"],
+    lyricsCheckOverride: value["lyricsCheckOverride"],
+  };
+}
+
+function isSongIdentity(value: unknown): value is SongIdentity {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    isText(v["title"]) &&
+    isText(v["artist"]) &&
+    (v["album"] === null || isText(v["album"])) &&
+    (v["durationSeconds"] === null || isNumber(v["durationSeconds"]))
+  );
+}
+
+function isLyricsCandidate(value: unknown): value is LyricsCandidate {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    isText(v["id"]) &&
+    (v["source"] === "lrclib" || v["source"] === "musixmatch") &&
+    isText(v["title"]) &&
+    isText(v["artist"]) &&
+    (v["album"] === null || isText(v["album"])) &&
+    (v["durationSeconds"] === null || isNumber(v["durationSeconds"])) &&
+    isText(v["lyrics"])
+  );
 }
 
 /** Newest of two ISO dates first; null last. */
@@ -346,13 +452,36 @@ export function createLibrary(fs: SongFs, now: () => Date = () => new Date()): L
     },
 
     async begin(job) {
-      const { id, title, startedAt, abandon } = job;
-      await fs.write(id, SONG_FILES.job, JSON.stringify({ id, title, startedAt, ...(abandon === true ? { abandon } : {}) }));
+      const { id, title, startedAt, abandon, draft, failed } = job;
+      await fs.write(
+        id,
+        SONG_FILES.job,
+        JSON.stringify({
+          id,
+          title,
+          startedAt,
+          ...(abandon === true ? { abandon } : {}),
+          ...(draft === undefined ? {} : { draft }),
+          ...(failed === true ? { failed } : {}),
+        }),
+      );
     },
 
     async abandon(id) {
       const found = readJob(id, await fs.read(id, SONG_FILES.job));
       const job: PendingJob = { id, title: found?.title ?? "Música cancelada", startedAt: found?.startedAt ?? now().toISOString(), abandon: true };
+      await fs.write(id, SONG_FILES.job, JSON.stringify(job));
+    },
+
+    async fail(id, draft) {
+      const found = readJob(id, await fs.read(id, SONG_FILES.job));
+      const job: PendingJob = {
+        id,
+        title: found?.title ?? (draft.title || "Música"),
+        startedAt: found?.startedAt ?? now().toISOString(),
+        draft,
+        failed: true,
+      };
       await fs.write(id, SONG_FILES.job, JSON.stringify(job));
     },
 

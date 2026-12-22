@@ -50,6 +50,13 @@
  *   VIDEO_MAX_HEIGHT    default 240
  *   YT_DLP_BIN / FFMPEG_BIN / FFPROBE_BIN   defaults yt-dlp / ffmpeg / ffprobe
  *   YT_DLP_CLIENTS      default default,android,ios,web_safari
+ *   LYRICS_USER_AGENT   descriptive User-Agent sent to LRCLIB
+ *   MUSIXMATCH_API_KEY  optional; enables the Musixmatch fallback
+ *   LYRICS_CHECK_ENABLED default true; false turns the cheap lyrics check off
+ *   LYRICS_CHECK_MAX_ATTEMPTS default 3; positive integer per video
+ *   LYRICS_CHECK_MODEL  optional; default OPENROUTER_MODEL
+ *   LYRICS_CHECK_TIMEOUT_SECONDS default 45
+ *   LYRICS_LOOKUP_TIMEOUT_SECONDS default 30
  */
 
 import { mkdir } from "node:fs/promises";
@@ -57,14 +64,21 @@ import { pianoClient, type PianoClient } from "./clients/piano";
 import { pitchClient } from "./clients/pitch";
 import { elevenLabsTimer } from "./timing/elevenlabs";
 import { openRouterTimer } from "./timing/openrouter";
-import { UPLOAD_SLACK_BYTES, createApp } from "./app";
+import { UPLOAD_SLACK_BYTES, createApp, type LookupFn } from "./app";
 import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "@shared/contract";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
-import { audioCutter, pianoMuxer, songFetcher } from "./media";
+import { audioCutter, pianoMuxer, songFetcher, videoInfo } from "./media";
 import { closePool, configureDb, getPool } from "./core/db";
 import { runMigrations } from "./core/migrate";
 import { pgSongs } from "./songs";
+import { pgLyricsAttempts } from "./lyrics/attempts";
+import { createLyricsChecker } from "./lyrics/check";
+import { identifySong } from "./lyrics/identify";
+import { searchLrclib } from "./lyrics/lrclib";
+import { searchMusixmatch } from "./lyrics/musixmatch";
+import { lookupSong, type LyricsSource } from "./lyrics/lookup";
+import type { FetchLike } from "./timing/types";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -90,6 +104,24 @@ function number(name: string, fallback: number): number {
   const value = Number(raw);
   if (!Number.isFinite(value) || value <= 0) throw new ConfigError(`${name} must be a positive number, not ${JSON.stringify(raw)}`);
   return value;
+}
+
+function positiveInteger(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new ConfigError(`${name} must be a positive integer, not ${JSON.stringify(raw)}`);
+  }
+  return value;
+}
+
+function booleanSetting(name: string, fallback: boolean): boolean {
+  const raw = process.env[name]?.trim().toLowerCase();
+  if (raw === undefined || raw === "") return fallback;
+  if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") return true;
+  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") return false;
+  throw new ConfigError(`${name} must be true or false, not ${JSON.stringify(raw)}`);
 }
 
 /** `CORS_ORIGINS`, each checked to be an origin exactly as a browser sends it. */
@@ -163,7 +195,11 @@ async function main(): Promise<void> {
     // A cover takes minutes, so asking a busy piano service again any sooner
     // only adds refusals to its log.
     pianoRetryMs: 15_000,
+    lyricsCheckBudgetMs: number("LYRICS_CHECK_TIMEOUT_SECONDS", 45) * 1000,
   };
+  const lyricsLookupTimeoutMs = number("LYRICS_LOOKUP_TIMEOUT_SECONDS", 30) * 1000;
+  const lyricsCheckMaxAttempts = positiveInteger("LYRICS_CHECK_MAX_ATTEMPTS", 3);
+  const lyricsCheckEnabled = booleanSetting("LYRICS_CHECK_ENABLED", true);
   const pianoUrl = optional("PIANO_URL");
   const pianoSecret = optional("PIANO_SECRET");
   const piano: PianoClient | undefined =
@@ -171,6 +207,9 @@ async function main(): Promise<void> {
   const elevenLabsUrl = optional("ELEVENLABS_URL");
   const openRouterKey = optional("OPENROUTER_API_KEY");
   const openRouterModel = optional("OPENROUTER_MODEL");
+  const lyricsCheckModel = optional("LYRICS_CHECK_MODEL") ?? openRouterModel;
+  const lyricsUserAgent = optional("LYRICS_USER_AGENT") ?? "Pitch/1.0 (+https://github.com/yurifrl/pitch)";
+  const musixmatchKey = optional("MUSIXMATCH_API_KEY");
   const clients = (process.env["YT_DLP_CLIENTS"]?.trim() || "default,android,ios,web_safari")
     .split(",")
     .map((client) => client.trim())
@@ -188,6 +227,58 @@ async function main(): Promise<void> {
   const pool = getPool();
   await runMigrations(pool, log);
   const songs = pgSongs(pool);
+  const lyricsAttempts = pgLyricsAttempts(pool);
+  const httpFetch: FetchLike = (input, init) => fetch(input, init);
+  const cutter = audioCutter(tools);
+  const lyricsCheck =
+    lyricsCheckEnabled && openRouterKey !== undefined
+      ? createLyricsChecker({
+          apiKey: openRouterKey,
+          cutter,
+          ...(lyricsCheckModel === undefined ? {} : { model: lyricsCheckModel }),
+          fetch: httpFetch,
+        })
+      : undefined;
+  if (!lyricsCheckEnabled) log("boot: the lyrics check is off (LYRICS_CHECK_ENABLED=false)");
+  else if (openRouterKey === undefined) log("boot: the lyrics check is off (OPENROUTER_API_KEY is not set)");
+  const lyricsSources: LyricsSource[] = [
+    {
+      name: "lrclib",
+      search: (query, { signal }) =>
+        searchLrclib(query, { fetch: httpFetch, userAgent: lyricsUserAgent, signal }),
+    },
+    ...(musixmatchKey === undefined
+      ? []
+      : [
+          {
+            name: "musixmatch" as const,
+            search: (query: Parameters<LyricsSource["search"]>[0], { signal }: { signal: AbortSignal }) =>
+              searchMusixmatch(query, { fetch: httpFetch, apiKey: musixmatchKey, signal }),
+          },
+        ]),
+  ];
+  const lookup: LookupFn = (youtubeUrl, { signal }) =>
+    lookupSong({
+      youtubeUrl,
+      videoInfo: videoInfo({
+        ...(process.env["YT_DLP_BIN"] === undefined ? {} : { ytDlp: process.env["YT_DLP_BIN"] }),
+        clients,
+        log,
+      }),
+      identify: (video, options) =>
+        identifySong(video, {
+          fetch: httpFetch,
+          ...(openRouterKey === undefined ? {} : { apiKey: openRouterKey }),
+          ...(lyricsCheckModel === undefined ? {} : { model: lyricsCheckModel }),
+          signal: options.signal,
+          log,
+        }),
+      sources: lyricsSources,
+      attempts: lyricsAttempts,
+      checkConfig: { enabled: lyricsCheck !== undefined, maxAttempts: lyricsCheckMaxAttempts },
+      log,
+      signal,
+    });
 
   const store = diskStore(dataDir);
   // The one word on a missing piano service: every song after this finishes
@@ -213,7 +304,7 @@ async function main(): Promise<void> {
         : {
             openrouter: openRouterTimer({
               apiKey: openRouterKey,
-              cut: audioCutter(tools),
+              cut: cutter,
               ...(openRouterModel === undefined ? {} : { model: openRouterModel }),
             }),
           }),
@@ -225,8 +316,11 @@ async function main(): Promise<void> {
     songs,
     now: () => Date.now(),
     log,
-    http: (input, init) => fetch(input, init),
+    http: httpFetch,
     limits,
+    lyricsAttempts,
+    lyricsCheckMaxAttempts,
+    ...(lyricsCheck === undefined ? {} : { lyricsCheck }),
   });
 
   // The rows and the volume are put back in step before the first request:
@@ -239,12 +333,25 @@ async function main(): Promise<void> {
   if (recovered.pianosResumed > 0) log(`boot: resumed the ${recovered.pianosResumed} piano versions a previous process left coming`);
   if (recovered.pianosDropped > 0) log(`boot: gave up on the ${recovered.pianosDropped} piano versions whose song's files are gone`);
 
-  const app = createApp({ jobs, store, maxUploadBytes: limits.maxUploadBytes, corsOrigins, log });
+  const app = createApp({
+    jobs,
+    store,
+    maxUploadBytes: limits.maxUploadBytes,
+    corsOrigins,
+    log,
+    lookup,
+    lookupTimeoutMs: lyricsLookupTimeoutMs,
+    lyricsCheck: { enabled: lyricsCheck !== undefined, maxAttempts: lyricsCheckMaxAttempts },
+    lyricsAttempts,
+  });
 
   // Expired songs are cleared on a timer as well as when they are read, so a
   // phone that never asks again does not keep a song past its ttl.
   const sweep = setInterval(() => {
     void jobs.prune().catch((error: unknown) => log(`prune failed: ${String(error)}`));
+    void lyricsAttempts
+      .prune(new Date(Date.now() - limits.ttlMs))
+      .catch((error: unknown) => log(`attempt prune failed: ${String(error)}`));
   }, 60_000);
   sweep.unref();
 

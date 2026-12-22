@@ -18,6 +18,12 @@ async function deleteCopy(uri: string): Promise<void> {
   if (copy.exists) copy.delete();
 }
 
+/** Releases a picker cache copy by URI, for a draft restored from `job.json`. */
+export async function releasePickedFile(uri: string): Promise<void> {
+  if (uri === "") return;
+  await deleteCopy(uri).catch(() => {});
+}
+
 export async function pickSongFile(): Promise<UploadFile | null> {
   const result = await DocumentPicker.getDocumentAsync({
     type: ["audio/*", "video/*"],

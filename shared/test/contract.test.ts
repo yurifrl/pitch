@@ -10,12 +10,17 @@ import {
   jobProgress,
   newJobId,
   stepAtProgress,
+  youtubeVideoId,
+  youtubeWatchUrl,
 } from "../src/contract";
 
 describe("the phone's contract", () => {
   test("knows each error code once", () => {
     expect(new Set(ERROR_CODES).size).toBe(ERROR_CODES.length);
     expect(isErrorCode("too_long")).toBe(true);
+    for (const code of ["lyrics_mismatch", "lyrics_check_failed", "lyrics_check_limit", "lyrics_unavailable"]) {
+      expect(isErrorCode(code)).toBe(true);
+    }
     expect(isErrorCode("teapot")).toBe(false);
     expect(isErrorCode(42)).toBe(false);
   });
@@ -64,5 +69,14 @@ describe("the phone's contract", () => {
     }
     expect(stepAtProgress(-1)).toBe("queued");
     expect(stepAtProgress(7)).toBe("done");
+  });
+
+  test("extracts the eleven-character video id from the same watch hosts", () => {
+    expect(youtubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toBe("dQw4w9WgXcQ");
+    expect(youtubeVideoId("https://youtu.be/dQw4w9WgXcQ")).toBe("dQw4w9WgXcQ");
+    expect(youtubeVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ&t=12")).toBe("dQw4w9WgXcQ");
+    expect(youtubeVideoId("https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ")).toBeNull();
+    expect(youtubeVideoId("https://www.youtube.com/watch?v=short")).toBeNull();
+    expect(youtubeWatchUrl("https://youtu.be/dQw4w9WgXcQ")).toBe("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
   });
 });

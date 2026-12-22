@@ -5,7 +5,7 @@ import { createAddJobs, type AddJobs } from "../src/add/jobs";
 import { progressOf, statusLine, stepsOf } from "../src/add/steps";
 import { jobProgress } from "@shared/contract";
 import { DownloadError, memoryFs } from "../src/storage/fs";
-import { createLibrary, SONG_FILES } from "../src/storage/library";
+import { createLibrary, SONG_FILES, type PendingDraft } from "../src/storage/library";
 import { BASE, JOB, fakeServer, instantSleep, job, sampleChart } from "./fakes";
 
 const request: NewSongRequest = {
@@ -240,6 +240,101 @@ describe("adding a song", () => {
     const end = await addSong({ ...deps, newId: () => "mInePr0p0sd" }, start, never(), () => {});
     expect(end).toMatchObject({ kind: "done", id: JOB });
     expect([...fs.data.keys()]).toEqual([JOB]);
+  });
+
+  test("a mismatch keeps the draft and the folder for the prefilled form, and shows the model's reason", async () => {
+    const draft: PendingDraft = {
+      source: "youtube",
+      url: request.source.kind === "youtube" ? request.source.url : "",
+      lyrics: "Domingo lento",
+      language: "pt",
+      title: "Domingo lento",
+      artist: "Artista",
+      song: { title: "Outra", artist: "Artista", album: null, durationSeconds: 200 },
+      candidates: [],
+      selectedCandidateId: null,
+      remainingChecks: 2,
+      lyricsCheckOverride: false,
+    };
+    const { server, fs, deps, library } = setup();
+    server.states = [
+      job("fetching"),
+      job("failed", {
+        progress: 0.2,
+        error: { code: "lyrics_mismatch", message: "a letra não é dessa música", remainingChecks: 2 },
+      }),
+    ];
+    const end = await addSong(deps, { ...start, draft }, never(), () => {});
+    expect(end).toMatchObject({
+      kind: "failed",
+      failure: "lyrics_mismatch",
+      message: "a letra não é dessa música",
+      remainingChecks: 2,
+      draft,
+    });
+    expect(fs.data.get(JOB)?.has(SONG_FILES.job)).toBe(true);
+    expect(await library.list()).toEqual([
+      expect.objectContaining({ kind: "pending", id: JOB, failed: true, draft }),
+    ]);
+    expect(server.deleted).toEqual([]);
+  });
+
+  test("a create refusal keeps the draft when there is one, and normalizes an unknown job error", async () => {
+    const draft: PendingDraft = {
+      source: "youtube",
+      url: request.source.kind === "youtube" ? request.source.url : "",
+      lyrics: "l",
+      language: "pt",
+      title: "Domingo lento",
+      artist: "",
+      song: null,
+      candidates: [],
+      selectedCandidateId: null,
+      remainingChecks: 0,
+      lyricsCheckOverride: false,
+    };
+    const refused = setup();
+    refused.deps.api.createSong = async () => {
+      throw new ApiError("lyrics_check_limit", 400, "no tries left", 0);
+    };
+    const end = await addSong(refused.deps, { ...start, draft }, never(), () => {});
+    expect(end).toMatchObject({ kind: "failed", failure: "lyrics_check_limit", remainingChecks: 0, draft });
+    expect(refused.fs.data.get(JOB)?.has(SONG_FILES.job)).toBe(true);
+    expect(await refused.library.list()).toEqual([
+      expect.objectContaining({ kind: "pending", id: JOB, failed: true, draft }),
+    ]);
+
+    const unknown = setup();
+    unknown.server.states = [job("failed", { progress: 0.2, error: { code: "future_code" as never, message: "?" } })];
+    expect(await addSong(unknown.deps, start, never(), () => {})).toMatchObject({ kind: "failed", failure: "internal" });
+  });
+
+  test("a resumed job that fails keeps the draft it was sent with", async () => {
+    const draft: PendingDraft = {
+      source: "youtube",
+      url: request.source.kind === "youtube" ? request.source.url : "",
+      lyrics: "Domingo lento",
+      language: "pt",
+      title: "Domingo lento",
+      artist: "Artista",
+      song: null,
+      candidates: [],
+      selectedCandidateId: null,
+      remainingChecks: 2,
+      lyricsCheckOverride: false,
+    };
+    const { server, deps, library } = setup();
+    server.states = [
+      job("fetching"),
+      job("failed", {
+        progress: 0.2,
+        error: { code: "lyrics_mismatch", message: "outra letra", remainingChecks: 1 },
+      }),
+    ];
+    await library.begin({ id: JOB, title: "Domingo lento", startedAt: "2026-12-12T09:00:00Z", draft });
+    const end = await addSong(deps, { kind: "resume", id: JOB, draft }, never(), () => {});
+    expect(end).toMatchObject({ kind: "failed", failure: "lyrics_mismatch", remainingChecks: 1, draft });
+    expect((await library.list())[0]).toMatchObject({ kind: "pending", failed: true, draft });
   });
 
   test("picks a job up again by its id", async () => {

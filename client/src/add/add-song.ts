@@ -24,9 +24,9 @@
 
 import { ApiError, type NewSongRequest, type PitchApi } from "../api/client";
 import type { AppFailure } from "../api/failures";
-import type { JobView } from "@shared/contract";
+import { isErrorCode, type JobView } from "@shared/contract";
 import { DownloadError } from "../storage/fs";
-import { ChartVersionError, LibraryError, type Library } from "../storage/library";
+import { ChartVersionError, LibraryError, type Library, type PendingDraft } from "../storage/library";
 
 export const POLL_MS = 3000;
 /** Polls in a row that may miss before a dropped connection pauses the song: about 30 s. */
@@ -60,7 +60,16 @@ export type AddPhase =
   | { readonly kind: "done"; readonly id: string; readonly title: string; readonly pianoComing?: true }
   /** Stopped by something that may pass; kept, and tried again later. */
   | { readonly kind: "paused"; readonly failure: AppFailure; readonly job: JobView | null }
-  | { readonly kind: "failed"; readonly failure: AppFailure; readonly job: JobView | null }
+  | {
+      readonly kind: "failed";
+      readonly failure: AppFailure;
+      readonly job: JobView | null;
+      /** The server's reason, for a mismatch check or a refusal. */
+      readonly message?: string;
+      readonly remainingChecks?: number;
+      readonly retryable?: boolean;
+      readonly draft?: PendingDraft;
+    }
   | { readonly kind: "cancelled" };
 
 /**
@@ -70,8 +79,8 @@ export type AddPhase =
  * version is still to be fetched.
  */
 export type AddStart =
-  | { readonly kind: "new"; readonly request: NewSongRequest; readonly title: string }
-  | { readonly kind: "resume"; readonly id: string }
+  | { readonly kind: "new"; readonly request: NewSongRequest; readonly title: string; readonly draft?: PendingDraft }
+  | { readonly kind: "resume"; readonly id: string; readonly draft?: PendingDraft }
   | { readonly kind: "abandon"; readonly id: string }
   | { readonly kind: "piano"; readonly id: string; readonly title: string };
 
@@ -120,6 +129,11 @@ export async function addSong(
 ): Promise<AddPhase> {
   let id: string | null = null;
   let last: JobView | null = null;
+  const upload = start.kind === "new" ? start.request.source : null;
+  const draft = start.kind === "new" || start.kind === "resume" ? start.draft : undefined;
+  const releaseUpload = async () => {
+    if (upload?.kind === "file") await upload.file.release?.().catch(() => {});
+  };
 
   const end = (phase: AddPhase): AddPhase => {
     onPhase(phase);
@@ -155,7 +169,7 @@ export async function addSong(
   try {
     if (start.kind === "new") {
       onPhase({ kind: "sending" });
-      const pending = { id: deps.newId(), title: start.title, startedAt: deps.now().toISOString() };
+      const pending = { id: deps.newId(), title: start.title, startedAt: deps.now().toISOString(), ...(draft === undefined ? {} : { draft }) };
       // Written before the request leaves, marked to be abandoned: if the app is
       // killed mid-upload, the next start finds the id and cancels the job.
       try {
@@ -170,10 +184,27 @@ export async function addSong(
       try {
         given = await deps.api.createSong(start.request, { id, signal });
       } catch (error) {
+        if (signal.aborted) {
+          await discard(id);
+          return end({ kind: "cancelled" });
+        }
+        if (draft !== undefined) {
+          // Keep the folder and draft so the form reopens prefilled.
+          await deps.library.fail(id, draft).catch(() => {});
+          const apiError = error instanceof ApiError ? error : null;
+          return end({
+            kind: "failed",
+            failure: failureOf(error),
+            job: null,
+            ...(apiError === null ? {} : { message: apiError.message }),
+            ...(apiError?.remainingChecks === undefined ? {} : { remainingChecks: apiError.remainingChecks }),
+            retryable: apiError?.code === "lyrics_check_failed" || apiError?.code === "network",
+            draft,
+          });
+        }
+        await releaseUpload();
         await discard(id);
         return end(signal.aborted ? { kind: "cancelled" } : { kind: "failed", failure: failureOf(error), job: null });
-      } finally {
-        if (source.kind === "file") await source.file.release?.().catch(() => {});
       }
       if (given !== id) {
         // A server that ignored the proposed id: the folder follows the one it chose.
@@ -184,6 +215,7 @@ export async function addSong(
       // The server has the job now: the folder is a song being made, not one to abandon.
       await deps.library.begin({ ...pending, id });
       if (signal.aborted) {
+        await releaseUpload();
         await discard(id);
         return end({ kind: "cancelled" });
       }
@@ -202,12 +234,27 @@ export async function addSong(
       interval: () => POLL_MS,
     });
     if (job === null) {
+      await releaseUpload();
       await discard(id);
       return end({ kind: "cancelled" });
     }
     if (job.status === "failed") {
-      await discard(id);
-      return end({ kind: "failed", failure: job.error?.code ?? "internal", job });
+      const rawCode = job.error?.code;
+      const failure = isErrorCode(rawCode) ? rawCode : "internal";
+      if (draft !== undefined) await deps.library.fail(id, draft).catch(() => {});
+      else {
+        await releaseUpload();
+        await discard(id);
+      }
+      return end({
+        kind: "failed",
+        failure,
+        job,
+        ...(job.error?.message === undefined ? {} : { message: job.error.message }),
+        ...(job.error?.remainingChecks === undefined ? {} : { remainingChecks: job.error.remainingChecks }),
+        retryable: failure === "lyrics_check_failed" || failure === "busy",
+        ...(draft === undefined ? {} : { draft }),
+      });
     }
 
     if (job.files === undefined) throw new ApiError("bad_answer", 200, "a finished job named no files");
@@ -218,6 +265,7 @@ export async function addSong(
     // before `done`: what `files` names is all there is.
     const pianoComing = job.piano === "coming";
     const meta = await deps.library.save(id, downloads, signal, pianoComing);
+    await releaseUpload();
     // A cancel that lands after this point keeps the song: it is already complete.
     if (pianoComing) return end(await awaitPiano(deps, id, meta.title, signal, onPhase));
     // The server's copy is no longer needed once the phone has it.
@@ -225,6 +273,7 @@ export async function addSong(
     return end({ kind: "done", id, title: meta.title });
   } catch (error) {
     if (id !== null && signal.aborted) {
+      await releaseUpload();
       await discard(id);
       return end({ kind: "cancelled" });
     }
