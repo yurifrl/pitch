@@ -15,7 +15,14 @@ import type { FetchLike } from "./api/client";
 import type { SongChart } from "@shared/chart/types";
 import { demoChart as editorChart } from "./editor/demo";
 import { demoChart as singingChart } from "./sing/demo-song";
-import { jobProgress, type JobView, type ProgressStep } from "@shared/contract";
+import {
+  jobProgress,
+  youtubeWatchUrl,
+  type JobView,
+  type LookupResult,
+  type ProgressStep,
+  type YouTubeSearchResult,
+} from "@shared/contract";
 import type { SongFs } from "./storage/fs";
 import { SONG_FILES, type PendingJob, type SongMeta } from "./storage/library";
 
@@ -73,10 +80,51 @@ export function demoFetch(): FetchLike {
     [DOMINGO, { at: Date.now(), title: "Domingo lento", offset: 2, blocked: false }],
   ]);
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const searchResults: YouTubeSearchResult[] = [
+    { videoId: "dQw4w9WgXcQ", title: "Domingo lento (Clipe oficial)", channel: "Aurora", durationSeconds: 201, thumbnailUrl: null },
+    { videoId: "oHg5SJYRHA0", title: "Domingo lento — ao vivo", channel: "Aurora", durationSeconds: 245, thumbnailUrl: null },
+  ];
+  const lookup = (youtubeUrl: string): LookupResult => ({
+    youtubeUrl,
+    video: { title: "Domingo lento (Clipe oficial)", uploader: "Aurora", durationSeconds: 201 },
+    song: { title: "Domingo lento", artist: "Aurora", album: "Manhã", durationSeconds: 201 },
+    candidates: [
+      {
+        id: "lrclib:demo-1",
+        source: "lrclib",
+        title: "Domingo lento",
+        artist: "Aurora",
+        album: "Manhã",
+        durationSeconds: 201,
+        lyrics: "Domingo lento\nA luz entrando pela janela\nO café ainda quente\nE a casa inteira acordando",
+      },
+      {
+        id: "lrclib:demo-2",
+        source: "lrclib",
+        title: "Domingo lento",
+        artist: "Aurora",
+        album: "Manhã",
+        durationSeconds: 201,
+        lyrics: "Domingo lento\nOutra manhã, outro lugar\nO tempo passa devagar\nE a gente fica aqui",
+      },
+    ],
+    remainingChecks: null,
+  });
   return async (input, init) => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     const url = new URL(input);
-    if (url.pathname === "/health") return json(200, { status: "ok" });
+    if (url.pathname === "/health") return json(200, { status: "ok", youtubeSearch: true });
+    if (url.pathname === "/youtube/search") {
+      const query = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const results = query === "" ? [] : searchResults.filter((result) => result.title.toLowerCase().includes(query) || result.channel.toLowerCase().includes(query));
+      return json(200, { results: results.length > 0 ? results : searchResults });
+    }
+    if (init?.method === "POST" && url.pathname === "/songs/lookup") {
+      const body = typeof init.body === "string" ? (JSON.parse(init.body) as { youtubeUrl?: unknown }) : {};
+      const link = typeof body.youtubeUrl === "string" ? youtubeWatchUrl(body.youtubeUrl) : null;
+      if (link === null) return json(400, { error: { code: "bad_request", message: "that is not a YouTube watch link" } });
+      return json(200, lookup(link));
+    }
     if (init?.method === "POST" && url.pathname === "/songs") {
       const id = demoId(100 + started.size);
       const body = typeof init.body === "string" ? (JSON.parse(init.body) as { title?: string; youtubeUrl?: string }) : {};

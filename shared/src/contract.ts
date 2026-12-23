@@ -179,6 +179,15 @@ export interface LookupResult {
   readonly remainingChecks: number | null;
 }
 
+/** One video in the add screen's YouTube search, as `GET /youtube/search` returns it. */
+export interface YouTubeSearchResult {
+  readonly videoId: string;
+  readonly title: string;
+  readonly channel: string;
+  readonly durationSeconds: number | null;
+  readonly thumbnailUrl: string | null;
+}
+
 /** What `GET /songs/:id` answers. */
 export interface JobView {
   readonly id: string;
@@ -246,5 +255,16 @@ export function youtubeVideoId(raw: string): string | null {
 export function youtubeWatchUrl(raw: string): string | null {
   const id = youtubeVideoId(raw);
   if (id === null) return null;
+  return `https://www.youtube.com/watch?v=${id}`;
+}
+
+/** Whether a bare string is a YouTube video id (eleven characters of YouTube's alphabet). */
+export function isYouTubeVideoId(value: unknown): value is string {
+  return typeof value === "string" && VIDEO_ID.test(value);
+}
+
+/** The canonical watch link for a bare video id, or null when the id is not one. */
+export function youtubeWatchUrlFromId(id: string): string | null {
+  if (!isYouTubeVideoId(id)) return null;
   return `https://www.youtube.com/watch?v=${id}`;
 }

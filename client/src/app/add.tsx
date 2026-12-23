@@ -9,16 +9,19 @@
 
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import {
+  LOOKUP_UNAVAILABLE,
   candidatePosition,
   candidateSourceLabel,
   chosenCandidate,
   failureActions,
   failureDetail,
+  formatDuration,
   foundDetails,
   nextCandidate,
+  searchFailureText,
 } from "../add/lookup-form";
 import { pickSongFile, releasePickedFile } from "../add/pick-file";
 import { stepsOf, type StepView } from "../add/steps";
@@ -33,11 +36,13 @@ import {
   DEFAULT_TIMING,
   uploadMegabytes,
   youtubeWatchUrl,
+  youtubeWatchUrlFromId,
   type LyricsCandidate,
   type SongIdentity,
   type TimingService,
+  type YouTubeSearchResult,
 } from "@shared/contract";
-import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, Spinner } from "../ui/icons";
+import { AlertIcon, CheckIcon, ClockIcon, CloseIcon, LinkIcon, MusicIcon, SearchIcon, Spinner } from "../ui/icons";
 import { Button, Card, Eyebrow, Header, Screen, SmallButton, text } from "../ui/kit";
 import { color, font, space } from "../ui/theme";
 import { Thumb } from "../ui/thumb";
@@ -59,6 +64,13 @@ export default function AddSong() {
   const entry = useAddEntry(key);
 
   const [mode, setMode] = useState<Mode>("youtube");
+  const [youtubeInput, setYoutubeInput] = useState<"link" | "search">("link");
+  const [youtubeSearchEnabled, setYoutubeSearchEnabled] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<readonly YouTubeSearchResult[]>([]);
+  const [searchState, setSearchState] = useState<"idle" | "loading" | "done" | "failed">("idle");
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const searchAbort = useRef<AbortController | null>(null);
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<UploadFile | null>(null);
   const [lyrics, setLyrics] = useState("");
@@ -83,7 +95,11 @@ export default function AddSong() {
     void settings
       .load()
       .then((current) => apiFor(current).health())
-      .then((info) => live && setOffered(info.timing))
+      .then((info) => {
+        if (!live) return;
+        setOffered(info.timing);
+        setYoutubeSearchEnabled(info.youtubeSearch);
+      })
       .catch(() => {});
     return () => void (live = false);
   }, [settings, apiFor]);
@@ -94,6 +110,7 @@ export default function AddSong() {
 
   const restoreDraft = (draft: PendingDraft) => {
     setMode(draft.source);
+    if (draft.source === "youtube") setYoutubeInput("link");
     setUrl(draft.url);
     setFile(
       draft.file === undefined
@@ -209,12 +226,13 @@ export default function AddSong() {
 
   const watch = youtubeWatchUrl(url);
   const tooBig = file !== null && file.size !== null && file.size > DEFAULT_MAX_UPLOAD_BYTES;
-  const sourceReady = mode === "youtube" ? watch !== null : file !== null && !tooBig;
+  const sourceReady =
+    mode === "youtube" ? youtubeInput === "link" && watch !== null : file !== null && !tooBig;
   const canStart = sourceReady && lyrics.trim() !== "";
   const found = song === null ? null : foundDetails(song, chosenCandidate(candidates, selectedCandidateId));
 
   useEffect(() => {
-    if (mode !== "youtube" || watch === null) {
+    if (mode !== "youtube" || youtubeInput !== "link" || watch === null) {
       setLookupState("idle");
       setLookupError(null);
       setLookupLyricsError(null);
@@ -247,7 +265,13 @@ export default function AddSong() {
         .catch((error: unknown) => {
           if (!live || controller.signal.aborted) return;
           setLookupState("failed");
-          setLookupError(error instanceof ApiError ? error.message : "Não foi possível buscar a música e a letra.");
+          setLookupError(
+            error instanceof ApiError
+              ? error.code === "not_found"
+                ? LOOKUP_UNAVAILABLE
+                : failureSentence(error.code)
+              : "Não foi possível buscar a música e a letra.",
+          );
         });
     }, 350);
     return () => {
@@ -256,7 +280,37 @@ export default function AddSong() {
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watch, mode, lookupNonce]);
+  }, [watch, mode, youtubeInput, lookupNonce]);
+
+  const runSearch = () => {
+    const query = searchQuery.trim();
+    if (query === "") return;
+    searchAbort.current?.abort();
+    const controller = new AbortController();
+    searchAbort.current = controller;
+    setSearchState("loading");
+    setSearchError(null);
+    void settings
+      .load()
+      .then((current) => apiFor(current).searchYouTube(query, { signal: controller.signal }))
+      .then((results) => {
+        if (controller.signal.aborted) return;
+        setSearchResults(results);
+        setSearchState("done");
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setSearchState("failed");
+        setSearchError(searchFailureText(error instanceof ApiError ? error.code : "network"));
+      });
+  };
+
+  const chooseSearchResult = (result: YouTubeSearchResult) => {
+    const link = youtubeWatchUrlFromId(result.videoId);
+    if (link === null) return;
+    setUrl(link);
+    setYoutubeInput("link");
+  };
 
   const start = () => {
     if (!canStart) return;
@@ -291,7 +345,13 @@ export default function AddSong() {
   // A picked file never sent is not kept in the cache when the screen closes.
   const unsent = useRef<UploadFile | null>(null);
   unsent.current = file;
-  useEffect(() => () => void unsent.current?.release?.().catch(() => {}), []);
+  useEffect(
+    () => () => {
+      void unsent.current?.release?.().catch(() => {});
+      searchAbort.current?.abort();
+    },
+    [],
+  );
 
   if (key !== null && entry !== undefined) {
     const phase = entry.phase;
@@ -473,7 +533,96 @@ export default function AddSong() {
       </View>
 
       <Card style={styles.src}>
-        {mode === "youtube" ? (
+        {mode === "youtube" && youtubeSearchEnabled ? (
+          <View style={styles.ytTabs} accessibilityRole="tablist">
+            <Pressable
+              onPress={() => setYoutubeInput("link")}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: youtubeInput === "link" }}
+              style={[styles.ytTab, youtubeInput === "link" && styles.ytTabOn]}
+            >
+              <LinkIcon size={13} weight={3} color={youtubeInput === "link" ? color.ink : color.ink2} />
+              <Text style={[styles.ytTabText, youtubeInput === "link" && styles.ytTabTextOn]}>Link</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setYoutubeInput("search")}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: youtubeInput === "search" }}
+              style={[styles.ytTab, youtubeInput === "search" && styles.ytTabOn]}
+            >
+              <SearchIcon size={13} weight={3} color={youtubeInput === "search" ? color.ink : color.ink2} />
+              <Text style={[styles.ytTabText, youtubeInput === "search" && styles.ytTabTextOn]}>Buscar</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {mode === "youtube" && youtubeInput === "search" ? (
+          <>
+            <View style={styles.url}>
+              <SearchIcon size={14} weight={3.09} color={color.ink3} />
+              <TextInput
+                value={searchQuery}
+                onChangeText={(value) => {
+                  setSearchQuery(value);
+                  if (searchError !== null) setSearchError(null);
+                }}
+                onSubmitEditing={runSearch}
+                placeholder="Nome da música ou artista"
+                placeholderTextColor={color.ink3}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                style={styles.urlInput}
+                accessibilityLabel="Buscar no YouTube"
+              />
+              <SmallButton
+                title={searchState === "loading" ? "Buscando…" : "Buscar"}
+                onPress={runSearch}
+                disabled={searchQuery.trim() === "" || searchState === "loading"}
+              />
+            </View>
+            {searchState === "loading" ? (
+              <View style={styles.searchNote}>
+                <Spinner size={16} />
+                <Text style={styles.lookupNote}>Buscando no YouTube…</Text>
+              </View>
+            ) : null}
+            {searchState === "failed" && searchError !== null ? (
+              <Text style={[styles.note, { color: color.near }]}>{searchError}</Text>
+            ) : null}
+            {searchState === "done" && searchResults.length === 0 ? (
+              <Text style={styles.note}>Nenhum vídeo encontrado. Tente outras palavras.</Text>
+            ) : null}
+            {searchResults.length > 0 ? (
+              <View style={styles.results}>
+                {searchResults.map((result) => (
+                  <Pressable
+                    key={result.videoId}
+                    onPress={() => chooseSearchResult(result)}
+                    accessibilityRole="button"
+                    style={styles.result}
+                  >
+                    {result.thumbnailUrl !== null ? (
+                      <Image source={{ uri: result.thumbnailUrl }} style={styles.resultThumb} />
+                    ) : (
+                      <View style={[styles.resultThumb, styles.resultThumbFallback]}>
+                        <MusicIcon size={18} color={color.ink3} />
+                      </View>
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.resultTitle} numberOfLines={2}>
+                        {result.title}
+                      </Text>
+                      <Text style={styles.resultMeta} numberOfLines={1}>
+                        {result.channel}
+                        {result.durationSeconds !== null ? ` · ${formatDuration(result.durationSeconds)}` : ""}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+          </>
+        ) : mode === "youtube" ? (
           <View style={styles.url}>
             <LinkIcon size={14} weight={3.09} color={color.ink3} />
             <TextInput
@@ -499,7 +648,7 @@ export default function AddSong() {
             {file !== null && !tooBig ? <CheckIcon size={16} weight={3.3} color={color.ok} /> : null}
           </Pressable>
         )}
-        {mode === "youtube" && url.trim() !== "" && watch === null ? (
+        {mode === "youtube" && youtubeInput === "link" && url.trim() !== "" && watch === null ? (
           <Text style={[styles.note, { color: color.near }]}>Esse link não parece ser de um vídeo do YouTube.</Text>
         ) : null}
         {tooBig ? (
@@ -771,6 +920,37 @@ const styles = StyleSheet.create({
   segOn: { backgroundColor: color.panel3 },
   segText: { fontFamily: font.ui, fontWeight: "600", fontSize: 13.5, color: color.ink2 },
   src: { marginHorizontal: space.edge, marginTop: 12, padding: 12 },
+  ytTabs: { flexDirection: "row", gap: 6, marginBottom: 10 },
+  ytTab: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: color.hair,
+    backgroundColor: color.panel2,
+  },
+  ytTabOn: { borderColor: color.hair2, backgroundColor: color.panel3 },
+  ytTabText: { fontFamily: font.ui, fontWeight: "600", fontSize: 12.5, color: color.ink2 },
+  ytTabTextOn: { color: color.ink },
+  searchNote: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 8 },
+  results: { gap: 6, marginTop: 10 },
+  result: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    padding: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: color.hair,
+    backgroundColor: color.panel2,
+  },
+  resultThumb: { width: 72, height: 54, borderRadius: 8, backgroundColor: color.panel2 },
+  resultThumbFallback: { alignItems: "center", justifyContent: "center" },
+  resultTitle: { fontFamily: font.ui, fontWeight: "600", fontSize: 13.5, lineHeight: 18, color: color.ink },
+  resultMeta: { fontFamily: font.ui, fontWeight: "500", fontSize: 11.5, color: color.ink2, marginTop: 2 },
   url: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 2, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: color.hair, minHeight: 30 },
   urlInput: { flex: 1, fontFamily: font.mono, fontSize: 13, color: color.ink2, paddingVertical: 4, outlineWidth: 0 },
   note: { fontFamily: font.ui, fontWeight: "500", fontSize: 12, marginTop: 8 },

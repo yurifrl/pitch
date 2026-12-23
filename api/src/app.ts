@@ -13,9 +13,10 @@
 
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
-import { JOB_ID_HEADER, isJobId, isTimingService, newJobId, uploadMegabytes, youtubeVideoId, youtubeWatchUrl, type LookupResult, type TimingService } from "@shared/contract";
+import { JOB_ID_HEADER, isJobId, isTimingService, newJobId, uploadMegabytes, youtubeVideoId, youtubeWatchUrl, type LookupResult, type TimingService, type YouTubeSearchResult } from "@shared/contract";
 import { QueueFullError, SongError, type ByteRange, type ErrorCode, type FileStore, type Jobs, type NewSong } from "./jobs";
 import type { LyricsAttempts } from "./lyrics/attempts";
+import { YouTubeSearchError } from "./youtube/search";
 
 /**
  * Room over the upload cap for the form's own overhead: the server refuses a
@@ -28,11 +29,11 @@ const LYRICS_LIMIT = 20_000;
 
 /** A request the app can fix, answered in the same shape as a job failure. */
 export class RequestError extends Error {
-  readonly status: 400 | 413 | 415 | 429;
+  readonly status: 400 | 413 | 415 | 429 | 502 | 503;
   readonly code: ErrorCode;
   readonly remainingChecks: number | undefined;
 
-  constructor(status: 400 | 413 | 415 | 429, code: ErrorCode, message: string, remainingChecks?: number) {
+  constructor(status: 400 | 413 | 415 | 429 | 502 | 503, code: ErrorCode, message: string, remainingChecks?: number) {
     super(message);
     this.name = "RequestError";
     this.status = status;
@@ -43,6 +44,9 @@ export class RequestError extends Error {
 
 /** The lookup port the route calls: metadata, identity, and lyrics candidates. */
 export type LookupFn = (youtubeUrl: string, options: { signal: AbortSignal }) => Promise<LookupResult>;
+
+/** The search port the route calls; absent, YouTube search is off. */
+export type YouTubeSearchFn = (query: string, options: { signal: AbortSignal }) => Promise<readonly YouTubeSearchResult[]>;
 
 export interface LyricsCheckConfig {
   readonly enabled: boolean;
@@ -62,6 +66,10 @@ export interface AppDeps {
   readonly log: (line: string) => void;
   /** The lookup port; absent, `POST /songs/lookup` answers 500. */
   readonly lookup?: LookupFn;
+  /** The YouTube search port; absent, `GET /youtube/search` answers 503. */
+  readonly youtubeSearch?: YouTubeSearchFn;
+  /** Total budget for one search; default 10 s. */
+  readonly youtubeSearchTimeoutMs?: number;
   /** Total budget for one lookup; default 30 s. */
   readonly lookupTimeoutMs?: number;
   /** The cheap check's configuration; absent or disabled, no precheck runs. */
@@ -179,8 +187,34 @@ export function createApp(deps: AppDeps): Hono {
       ...(deps.lyricsCheck === undefined
         ? {}
         : { lyricsCheck: { enabled: deps.lyricsCheck.enabled, maxAttempts: deps.lyricsCheck.maxAttempts } }),
+      ...(deps.youtubeSearch === undefined ? {} : { youtubeSearch: true }),
     }),
   );
+
+  // Video search through YouTube's Data API. The key lives on the server; the
+  // phone only sends the words. Off when no key is configured.
+  app.get("/youtube/search", async (c) => {
+    if (deps.youtubeSearch === undefined) {
+      throw new RequestError(503, "youtube_unavailable", "YouTube search is not configured on this server");
+    }
+    const query = (c.req.query("q") ?? "").trim();
+    if (query === "" || query.length > 200) {
+      throw new RequestError(400, "bad_request", "send a search query in `q`");
+    }
+    try {
+      const results = await deps.youtubeSearch(query, {
+        signal: AbortSignal.timeout(deps.youtubeSearchTimeoutMs ?? 10_000),
+      });
+      return c.json({ results });
+    } catch (error) {
+      const aborted = error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+      if (error instanceof YouTubeSearchError || aborted) {
+        deps.log(`youtube search: ${error instanceof Error ? error.message : "aborted"}`);
+        throw new RequestError(502, "youtube_unavailable", "YouTube search is unavailable right now");
+      }
+      throw error;
+    }
+  });
 
   // Metadata, identity, and lyrics candidates for a pasted link. Lyric provider
   // failures come back as 200 with an empty list and `lyricsError`; only the

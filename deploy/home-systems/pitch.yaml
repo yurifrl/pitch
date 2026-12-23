@@ -83,6 +83,9 @@ spec:
                 - secretKey: OPENROUTER_API_KEY
                   key: pitch
                   property: OPENROUTER_API_KEY
+                - secretKey: YOUTUBE_API_KEY
+                  key: pitch
+                  property: YOUTUBE_API_KEY
             # CNPG declarative role password: basic-auth secret in the
             # `databases` ns (the pg cluster's ns). postgres.yaml points the
             # `pitch_app` role's passwordSecret at the resulting `pitch-app-db`
@@ -325,6 +328,14 @@ spec:
                 #     secretKeyRef:
                 #       name: pitch
                 #       key: MUSIXMATCH_API_KEY
+                # Optional to the service: with it the app can search YouTube
+                # by name. Sent to YouTube's Data API only and never logged.
+                - name: YOUTUBE_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: pitch
+                      key: YOUTUBE_API_KEY
+                      optional: true
                 - name: PITCH_SECRET
                   valueFrom:
                     secretKeyRef:

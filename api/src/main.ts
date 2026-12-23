@@ -57,6 +57,7 @@
  *   LYRICS_CHECK_MODEL  optional; default OPENROUTER_MODEL
  *   LYRICS_CHECK_TIMEOUT_SECONDS default 45
  *   LYRICS_LOOKUP_TIMEOUT_SECONDS default 30
+ *   YOUTUBE_API_KEY     optional; enables YouTube video search in the app
  */
 
 import { mkdir } from "node:fs/promises";
@@ -64,7 +65,7 @@ import { pianoClient, type PianoClient } from "./clients/piano";
 import { pitchClient } from "./clients/pitch";
 import { elevenLabsTimer } from "./timing/elevenlabs";
 import { openRouterTimer } from "./timing/openrouter";
-import { UPLOAD_SLACK_BYTES, createApp, type LookupFn } from "./app";
+import { UPLOAD_SLACK_BYTES, createApp, type LookupFn, type YouTubeSearchFn } from "./app";
 import { DEFAULT_MAX_UPLOAD_MB, UPLOAD_MB_BYTES } from "@shared/contract";
 import { diskStore } from "./files";
 import { createJobs, type Limits } from "./jobs";
@@ -78,6 +79,7 @@ import { identifySong } from "./lyrics/identify";
 import { searchLrclib } from "./lyrics/lrclib";
 import { searchMusixmatch } from "./lyrics/musixmatch";
 import { lookupSong, type LyricsSource } from "./lyrics/lookup";
+import { searchYouTube } from "./youtube/search";
 import type { FetchLike } from "./timing/types";
 
 export class ConfigError extends Error {
@@ -210,6 +212,8 @@ async function main(): Promise<void> {
   const lyricsCheckModel = optional("LYRICS_CHECK_MODEL") ?? openRouterModel;
   const lyricsUserAgent = optional("LYRICS_USER_AGENT") ?? "Pitch/1.0 (+https://github.com/yurifrl/pitch)";
   const musixmatchKey = optional("MUSIXMATCH_API_KEY");
+  const youtubeKey = optional("YOUTUBE_API_KEY");
+  if (youtubeKey === undefined) log("boot: YouTube search is off (YOUTUBE_API_KEY is not set)");
   const clients = (process.env["YT_DLP_CLIENTS"]?.trim() || "default,android,ios,web_safari")
     .split(",")
     .map((client) => client.trim())
@@ -280,6 +284,11 @@ async function main(): Promise<void> {
       signal,
     });
 
+  const youtubeSearch: YouTubeSearchFn | undefined =
+    youtubeKey === undefined
+      ? undefined
+      : (query, { signal }) => searchYouTube(query, { apiKey: youtubeKey, fetch: httpFetch, signal });
+
   const store = diskStore(dataDir);
   // The one word on a missing piano service: every song after this finishes
   // without a piano version, and no job logs it again.
@@ -341,6 +350,7 @@ async function main(): Promise<void> {
     log,
     lookup,
     lookupTimeoutMs: lyricsLookupTimeoutMs,
+    ...(youtubeSearch === undefined ? {} : { youtubeSearch }),
     lyricsCheck: { enabled: lyricsCheck !== undefined, maxAttempts: lyricsCheckMaxAttempts },
     lyricsAttempts,
   });

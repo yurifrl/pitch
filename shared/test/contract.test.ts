@@ -7,11 +7,13 @@ import {
   isErrorCode,
   isJobId,
   isPianoState,
+  isYouTubeVideoId,
   jobProgress,
   newJobId,
   stepAtProgress,
   youtubeVideoId,
   youtubeWatchUrl,
+  youtubeWatchUrlFromId,
 } from "../src/contract";
 
 describe("the phone's contract", () => {
@@ -78,5 +80,9 @@ describe("the phone's contract", () => {
     expect(youtubeVideoId("https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ")).toBeNull();
     expect(youtubeVideoId("https://www.youtube.com/watch?v=short")).toBeNull();
     expect(youtubeWatchUrl("https://youtu.be/dQw4w9WgXcQ")).toBe("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    expect(isYouTubeVideoId("dQw4w9WgXcQ")).toBe(true);
+    expect(isYouTubeVideoId("short")).toBe(false);
+    expect(youtubeWatchUrlFromId("dQw4w9WgXcQ")).toBe("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    expect(youtubeWatchUrlFromId("../etc")).toBeNull();
   });
 });

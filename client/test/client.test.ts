@@ -42,6 +42,15 @@ describe("the API client", () => {
     expect(server.seen[0]!.headers).toEqual({});
   });
 
+  test("reports whether the server can search YouTube, defaulting to false on older servers", async () => {
+    const yes = createPitchApi({ baseUrl: BASE }, async () =>
+      Response.json({ status: "ok", timing: ["elevenlabs"], youtubeSearch: true }),
+    );
+    expect(await yes.health()).toEqual({ timing: ["elevenlabs"], youtubeSearch: true });
+    const old = createPitchApi({ baseUrl: BASE }, async () => Response.json({ status: "ok" }));
+    expect(await old.health()).toMatchObject({ youtubeSearch: false });
+  });
+
   test("proves the address is a pitch server with a job that cannot exist", async () => {
     const server = fakeServer();
     await createPitchApi({ baseUrl: BASE }, server.fetch).probe();
@@ -233,6 +242,29 @@ describe("lyrics lookup and new song fields", () => {
     const bad = { ...lookup, candidates: [{ ...lookup.candidates[0], lyrics: 42 }] };
     const api = createPitchApi({ baseUrl: BASE }, async () => Response.json(bad));
     await expect(api.lookupSong(lookup.youtubeUrl)).rejects.toMatchObject({ code: "bad_answer" });
+  });
+
+  test("searches YouTube, encodes the query and validates the answer", async () => {
+    const seen: string[] = [];
+    const results = [
+      { videoId: "dQw4w9WgXcQ", title: "Domingo lento", channel: "Aurora", durationSeconds: 200, thumbnailUrl: null },
+    ];
+    const api = createPitchApi({ baseUrl: BASE }, async (input) => {
+      seen.push(input);
+      return Response.json({ results });
+    });
+    expect(await api.searchYouTube("domingo lento & café")).toEqual(results);
+    expect(seen[0]).toBe(`${BASE}/youtube/search?q=${encodeURIComponent("domingo lento & café")}`);
+
+    const bad = createPitchApi({ baseUrl: BASE }, async () =>
+      Response.json({ results: [{ ...results[0], videoId: "short" }] }),
+    );
+    await expect(bad.searchYouTube("domingo")).rejects.toMatchObject({ code: "bad_answer" });
+
+    const refused = createPitchApi({ baseUrl: BASE }, async () =>
+      Response.json({ error: { code: "youtube_unavailable", message: "unavailable" } }, { status: 502 }),
+    );
+    await expect(refused.searchYouTube("domingo")).rejects.toMatchObject({ code: "youtube_unavailable", status: 502 });
   });
 
   test("sends artist and override in both JSON and multipart requests", async () => {

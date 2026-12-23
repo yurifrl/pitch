@@ -92,6 +92,17 @@ export function failureActions(
   };
 }
 
+/** What the add screen says when an older server has no lookup route. */
+export const LOOKUP_UNAVAILABLE = "A busca automática não está disponível neste servidor. Preencha título, artista e letra manualmente.";
+
+/** A short sentence for a failed YouTube search, keyed by the failure the API reported. */
+export function searchFailureText(failure: AppFailure): string {
+  if (failure === "network") return "Sem conexão com o servidor para buscar no YouTube.";
+  if (failure === "not_found" || failure === "youtube_unavailable") return "A busca no YouTube não está disponível neste servidor.";
+  if (failure === "bad_request") return "Digite o que você quer buscar no YouTube.";
+  return "Não foi possível buscar no YouTube agora. Tente de novo.";
+}
+
 export function failureDetail(
   failure: AppFailure,
   options: { message?: string; remainingChecks?: number },

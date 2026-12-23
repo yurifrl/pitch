@@ -338,7 +338,8 @@ only answers once the model is in memory. The two caps (`PITCH_MAX_AUDIO_SECONDS
 `PITCH_MAX_UPLOAD_MB`) are repeated there too, so changing one is a diff and not a surprise.
 
 What the owner still has to do: create the 1Password item `pitch` in the `kubernetes` vault
-with the fields `PITCH_SECRET` and `ELEVENLABS_API_KEY` (`task envs:op` resolves both into this
+with the fields `PITCH_SECRET` and `ELEVENLABS_API_KEY`, plus `OPENROUTER_API_KEY` and
+`YOUTUBE_API_KEY` to turn on the optional features (`task envs:op` resolves them into this
 repo's `.env` for local runs), copy
 `deploy/home-systems/pitch.yaml` into the cluster repo's `k8s/applications/`, and make the
 `ghcr.io/yurifrl/pitch` package public — the cluster pulls it anonymously.
@@ -353,7 +354,7 @@ that — yt-dlp, ffmpeg, the three services, Postgres — sit behind ports (`fet
 `PitchClient`, `PianoClient`, `muxPiano`, a file store, a song store), which is why the whole
 pipeline runs against fakes in `cd api && bun test`.
 
-The contract is seven endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
+The contract is nine endpoints and one optional header, `X-Pitch-Job-Id` (the id the phone proposes
 on a create, so it can cancel a song whose answer it never saw). A song id is 11 characters of
 `A-Za-z0-9_-`, minted by `newJobId()` in `shared/src/contract.ts`; both sides make them the same way
 and both refuse any other shape, so an id is as short as the YouTube video id beside it wherever it
@@ -361,19 +362,25 @@ is shown, logged or used as a folder name.
 
 | | |
 | --- | --- |
-| `POST /songs` | JSON `{ youtubeUrl, lyrics, language?, title? }`, or multipart with a `file` part plus the same text fields. Answers `202 { id }`. |
+| `POST /songs` | JSON `{ youtubeUrl, lyrics, language?, title?, artist?, timing?, lyricsCheckOverride? }`, or multipart with a `file` part plus the same text fields. Answers `202 { id }`. |
+| `POST /songs/lookup` | JSON `{ youtubeUrl }`; answers the video metadata, the identified song, lyrics candidates and the checks left (`remainingChecks`, or `null` when the check is off). Lyric-provider failures answer `200` with no candidates and `lyricsError`. |
+| `GET /youtube/search?q=...` | `{ results: [{ videoId, title, channel, durationSeconds, thumbnailUrl }] }`; needs `YOUTUBE_API_KEY` on the server and is listed by `/health` as `youtubeSearch: true`. |
 | `GET /songs/:id` | `{ id, status, progress, title, duration, error?, files?, piano? }`; `progress` runs 0..1 over `queued`, `fetching`, `timing`, `pitch`, `building`, `done`, and `files` (`/songs/<id>/video`, `/songs/<id>/chart`, and `/songs/<id>/piano` once the piano version is made) appears once it is done. `piano`, only on a done song, is `coming` (still being made, after the song), `ready` (named in `files`) or `none` (it failed, or the server has no piano service). A `failed` job keeps the step it died on and carries `error.code`. |
 | `GET /songs/:id/chart` | the SongChart v1 JSON, byte for byte as the pipeline wrote it: the chart is a column on the song's row, not a file. |
 | `GET /songs/:id/video` | the mp4; a `bytes=` request answers `206` with `Content-Range`, so the phone seeks in the song the way it seeks in any file. |
 | `GET /songs/:id/piano` | the piano version, served exactly as the video: the same picture, the piano cover as its only sound, the same length to the frame, so the phone swaps one for the other mid-song. `404` for a song whose piano is not made (yet, or ever). |
 | `DELETE /songs/:id` | `204`; a queued or running song is cancelled mid-download, a piano still coming is stopped, and the folder goes with them. |
-| `GET /health` | `{ status: "ok", timing: [...], piano: true }`, for the kubelet's probe and the app's "Testar"; `timing` lists who may time the lyrics on this server, and `piano` says whether it has a piano service configured (not whether that service is up). |
+| `GET /health` | `{ status: "ok", timing: [...], piano: true, lyricsCheck?, youtubeSearch? }`, for the kubelet's probe and the app's "Testar"; `timing` lists who may time the lyrics on this server, `piano` says whether it has a piano service configured (not whether that service is up), and the optional fields say whether the cheap lyrics check and YouTube search are enabled. |
 
 No request carries a credential: the app holds none. The ElevenLabs key is the server's own,
 `ELEVENLABS_API_KEY` from its environment (required: unset and the process refuses to start). No
 request carries it and no answer returns it; it is sent to ElevenLabs and nowhere else, never stored,
 never in a job's state and never in a log line (the app logs the method, the path and the status;
 the pipeline logs the step).
+
+`YOUTUBE_API_KEY` is optional: with it the server searches YouTube through the Data API v3
+(`GET /youtube/search`), spending the server's own key and never logging it; without it the route
+answers `503` and `/health` omits `youtubeSearch`.
 
 Who times the lyrics is chosen per song: `timing` on `POST /songs`, `elevenlabs` (the default) or
 `openrouter`. The second needs `OPENROUTER_API_KEY` in the server's environment and sends the song,
@@ -494,9 +501,10 @@ tagged `latest` and the commit SHA: the service carries no version of its own, s
 the version.
 
 `deploy/home-systems/pitch.yaml` is the one ArgoCD Application; the song server in it is one Deployment, one Service, one
-VirtualService, three ExternalSecrets (`ELEVENLABS_API_KEY`, `OPENROUTER_API_KEY` and `PITCH_SECRET` from the item
-`pitch` in the `kubernetes` vault; the `pitch_app` role's password into the `databases` namespace, where the CNPG
-cluster `pg` reads it; and that same password assembled into `DATABASE_URL`), a 5Gi-capped `emptyDir` for `/data` — the
+VirtualService, the `pitch` ExternalSecret carrying `ELEVENLABS_API_KEY`, `OPENROUTER_API_KEY`, `YOUTUBE_API_KEY`
+and `PITCH_SECRET` from the item `pitch` in the `kubernetes` vault, two more for the `pitch_app` role's password
+into the `databases` namespace where the CNPG cluster `pg` reads it and for that same password assembled into
+`DATABASE_URL`, a 5Gi-capped `emptyDir` for `/data` — the
 cap evicts the pod rather than filling the
 node — and `1 replica` — `strategy: Recreate`, because a queue of one is not worth sharding. The songs
 survive a restart and their files do not: the rows are in Postgres, the mp4s are in the `emptyDir`, and boot

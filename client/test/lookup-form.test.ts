@@ -8,7 +8,9 @@ import {
   failureDetail,
   formatDuration,
   foundDetails,
+  LOOKUP_UNAVAILABLE,
   nextCandidate,
+  searchFailureText,
 } from "../src/add/lookup-form";
 
 const candidate = (id: string, source: LyricsCandidate["source"], lyrics: string): LyricsCandidate => ({
@@ -91,5 +93,14 @@ describe("the lookup form helpers", () => {
       "Limite de verificações atingido. Edite a letra ou envie mesmo assim.",
     );
     expect(failureDetail("lyrics_check_failed", { message: "provider down" })).toContain("provider down");
+  });
+
+  test("explains a missing lookup route and maps YouTube search failures", () => {
+    expect(LOOKUP_UNAVAILABLE).toContain("busca automática");
+    expect(searchFailureText("not_found")).toBe("A busca no YouTube não está disponível neste servidor.");
+    expect(searchFailureText("youtube_unavailable")).toBe("A busca no YouTube não está disponível neste servidor.");
+    expect(searchFailureText("bad_request")).toBe("Digite o que você quer buscar no YouTube.");
+    expect(searchFailureText("network")).toBe("Sem conexão com o servidor para buscar no YouTube.");
+    expect(searchFailureText("internal")).toBe("Não foi possível buscar no YouTube agora. Tente de novo.");
   });
 });

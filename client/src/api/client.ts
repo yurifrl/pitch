@@ -15,12 +15,14 @@ import {
   isJobId,
   isPianoState,
   isTimingService,
+  isYouTubeVideoId,
   type ErrorCode,
   type JobView,
   type LookupResult,
   type LyricsCandidate,
   type SongIdentity,
   type TimingService,
+  type YouTubeSearchResult,
   JOB_STATUSES,
 } from "@shared/contract";
 
@@ -86,6 +88,8 @@ export interface NewSongRequest {
 export interface ServerInfo {
   /** The timing services a song may ask for; a server too old to say offers only the default. */
   readonly timing: readonly TimingService[];
+  /** True when the server has a YouTube Data API key and can search videos. */
+  readonly youtubeSearch: boolean;
 }
 
 export interface CreateOptions {
@@ -108,6 +112,8 @@ export interface PitchApi {
   createSong(request: NewSongRequest, options?: CreateOptions): Promise<string>;
   /** `POST /songs/lookup`; metadata, identified song and lyrics candidates. */
   lookupSong(youtubeUrl: string, options?: { readonly signal?: AbortSignal }): Promise<LookupResult>;
+  /** `GET /youtube/search`; videos matching a free-text query. */
+  searchYouTube(query: string, options?: { readonly signal?: AbortSignal }): Promise<readonly YouTubeSearchResult[]>;
   job(id: string): Promise<JobView>;
   /** Cancels a running job or deletes a finished one; an unknown id is not an error. */
   cancel(id: string): Promise<void>;
@@ -294,6 +300,22 @@ function isLookupResult(value: unknown): value is LookupResult {
   );
 }
 
+function isYouTubeSearchResult(value: unknown): value is YouTubeSearchResult {
+  if (!isRecord(value)) return false;
+  return (
+    isYouTubeVideoId(value["videoId"]) &&
+    typeof value["title"] === "string" &&
+    typeof value["channel"] === "string" &&
+    isNumberOrNull(value["durationSeconds"]) &&
+    isStringOrNull(value["thumbnailUrl"])
+  );
+}
+
+function isYouTubeSearchAnswer(value: unknown): value is { results: readonly YouTubeSearchResult[] } {
+  if (!isRecord(value) || !Array.isArray(value["results"])) return false;
+  return value["results"].every(isYouTubeSearchResult);
+}
+
 export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi {
   const base = normalizeServerUrl(config.baseUrl);
 
@@ -323,12 +345,15 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
   return {
     async health() {
       const body = await json(await call("/health"));
-      if (typeof body !== "object" || body === null || (body as { status?: unknown }).status !== "ok") {
+      if (typeof body !== "object" || body === null || !("status" in body) || body.status !== "ok") {
         throw new ApiError("bad_answer", 200, "the health answer is not the song server's");
       }
-      const listed = (body as { timing?: unknown }).timing;
+      const listed = "timing" in body ? body.timing : undefined;
       const timing = Array.isArray(listed) ? listed.filter(isTimingService) : [];
-      return { timing: timing.length > 0 ? timing : [DEFAULT_TIMING] };
+      return {
+        timing: timing.length > 0 ? timing : [DEFAULT_TIMING],
+        youtubeSearch: "youtubeSearch" in body && body.youtubeSearch === true,
+      };
     },
 
     async probe() {
@@ -388,6 +413,13 @@ export function createPitchApi(config: ServerConfig, fetch: FetchLike): PitchApi
       );
       if (!isLookupResult(answer)) throw new ApiError("bad_answer", 200, "the lookup answer has an unknown shape");
       return answer;
+    },
+
+    async searchYouTube(query, options = {}) {
+      const stop = options.signal === undefined ? {} : { signal: options.signal };
+      const answer = await json(await call(`/youtube/search?q=${encodeURIComponent(query)}`, stop));
+      if (!isYouTubeSearchAnswer(answer)) throw new ApiError("bad_answer", 200, "the search answer has an unknown shape");
+      return answer.results;
     },
 
     async job(id) {

@@ -62,6 +62,13 @@ export const ChevronIcon = (p: IconProps) => (
   </Line>
 );
 
+export const SearchIcon = (p: IconProps) => (
+  <Line {...p}>
+    <Circle cx="10.5" cy="10.5" r="6.5" />
+    <Path d="m15.5 15.5 4 4" />
+  </Line>
+);
+
 export const LinkIcon = (p: IconProps) => (
   <Line {...p}>
     <Path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" />
